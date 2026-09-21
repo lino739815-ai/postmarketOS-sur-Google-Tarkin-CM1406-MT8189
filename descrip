@@ -1,0 +1,52 @@
+cat > ~/Downloads/README.md << 'EOF'
+# postmarketOS Google Tarkin (CM1406) — MT8189
+
+Image postmarketOS expérimentale pour le Chromebook **Google Tarkin (CM1406)** basé sur le SoC **MediaTek MT8189**.
+
+## Contenu de l'image
+
+L'image `google-tarkin.img` (1.4 Go) contient :
+
+- **Partition ChromeOS Kernel** (128 Mo) : kernel Linux signé pour Depthcharge (`vmlinuz.kpart`)
+- **Partition boot** (512 Mo, ext2) : initramfs et fichiers de boot
+- **Partition root** (728 Mo, ext4) : système postmarketOS complet (Alpine Linux)
+
+## Caractéristiques
+
+| Élément | Détail |
+|---|---|
+| Distribution | postmarketOS (Alpine Linux) |
+| Kernel | ChromiumOS 6.6.147 |
+| SoC | MediaTek MT8189 |
+| Codename | `google-tarkin` |
+| Bootloader | Depthcharge (ChromeOS) |
+| Utilisateur | `lino` (mot de passe défini à l'installation) |
+| SSH | Activé |
+| Interface | Console (pas de GUI) |
+
+## Matériel supporté
+
+| Composant | État |
+|---|---|
+| eMMC | ✅ Fonctionnel |
+| Écran eDP | ✅ Fonctionnel |
+| Clavier (CROS EC) | ✅ Fonctionnel |
+| Trackpad Elan | ✅ Fonctionnel |
+| USB-A / USB-C | ✅ Fonctionnel |
+| Batterie | ✅ Fonctionnel |
+| Wi-Fi | ⏳ À identifier |
+| Audio | ❌ Non supporté |
+| Tactile | ❌ Non supporté |
+| HDMI | ❌ Non supporté |
+
+## Comment flasher
+
+### Sur une clé USB (recommandé)
+
+```bash
+# Identifier la clé USB
+lsblk
+
+# Flasher l'image (remplacer /dev/sdX par la clé)
+sudo dd if=google-tarkin.img of=/dev/sdX bs=4M status=progress
+sudo sync
