@@ -1,0 +1,20 @@
+# Quigon reference patches - provenance and SHA256
+#
+# Copied verbatim from github.com/zoan37/lenovo-slim3-chromebook-omarchy
+# at commit 27ba99f3475e14cd7e5cff7388cdcbc0aea41ac2 (2026-10-13), port/quigon/patches/.
+# MIT OR GPL-2.0: these are derivative works of the Linux kernel (GPL-2.0),
+# redistributed here under GPL-2.0. Nothing is retyped: the hashes below are
+# checked by kernel/mainline/scripts/mainline-check.sh and by tests.
+#
+# name sha256 bytes
+mainline-mt8189-display.patch                  2e69894368c9bebe013ddfd673e4cc452dd0d95dca6e62e34591820ad896f933 127957
+mainline-mt8189-gpu-ref-mux-mainpll.patch      8e32b257d835c307d3c2021632ae995d8f870db6f34fcfd245f7dd607cb6656c 3247
+mainline-mt8189-gpu.patch                      c78afe8453ec59484af7aed9a9cc548975518091a6aebffa944e79677469e8aa 4315
+mainline-mt8189-rdma-golden.patch              c9004a8925f4f7ca6121598b9c184693434229899fd8c9b4d576f367fc881a59 2592
+mainline-mt8189-smi-bus-sel.patch              6039e14289f1f961bbeaacefe8c2a07cac142f88939ae1f92e01835d239195c3 745
+mainline-mt8189-suspend.patch                  f620b42319b5d95f4619490101260a45218ced591dc7ca9f3f3df0fa33a2e525 16672
+mainline-mtk-crtc-route-priv.patch             56dc8ff86c57c41f92450a11e3e87c2e1bdb9a402e5c049d01d0cfbf2746aefc 1510
+mainline-mtk-wdt-arm-at-boot.patch             c68d2fdf4f3f9685abaead5738a061d8c3f0ab3ec0fc42ce2dfdde412146541f 1976
+mainline-mtk-wdt-stop-in-sleep.patch           2dbabeb37b405c8c8a8009376c3b90a1b3eca48450b5221546618606c3377fd3 1372
+mainline-panfrost-mt8189-suspend.patch         aace4d6e60bba4e252915e84ed81690dc39ba162152ff0871e53e0930f89044f 5714
+mainline-pcie-gen3-chromeos-init.patch         3d2757fa2ce3cee0fcb1238abd0cbe877576f7ce8bb501c931a9c51ceac9572f 1884

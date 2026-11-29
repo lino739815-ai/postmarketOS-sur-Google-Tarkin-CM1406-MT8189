@@ -40,6 +40,7 @@ SUITES=(
   "kernel:test-kernel.sh"
   "install-phases:test-install-phases.sh"
   "mainline:test-kernel-mainline.sh"
+  "mainline-phase4:test-mainline-phase4.sh"
   "sessions:test-sessions.sh"
 )
 

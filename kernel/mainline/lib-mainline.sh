@@ -12,7 +12,9 @@
 
 # --- identity -----------------------------------------------------------------
 
-# Kernel version targeted by the experiment. linux-next, because the MT8189
+# Kernel version targeted by the experiment. Pinned to the tree quigon's patches
+# were cut from (docs/QUIGON-ANALYSIS.md §3 measures this from their pre-image
+# blob hashes, it is not a guess). linux-next, because the MT8189
 # device trees and clocks are not in a release yet.
 TARKIN_ML_BASE_DEFAULT="next-20261008"
 TARKIN_ML_BASE_URL="https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git"

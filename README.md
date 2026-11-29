@@ -262,6 +262,12 @@ docs/BOOT-SELECTION.md        amorçage expérimental : p3, signature, retour ar
 docs/SESSIONS.md              de la console à KDE : l'échelle et ses verrous
 docs/VS-ARCH.md               comparaison avec le projet Arch, noyau vs userspace
 docs/REPORT-PHASE3.md         rapport de phase 3
+docs/QUIGON-ANALYSIS.md       le port de référence, patch par patch, et sa base
+docs/GPU-COMPATIBILITY.md     verdict GPU : B (probable), avec ses manques
+docs/TARKIN-DT-VALIDATION.md  quatre arbres comparés, différence par différence
+docs/MAINLINE-BUILD.md        la chaîne de build, et l'échec qui la bloque
+docs/GRAPHICS-MATRIX.md       fonctionnel / avec limites / expérimental / absent
+docs/REPORT-PHASE4.md         rapport de phase 4
 docs/KERNEL.md                noyau, modules, firmware : mise à jour reproductible
 docs/NETWORK.md               Wi-Fi MT7925 et Bluetooth : pilotes, firmwares, choix de pile
 docs/AUDIO.md                 RT5650 : UCM, routage, diagnostics
