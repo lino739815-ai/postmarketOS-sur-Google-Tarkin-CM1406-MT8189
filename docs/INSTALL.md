@@ -61,10 +61,30 @@ sudo bash install.sh --fresh                # ignore an interrupted install
 sudo bash install.sh --pmos /var/tmp/alpine-minirootfs-*.tar.gz
 ```
 
+Three options added in phase 2 choose the software stack. All three are
+validated before anything is written, and `--dry-run` prints the resulting plan.
+
+| Option | Effect | Default |
+|---|---|---|
+| `--network wpa` | `wpa_supplicant` + `dhcpcd`, config `wpa_supplicant-wlan0.conf` | **yes** (this is what the Arch reference project uses) |
+| `--network nm` | `NetworkManager` replaces both; the other two services are removed from the runlevel, never enabled alongside | no — **unverified on this board** |
+| `--with-pipewire` | `pipewire` + `wireplumber` + `pipewire-alsa`, started as a **per-user daemon** by `tarkin-audio-tools` (OpenRC has no user services) | no — plain ALSA is the default |
+| `--experimental-gpu` | `mesa-vulkan-panfrost` + `vulkan-loader` userspace | no — it cannot work until the kernel exposes a DRM render node (`docs/GRAPHICS.md`) |
+
+Never enable both network stacks: the installer removes the unused one from
+`/etc/runlevels/*` explicitly. `tests/test-network.sh` and
+`tests/test-install-phases.sh` fail if that guarantee is broken.
+
 Environment variables for unattended runs: `CONFIRM_ERASE=/dev/sdX`,
 `TARKIN_PASSWORD_FILE=/path` (first line = password), `ALLOW_NO_WIFI=1`,
 `ALLOW_NO_PKGS=1`, `WIFI_COUNTRY=FR`, `FORCE_BOARD=1`.
 The full list: `sudo bash install/install-usb.sh --help`.
+
+The desktop user is `user` by default; `TARKIN_USER=name` changes it, and every
+shipped service that needs to know it (`tarkin-audio-tools`) is rewritten from
+its `@TARKIN_USER@` placeholder during the copy. The account is put in
+`video input render audio seat wheel plugdev`: without `render` and `audio` a
+desktop session cannot use the GPU nodes or the sound card it is allowed to use.
 
 ## Resuming
 
@@ -76,6 +96,7 @@ The stick is repartitioned only if the partition step did not complete.
 
 ```sh
 sudo tarkin-wifi "MyWifi"        # if not configured at install time
+sudo tarkin-wifi --status        # driver, firmware, rfkill, association
 sudo tarkin-audio --test         # check the speakers
 sudo tarkin-gpu-check            # what graphics are available (expect software)
 sudo tarkin-diag                 # full report, to attach to a bug report

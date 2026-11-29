@@ -48,10 +48,14 @@ dhcpcd
 iw
 wireless-regdb
 bluez
+bluez-deprecated
 "
 
-# graphics userspace: Mesa software rasteriser only (no DRM render node for the
-# Mali-G57 on this kernel, see docs/GRAPHICS.md)
+# graphics userspace: Mesa with BOTH renderers.
+# The aarch64 build of Alpine's Mesa always contains gallium/panfrost, so the
+# *same* packages carry the software rasteriser (llvmpipe/pixman, always usable)
+# and the hardware driver (panfrost, only usable if the ChromeOS kernel exposes a
+# DRM render node -- see docs/GRAPHICS.md, section "What is proven").
 TARKIN_PKGS_GRAPHICS="
 mesa
 mesa-egl
@@ -62,6 +66,7 @@ mesa-gles
 
 # tools a person needs on the machine to diagnose it
 TARKIN_PKGS_TOOLS="
+python3
 pciutils
 usbutils
 nano
@@ -87,9 +92,21 @@ $TARKIN_PKGS_TOOLS
 TARKIN_PKGS_AUDIO="
 alsa-utils
 alsa-ucm-conf
-alsa-plugins
 "
 
+# PipeWire as a *per-user* daemon (dsec) for the console session: it gives
+# profile switching and a volume mixer that alsamixer alone cannot do, and it is
+# what browsers/wayland clients expect. Optional: without it the session falls
+# back to plain ALSA, which is what the reference project uses too.
+TARKIN_PKGS_AUDIO_PIPEWIRE="
+pipewire
+pipewire-alsa
+pipewire-tools
+wireplumber
+"
+
+# Everything about the desktop is optional: the stick boots to a terminal
+# without any of it.
 TARKIN_PKGS_OPTIONAL="
 $TARKIN_PKGS_AUDIO
 tree
@@ -145,6 +162,29 @@ linux-edge
 linux-postmarketos-mediatek-mt8183
 "
 
+# Experimental GPU path: panfrost's *Vulkan* driver exists in Mesa for aarch64 in
+# Alpine (subpackage mesa-vulkan-panfrost), so Vulkan can be attempted without
+# any blob. It is NOT installed by default: without a render node it only adds
+# weight, and docs/GRAPHICS.md refuses to present it as working before it is
+# proven on the board.
+TARKIN_PKGS_GPU_EXPERIMENTAL="
+mesa-vulkan-panfrost
+vulkan-loader
+mesa-utils
+"
+
+# Alternative network stacks. The default (TARKIN_NET_MODE=wpa) installs nothing
+# from here: wpa_supplicant + dhcpcd are already in TARKIN_PKGS_NETWORK.
+# NetworkManager is offered because the reference project's desktop flow assumes
+# a tray applet; it is opt-in because it replaces dhcpcd as the DHCP client and
+# that configuration is unverified on this board.
+TARKIN_PKGS_NETWORK_NM="
+networkmanager
+networkmanager-wifi
+networkmanager-openrc
+networkmanager-cli
+"
+
 # Names that are *subpackages* of another APKBUILD (checked by
 # tests/check-packages.sh): name parent-apkbuild-path
 TARKIN_SUBPACKAGE_PARENTS="
@@ -154,5 +194,11 @@ mesa-egl:main/mesa
 mesa-gbm:main/mesa
 mesa-dri-gallium:main/mesa
 mesa-gles:main/mesa
+mesa-vulkan-panfrost:main/mesa
+networkmanager-wifi:community/networkmanager
+networkmanager-openrc:community/networkmanager
+networkmanager-cli:community/networkmanager
+pipewire-alsa:community/pipewire
+pipewire-tools:community/pipewire
 e2fsprogs-extra:main/e2fsprogs
 "

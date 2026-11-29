@@ -1,79 +1,183 @@
-# Graphics on the CM1406: what is actually possible
+# Graphics on the CM1406: what is proven, what is not, and why
 
-Short version: **there is no supported hardware acceleration on this
-configuration, and no desktop is presented as accelerated.**
+This page replaces the earlier conclusion "no acceleration because glibc vs
+musl". That conclusion was **wrong in its reasoning** (even if the practical
+result on a stock ChromeOS kernel is the same). The blocker is the **kernel GPU
+driver interface**, not the C library. Below is the evidence chain, then the two
+possible routes, then what this project actually ships.
 
-## What the hardware offers
+---
 
-| Component | Reality |
-|---|---|
-| GPU | Mali-G57 MC2, driven by the **proprietary KBase** kernel driver in the ChromeOS kernel |
-| Mesa | no `panfrost` driver exists for MT8189 in that kernel; there is no DRM render node Mesa could use |
-| ChromeOS userspace | ships `libmali.so.0.54.1` (binary blob, **glibc**, r54p1) |
-| postmarketOS/Alpine | musl libc, non-glibc loader |
+## 1. The hardware
 
-The reference project reached the same conclusion and worked around it with a
-glibc-oriented stack (Arch Linux ARM + patched `libmali` + EGL shim). That path
-does not transplant to musl without a large amount of work, and nothing in it was
-ever verified inside a live compositor session even on Arch.
+| Element | Fact | Source |
+|---|---|---|
+| SoC | MediaTek MT8189 (Kompanio 540), 2×A78 + 6×A55 | MediaTek / board DTS |
+| GPU | **Mali-G57 MC2**, Valhall generation, **Job Manager** (pre-CSF) | `arch/arm64/boot/dts/mediatek/mt8189.dtsi`, ChromeOS kernel |
+| GPU node | `gpu@13000000`, compatible `"mediatek,mt8189-mali", "arm,mali-valhall-jm"`, IRQs job/mmu/gpu | same file |
+| Upstream Mali ID | `0x9093` = Mali-G57 | Mesa `panfrost` docs |
 
-## What this project does
+The `"arm,mali-valhall-jm"` compatible is the *upstream* one: it is exactly what
+`drivers/gpu/drm/panfrost` binds to. So the device tree is not the obstacle.
 
-1. **Console (default, verified path on this board):**
-   `cage` + `foot` on `/dev/dri/card0` with `WLR_RENDERER=pixman`.
-   Software rendering, one window, no GPU. This is what the reference project
-   confirmed working on the CM1406 and what this repository ships.
-2. **Optional Sway session** (`scripts/install-session.sh --session sway`):
-   wlroots-based, starts with `WLR_RENDERER=pixman` too, so it works without any
-   GPU driver. Useful for tiling, screenshots, a bar. **Software rendering at
-   1920x1200** — expect it to be usable for a terminal and slow for anything
-   animated.
-3. **Optional XFCE** (`--session xfce`): X11 through `xorg-server` with the
-   modesetting driver, `elogind` + `lightdm`. Marked **experimental and
-   unverified**: the reference project reports that a GDM greeter goes black on
-   this board, and SDDM was never tried.
-4. **KDE Plasma / GNOME: not offered.** Both need a working DRM/EGL stack
-   (KWin and Mutter will not run on pixman at this resolution), and neither was
-   ever brought up on this hardware. Offering them would produce a black screen
-   and a false promise.
-5. **Acceleration via the vendor blob: documented as experimental only**
-   (`docs/GRAPHICS.md`, this file, section below). Not enabled by any script.
+## 2. The kernel side — this is where it stops
 
-## The vendor blob path (experimental, do not expect it to work yet)
+The ChromeOS kernel on this machine is built with the **proprietary ARM kbase
+driver**, not with drm/panfrost. Proof, from the ChromeOS kernel tree
+(`chromeos/config/chromeos/arm64/chromiumos-mediatek.flavour.config`,
+branch `chromeos-6.6`, the branch this board's 6.6.147 kernel comes from):
 
-What would be needed, in order:
-
-1. a **musl** build of `libmali` for r54p1 (ChromeOS ships a glibc one; the
-   reference project had to patch the glibc build's `GLIBC_ABI_DT_RELR`
-   requirement, which musl does not provide at all);
-2. a Wayland-EGL shim exporting `eglGetProcAddress` with the vendor symbols,
-   linked `-Bsymbolic` into a private prefix;
-3. a compositor that accepts an externally provided EGL device — Sway/Hyprland
-   can, `cage` can, GNOME cannot;
-4. DMA-BUF allocation through the vendor driver, which KBase exposes only
-   through its own ioctls.
-
-Steps 1 and 4 are hard blockers on musl. `tarkin-gpu-check` (shipped in
-`rootfs/usr/local/bin`) reports what the current system actually exposes:
-
-```sh
-sudo tarkin-gpu-check
+```
+CONFIG_MALI=y
+CONFIG_MALI_EXPERT=y
+CONFIG_MALI_PLATFORM_NAME="mediatek"
 ```
 
-It prints the DRM nodes, the driver name, whether a render node exists, and which
-EGL vendors Mesa loads. **If it says `render node: none`, no accelerated desktop
-can work**, whatever the compositor.
+and, in the same file, **no `CONFIG_DRM_PANFROST`**: the symbol is not set, not
+`=y`, not `=m`. The kernel therefore exposes:
 
-## Choosing a session
+* `/dev/mali0` — kbase ioctl interface (proprietary ABI, per kbase release);
+* **no `/dev/dri/renderD128`** — the generic DRM render node Mesa uses;
+* no `DRM_IOCTL_PANFROST_SUBMIT`, no `DRM_IOCTL_PANTHOR_*`.
 
-```sh
-sudo scripts/install-session.sh --list
-sudo scripts/install-session.sh --session console     # default: cage + foot
-sudo scripts/install-session.sh --session sway        # software rendered sway
-sudo scripts/install-session.sh --session xfce        # experimental, X11
+Every Mesa driver for Mali goes through the DRM subsystem, not kbase:
+
+| Mesa component | Kernel interface required | Available here |
+|---|---|---|
+| `gallium/panfrost` (GLES 3.1, GL 3.1 on G57) | `/dev/dri/renderD*` + `DRM_IOCTL_PANFROST_SUBMIT` | **no** |
+| `vulkan/panfrost` = panvk | same, via `pan_kmod` | **no** |
+| `panthor` (CSF GPUs only, not ours) | `/dev/dri/renderD*` + panthor ioctls | no (wrong generation) |
+| vendor `libmali` (blob) | `/dev/mali0` ioctls of *its own* kbase release | only with the matching blob |
+
+So on a stock ChromeOS kernel, **libc is not the blocker**: even a perfectly musl-built
+`libmali` can only drive the GPU if it was built for the exact kbase release the
+kernel ships (`r54p1` here), and Mesa cannot drive it at all because there is no
+DRM render node to open. The reference project worked around this with the
+glibc blob (`libmali.so.0.54.1`) plus a patched `GLIBC_ABI_DT_RELR` version
+symbol, an `LD_PRELOAD` EGL shim and Zink; that path is a *userspace* workaround
+for the *same* kernel limitation. It is not "what Arch can do and musl cannot".
+
+It is therefore not true that acceleration is impossible *because Alpine is
+musl*: the same code cannot use this GPU on glibc either without the vendor blob
+for this exact kbase release.
+
+**Consequence for any desktop:** KWin, Mutter and Xwayland compositing all need a
+GL/EGL implementation with a real renderer. Without a render node the choice is
+`llvmpipe`/`pixman` (CPU). That is usable for a terminal, a file manager and a
+text editor; it is not usable for a plasma shell with blur effects. That is why
+KDE Plasma and GNOME are not offered (section 5).
+
+## 3. What Mesa offers for this GPU, and how to get it here
+
+Alpine's `main/mesa` (26.3.1 at the time of writing) builds, for `aarch64`,
+gallium drivers including **`panfrost`**, and the subpackage
+**`mesa-vulkan-panfrost`** (panvk). Verified in the aports tree:
+
+```
+case "$CARCH" in
+aarch64)
+	_gallium_drivers="$_gallium_drivers,vc4,v3d,freedreno,lima,panfrost,etnaviv,tegra,asahi,svga"
+	...
+	$pkgname-vulkan-panfrost:_vulkan
 ```
 
-Only one program may own the screen: `install-session.sh` disables
-`tarkin-console` when a session is installed, and re-enables it when you go back
-to `console`. Running two compositors on one DRM node fails with
-`CBackend::create() failed` (the reference project hit exactly that).
+So the *userspace* driver is one `apk add` away. What is missing is the kernel
+half. Which brings us to the only real route to acceleration.
+
+## 4. The route to hardware acceleration (not taken, on purpose)
+
+Mainline Linux now has an MT8189 port in progress — this is new, and it changes
+the outlook compared to an audit done in 2025:
+
+* a `mt8189.dtsi` and MT8189 DSI/SMI/PCIe/scpsys bindings are going through
+  review on the lists (MediaTek + Collabora), and drm/mediatek gained MT8189 DSI
+  support;
+* a third party runs mainline (linux-next + the posted MT8189 series) as a daily
+  driver on a **sibling skywalker board** (Lenovo IdeaPad Slim 3 / "quigon"),
+  including graphics and an upstream-submitted ALSA UCM profile;
+* the mainline GPU node keeps `"arm,mali-valhall-jm"`, so **drm/panfrost is
+  supposed to bind** on mainline — that is the whole point of the compatible.
+
+Turning that into acceleration on the CM1406 needs, in this order:
+
+1. **a mainline-based kernel** built with `CONFIG_DRM_PANFROST=y`, the
+   `mt8189-skywalker-tarkin` device tree, and the panel/codec/touchpad/EC
+   bindings for *this* board (the sibling "quigon" DTS is not Tarkin's);
+2. **depthcharge acceptance**: the kernel must be packed as a ChromeOS FIT image
+   and signed with the developer keys (`futility vbutil_kernel`), exactly like
+   the stock one, or the firmware refuses it;
+3. **an unbrick path**: this is a test kernel on removable media, so a failure
+   means "unplug the stick", not "recovered Chromebook";
+4. then `mesa-dri-gallium` binds panfrost, `/dev/dri/renderD128` appears, and
+   `WLR_RENDERER=gles2` / a Plasma session become *testable* propositions.
+
+**None of steps 1–3 has been done here.** Building a kernel we cannot boot and
+shipping it as "supported" is precisely the failure this project refuses.
+The honest status is therefore: *the hardware can very likely be accelerated one
+day, with a mainline kernel; on the stock ChromeOS kernel it cannot.*
+
+There is also a documented dead end worth recording: **panvk on kbase**. Several
+forks patch Mesa's panvk to talk to `/dev/mali0` instead of `/dev/dri` (for
+Android). They target other kbase releases and, more importantly, upstream Mesa
+rejects the approach. Do not expect `mesa-vulkan-panfrost` to work against the
+kbase kernel: it is compiled for `pan_kmod` (DRM), so without a render node it
+will simply fail to enumerate. That is why the Vulkan set is opt-in.
+
+## 5. The staged path this project ships
+
+| Stage | What it is | Status |
+|---|---|---|
+| 1. Console | `cage` + `foot` on the panel, `WLR_RENDERER=pixman`, `LIBGL_ALWAYS_SOFTWARE=1` | **default, works per the reference project** |
+| 2. Wayland session | `install-session.sh --session sway` (wlroots, pixman) | implemented, unverified on hardware |
+| 3. Hardware acceleration | needs a mainline kernel with drm/panfrost (section 4) | **not available**; tools detect it if it ever appears |
+| 4. XFCE | X11 + lightdm, modesetting, CPU rendering | experimental, unverified |
+| 5. KDE Plasma / GNOME | need GL with a real renderer | **not offered**; will be reconsidered only if stage 3 becomes true |
+
+Switching stages is explicit, one service owner at a time
+(`scripts/install-session.sh`). Nothing silently upgrades to GPU rendering:
+`tarkin-console` takes the renderer from the environment and *defaults* to
+software, so a render-node-less boot can never end in a black screen caused by
+a hopeful `WLR_RENDERER=gles2`.
+
+## 6. What is proven, and what is not
+
+**Proven by reading the sources named above**
+
+- The GPU is a Valhall-JM Mali-G57 with the upstream compatible in the DT.
+- The ChromeOS 6.6 kernel that boots this board has `CONFIG_MALI=y` and no
+  `CONFIG_DRM_PANFROST`.
+- Alpine ships panfrost (gallium) and panvk (Vulkan) for aarch64.
+- Mesa's Mali drivers need a DRM render node; kbase is not one.
+
+**Not proven (needs the board, and mostly a different kernel)**
+
+- That drm/panfrost binds cleanly on MT8189 (nobody has booted a mainline
+  Tarkin kernel publicly).
+- That panfrost is stable on this GPU/IOMMU combination.
+- Anything about a Plasma or GNOME session here.
+
+**Do not trust any screenshot of "KDE on CM1406" that does not print the output
+of `sudo tarkin-gpu-check` next to it.** On this kernel it will say
+`render node: none`.
+
+## 7. Commands
+
+```sh
+sudo tarkin-gpu-check          # DRM nodes, render node, GL/EGL/Vulkan vendors
+sudo tarkin-gpu-check --json   # same, machine readable (for a report)
+glxinfo -B; eglinfo -B         # Mesa drivers actually loaded (mesa-utils if installed)
+cat /proc/device-tree/model    # "Google Tarkin board"
+```
+
+If `tarkin-gpu-check` prints a render node, the kernel in use is no longer the
+stock one: record `uname -r` and re-read section 4 before enabling anything.
+
+## 8. References
+
+- Mesa panfrost documentation (GL/GLES 3.1 on G57, hardware ID 0x9093).
+- ChromeOS kernel `chromeos-6.6`: `chromiumos-mediatek.flavour.config`,
+  `arch/arm64/boot/dts/mediatek/mt8189.dtsi`, `mt8189-skywalker-tarkin.dts`.
+- Alpine aports `main/mesa/APKBUILD` (aarch64 gallium + vulkan subpackages).
+- LKML: `dt-bindings: gpu: mali-bifrost: Add compatible for MT8188/MT8192/MT8370`
+  series, `drm/mediatek` MT8189 DSI series.
+- Public skywalker mainline reports (sibling boards; **not** this one).

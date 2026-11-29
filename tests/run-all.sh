@@ -1,18 +1,27 @@
 #!/bin/bash
 # run-all.sh - the offline test suite. No hardware, no network, no root.
 #
-#   tests/run-all.sh              run everything
+#   tests/run-all.sh              run everything (offline suites only)
 #   tests/run-all.sh -v           show each suite's full output
-#   tests/run-all.sh --tests a b  only the named suites (structure, boot, rootfs, packages, scripts)
+#   tests/run-all.sh --tests a b  only the named suites
+#   tests/run-all.sh --with-hardware   also run tests/test-hardware.sh (it SKIPS
+#                                      unless it is really on the CM1406)
+#
+# The offline suites never touch hardware and always run. The hardware suite is
+# separate on purpose: it exits 77 (skip) off-board, so it can never report a
+# physical result for a machine that is not the CM1406.
 #
 # Exit code 0 = every suite passed.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VERBOSE=0
 ONLY=()
+WITH_HARDWARE=0
+SKIPPED=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -v|--verbose) VERBOSE=1; shift ;;
+    --with-hardware) WITH_HARDWARE=1; shift ;;
     --tests) shift; while [[ $# -gt 0 && "$1" != -* ]]; do ONLY+=("$1"); shift; done ;;
     -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -25,6 +34,11 @@ SUITES=(
   "rootfs:test-rootfs.sh"
   "packages:test-packages.sh"
   "scripts:test-scripts.sh"
+  "gpu:test-gpu.sh"
+  "audio:test-audio.sh"
+  "network:test-network.sh"
+  "kernel:test-kernel.sh"
+  "install-phases:test-install-phases.sh"
 )
 
 selected() {
@@ -58,6 +72,17 @@ for entry in "${SUITES[@]}"; do
   echo
 done
 
+if (( WITH_HARDWARE )); then
+  ran=$((ran + 1))
+  echo "########## hardware (skips unless on the CM1406)"
+  bash "$HERE/test-hardware.sh"
+  case $? in
+    0)   : ;;
+    77)  SKIPPED+=("hardware"); echo "== hardware: SKIPPED (not on the board; nothing was tested)"; echo ;;
+    *)   failed+=("hardware") ;;
+  esac
+fi
+
 if (( ran == 0 )); then
   echo "[-] no suite selected" >&2
   exit 2
@@ -67,4 +92,4 @@ if (( ${#failed[@]} )); then
   echo "== FAILED: ${failed[*]}"
   exit 1
 fi
-echo "== All $ran suite(s) passed."
+echo "== All $ran suite(s) passed${SKIPPED[*]:+ (skipped: ${SKIPPED[*]})}."

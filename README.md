@@ -243,6 +243,9 @@ docs/BOOT.md                  la chaîne de démarrage, pas à pas
 docs/BUILD.md                 construire, tester, distribuer
 docs/INSTALL.md               installation détaillée
 docs/GRAPHICS.md              ce qui est possible (et pourquoi pas de GPU)
+docs/KERNEL.md                noyau, modules, firmware : mise à jour reproductible
+docs/NETWORK.md               Wi-Fi MT7925 et Bluetooth : pilotes, firmwares, choix de pile
+docs/AUDIO.md                 RT5650 : UCM, routage, diagnostics
 docs/AUDIT.md                 comparaison ligne par ligne avec le projet Arch
 docs/RAPPORT.md               rapport final : chaque correctif, son test, ses limites
 docs/REFERENCE.md             référence technique complète
@@ -286,11 +289,13 @@ sudo bash scripts/install-session.sh --session sway      # façon tuiles, logici
 sudo bash scripts/install-session.sh --session xfce      # expérimental
 ```
 
-**Il n'y a pas d'accélération GPU** sur cette machine en postmarketOS : le
-pilote Mali fourni par ChromeOS est compilé pour glibc, Alpine utilise musl.
-Tout rendu est logiciel (pixman). KDE et GNOME ne sont pas proposés : ils
-démarrent mais sont inutilisables sans accélération. Les détails et les preuves
-sont dans [docs/GRAPHICS.md](docs/GRAPHICS.md).
+**Il n'y a pas d'accélération GPU** sur cette machine aujourd'hui. La raison
+n'est pas musl : le noyau ChromeOS 6.6 expose le GPU via l'interface KBase
+propriétaire (`/dev/mali0`) et n'a pas `CONFIG_DRM_PANFROST`, donc aucun nœud de
+rendu DRM ne peut servir Mesa. Tout rendu est logiciel (pixman). KDE et GNOME ne
+sont pas proposés : ils démarrent mais sont inutilisables sans accélération.
+Preuves, dépendances et chemin mainline : [docs/GRAPHICS.md](docs/GRAPHICS.md) ;
+côté noyau : [docs/KERNEL.md](docs/KERNEL.md).
 
 ## Sécurité et limites
 

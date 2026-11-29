@@ -1,12 +1,58 @@
 #!/bin/sh
 # tarkin-gpu-check - what graphics this system can actually do.
 #
-# Reports the DRM devices, their kernel driver, whether a render node exists
-# (Mesa needs one to accelerate), and which EGL/GLES vendors are installed.
-# Read-only. Exit 0 = something usable found, 1 = software rendering only.
+# Reports the kernel GPU driver (kbase vs drm/panfrost), the DRM devices, whether
+# a render node exists (Mesa needs one to accelerate), the Mesa drivers present,
+# and the Vulkan/panvk state. Read-only, no root needed.
+#
+#   tarkin-gpu-check           human readable
+#   tarkin-gpu-check --json    machine readable (for a bug report)
+#
+# Exit 0 = a render node exists (acceleration may be possible, still to be
+# tested), 1 = software rendering only. See docs/GRAPHICS.md for why.
 set -u
 
+JSON=0
+[ "${1:-}" = --json ] && JSON=1
 rc=0
+have() { command -v "$1" >/dev/null 2>&1; }
+
+if [ "$JSON" = 1 ]; then
+	drv=""; nodes=""; rnode="none"
+	for c in /sys/class/drm/card[0-9]; do
+		[ -e "$c" ] || continue
+		[ -e "/dev/dri/$(basename "$c")" ] || continue
+		nodes="$nodes $(basename "$c")"
+		[ -n "$drv" ] || drv="$(readlink -f "$c/device/driver" 2>/dev/null | sed "s|.*/||")"
+	done
+	ls /dev/dri/renderD* >/dev/null 2>&1 && rnode="$(ls /dev/dri/renderD* | tr "\n" " ")"
+	printf '{"model":"%s","kernel":"%s","gpu_driver":"%s","cards":"%s","render_node":"%s",' \
+		"$( [ -r /proc/device-tree/model ] && tr -d "\0" < /proc/device-tree/model 2>/dev/null || echo unknown)" "$(uname -r)" \
+		"${drv:-none}" "${nodes# }" "$rnode"
+	printf '"kbase":%s,' "$(ls /dev/mali* >/dev/null 2>&1 && echo true || echo false)"
+	printf '"mesa_dri":"%s","vulkan_drivers":%s}\n' \
+		"$(ls /usr/lib/dri 2>/dev/null | tr "\n" " ")" \
+		"$(ls /usr/share/vulkan/icd.d 2>/dev/null | awk 'BEGIN{printf "["} {printf "%s\"%s\"", sep, $0; sep=","} END{printf "]"}')"
+	[ -n "${rnode%%none*}" ] && exit 0 || exit 1
+fi
+
+echo "== Kernel interface (this decides everything)"
+if [ -e /dev/mali0 ]; then
+	echo "   /dev/mali0 present -> the proprietary kbase driver owns the GPU."
+	echo "   Mesa (panfrost/panvk) cannot use it: it speaks DRM, not kbase."
+else
+	echo "   no /dev/mali0 -> kbase is not bound (or not built in)."
+fi
+if ls /dev/dri/renderD* >/dev/null 2>&1; then
+	echo "   render node present -> a Mesa driver *could* bind."
+else
+	echo "   no DRM render node -> panfrost cannot bind, whatever the userspace."
+fi
+if grep -q '^panfrost' /proc/modules 2>/dev/null; then
+	echo "   module: panfrost loaded"
+fi
+
+echo
 echo "== DRM devices"
 nodes=""
 for c in /sys/class/drm/card[0-9] /sys/class/drm/renderD[0-9]*; do
@@ -50,6 +96,23 @@ if [ -d /usr/lib/dri ]; then
 fi
 
 echo
+echo "== Vulkan (panvk / experimental)"
+if [ -d /usr/share/vulkan/icd.d ]; then
+	printf '   ICDs: %s\n' "$(ls /usr/share/vulkan/icd.d 2>/dev/null | tr '\n' ' ')"
+	if ls /usr/share/vulkan/icd.d/*panfrost* >/dev/null 2>&1; then
+		echo "   mesa-vulkan-panfrost installed: it needs a render node (see above)."
+		if have vulkaninfo; then
+			vulkaninfo --summary 2>/dev/null | sed -n '/deviceName/,+2p' | head -6 | sed 's/^/   /' \
+				|| echo "   vulkaninfo found no device (expected without a render node)."
+		else
+			echo "   (vulkaninfo not installed; apk add mesa-utils for it)"
+		fi
+	fi
+else
+	echo "   no Vulkan ICD directory (mesa-vulkan-panfrost not installed: that is the default)"
+fi
+
+echo
 echo "== Vendor blob (ChromeOS libmali)"
 if ls /usr/lib/libmali* /usr/local/lib/tarkin-gpu/lib/libmali* >/dev/null 2>&1; then
 	echo "   found: $(ls /usr/lib/libmali* /usr/local/lib/tarkin-gpu/lib/libmali* 2>/dev/null | tr '\n' ' ')"
@@ -60,7 +123,7 @@ else
 fi
 
 echo
-if (( rc == 0 )); then
+if [ "$rc" = 0 ]; then
 	echo "== A render node exists: an accelerated compositor may work. Test it, do not assume it."
 else
 	echo "== Software rendering only. That is the supported configuration on this board:"

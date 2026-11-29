@@ -1,0 +1,25 @@
+#!/bin/sh
+# audio-route HP MIC - called by audio-jack --watch on every headset event.
+# HP=1 -> headphones, HP=0 -> speakers; MIC=1 -> headset microphone.
+# Kept separate from tarkin-audio so the watch loop stays a two-line script.
+set -u
+
+hp="${1:-0}"
+mic="${2:-0}"
+
+if [ "$hp" = 1 ]; then
+	/usr/local/bin/tarkin-audio --headphones
+else
+	/usr/local/bin/tarkin-audio --speakers
+fi
+
+# Headset microphone vs internal: the UCM devices are "Mic" and "Internal Mic".
+if command -v alsaucm >/dev/null 2>&1; then
+	if [ "$mic" = 1 ]; then
+		alsaucm -c mt8189_rt5650 set _enadev Mic >/dev/null 2>&1 || true
+	else
+		alsaucm -c mt8189_rt5650 set _enadev "Internal Mic" >/dev/null 2>&1 || true
+	fi
+fi
+
+echo "jack: headphone=$hp mic=$mic" >&2

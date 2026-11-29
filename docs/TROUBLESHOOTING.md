@@ -149,8 +149,55 @@ sudo wpa_cli -i wlan0 status            # wpa_state=COMPLETED
 dmesg | grep -i mt7925                  # firmware manquant ?
 ```
 
-Si `dmesg` signale un firmware absent, relancez `scripts/repair-boot.sh` depuis
-ChromeOS (il recopie `/lib/firmware` du noyau en cours).
+Si `dmesg` signale un firmware absent, relancez depuis ChromeOS :
+
+```sh
+sudo bash scripts/kernel-sync.sh --diff      # ce qui manque sur la clé
+sudo bash scripts/kernel-sync.sh --update    # recopie modules + firmware, re-signe
+```
+
+`--update` est préférable à `repair-boot.sh` seul : il écrit aussi le manifeste
+d'empreintes, ce qui rend la clé vérifiable ensuite (`--verify`) et permet de
+savoir si elle est bien à jour. Détail : [docs/KERNEL.md](KERNEL.md).
+
+### Plus de son, ou son sur la mauvaise sortie
+
+```sh
+sudo tarkin-audio                      # état : carte, verbe UCM, route, volumes
+sudo tarkin-audio --test               # haut-parleurs
+sudo tarkin-audio --test --headphones  # casque
+sudo tarkin-audio --mic-test           # micro interne (ou micro du casque)
+python3 /usr/local/libexec/tarkin/audio-jack --status   # détection du jack
+dmesg | grep -i "rt5650\|mt8189"        # codec non sondé ?
+```
+
+Si le verbe UCM ne se charge pas, le routage est faux même quand la carte
+apparaît : `alsaucm -c mt8189_rt5650 list _verbs` doit afficher `HiFi`. Voir
+[docs/AUDIO.md](AUDIO.md) pour la carte des PCM et les limites connues.
+
+### Le Bluetooth ne trouve rien
+
+```sh
+rfkill list bluetooth
+sudo rc-service bluetooth status
+sudo bluetoothctl show                 # un contrôleur doit répondre
+lsusb | grep 13d3                      # 13d3:3602 attendu (non confirmé)
+```
+
+Le Bluetooth n'a **jamais** été validé sur cette carte. `BT_KILL_1V8_L` (GPIO 145)
+et `WIFI_KILL_1V8_L` (GPIO 146) sont les deux coupures matérielles ; elles ne sont
+pas pilotées par ce projet. Voir [docs/NETWORK.md](NETWORK.md).
+
+### Mise à jour du noyau après une mise à jour de ChromeOS
+
+```sh
+sudo bash scripts/kernel-sync.sh --diff
+sudo bash scripts/kernel-sync.sh --update
+```
+
+Puis, sur la clé : `sudo bash scripts/kernel-sync.sh --verify`. Tant que les trois
+étapes de [docs/KERNEL.md](KERNEL.md) §5 n'ont pas tourné sur la carte, la mise à
+jour est incomplète.
 
 ### Le terminal ne redémarre pas après l'avoir fermé
 

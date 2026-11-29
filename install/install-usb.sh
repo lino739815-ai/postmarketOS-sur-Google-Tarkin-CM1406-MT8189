@@ -22,6 +22,9 @@ LOG="$WORK/tarkin-install.log"
 KERNEL_TMP_DIR=""
 RESUME=0
 RESUMING=0
+NET_MODE="${TARKIN_NET_MODE:-wpa}"
+PIPEWIRE="${TARKIN_PIPEWIRE:-0}"
+GPU_EXPERIMENTAL="${TARKIN_GPU_EXPERIMENTAL:-0}"
 DRY_RUN=0
 RESUMABLE=0
 PASS_MIN=8
@@ -144,6 +147,9 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --pmos|-p)     PMOS_SOURCE="${2:?missing value for $1}"; PMOS_CUSTOM=1; shift 2 ;;
     --keymap|-k)    KEYMAP_ARG="${2:?missing value for $1}"; shift 2 ;;
+    --network|-n)   NET_MODE="${2:?missing value for $1}"; shift 2 ;;
+    --with-pipewire) PIPEWIRE=1; shift ;;
+    --experimental-gpu) GPU_EXPERIMENTAL=1; shift ;;
     --wifi-ssid|-s) WIFI_SSID="${2:?missing value for $1}"; shift 2 ;;
     --wifi-pass|-w) die "Do not pass Wi-Fi passwords on the command line; the installer prompts for it." ;;
     --resume)       RESUME=1; shift ;;
@@ -158,6 +164,11 @@ Options:
   --wifi-ssid, -s <ssid>          Wi-Fi network (WPA2-PSK); the passphrase is prompted. Default: the network
                                   saved in ChromeOS, if any.
   --keymap,  -k <layout>          Keyboard layout of the on-screen terminal (xkb name: fr, us, de, ...). Default: fr
+  --network, -n <wpa|nm>          Wi-Fi stack: wpa_supplicant+dhcpcd (default, what the reference project
+                                  uses) or NetworkManager (opt-in, unverified on this board)
+  --with-pipewire                 install PipeWire for the console session (per-user daemon, optional)
+  --experimental-gpu              install the panfrost Vulkan userspace (mesa-vulkan-panfrost, vulkan-loader);
+                                  it can only work if the kernel exposes a render node - see docs/GRAPHICS.md
   --resume                        Continue an interrupted install on the same stick (finished steps are skipped).
   --dry-run                       Run the checks and show the plan; download, write and change nothing.
 Environment:
@@ -175,6 +186,11 @@ USAGE
     *)  [[ -z "$DEV" ]] || die "Unknown argument: $1"; DEV="$1"; shift ;;
   esac
 done
+
+case "$NET_MODE" in
+  wpa|nm) : ;;
+  *) die "--network must be 'wpa' (wpa_supplicant + dhcpcd) or 'nm' (NetworkManager), not '$NET_MODE'." ;;
+esac
 
 [[ -n "$DEV" ]]       || die "Usage: sudo $0 [options] /dev/sdX"
 [[ "$EUID" -eq 0 ]]   || die "Run this script as root."
@@ -812,7 +828,16 @@ ROOT_PARTUUID="$(blkid -s PARTUUID -o value "$part2")"
 echo "== Installing Tarkin configuration..."
 printf 'PARTUUID=%s / ext4 defaults,noatime 0 1\n' "$ROOT_PARTUUID" > "$MNT/etc/fstab"
 echo "google-tarkin" > "$MNT/etc/hostname"
+# The desktop account: 'user' by default (TARKIN_USER in scripts/lib-tarkin.sh),
+# override with TARKIN_USER=... when running the installer.
+HOME_DIR="/home/$TARKIN_USER"
 cp -R --no-preserve=ownership "$REPO_ROOT/rootfs/." "$MNT/"
+# Service files that must know the desktop account carry @TARKIN_USER@; the
+# installer is the only place that knows it. Replace it in every copied file.
+while IFS= read -r f; do
+  grep -q '@TARKIN_USER@' "$f" 2>/dev/null || continue
+  sed -i "s|@TARKIN_USER@|$TARKIN_USER|g" "$f"
+done < <(grep -rl '@TARKIN_USER@' "$MNT/etc" 2>/dev/null || true)
 ( cd "$REPO_ROOT/rootfs" && find . -type f ) | while read -r f; do
   chown 0:0 "$MNT/$f"
   case "$f" in
@@ -824,25 +849,22 @@ done
   chown -h 0:0 "$MNT/$f"
 done
 
-# postmarketOS user: create 'user' if the rootfs does not have it
-USER_UID="$(awk -F: '$1 == "user" { print $3 }' "$MNT/etc/passwd" 2>/dev/null || true)"
-USER_GID="$(awk -F: '$1 == "user" { print $4 }' "$MNT/etc/passwd" 2>/dev/null || true)"
+# postmarketOS user: create it if the rootfs does not have it
+USER_UID="$(awk -F: -v u="$TARKIN_USER" '$1 == u { print $3 }' "$MNT/etc/passwd" 2>/dev/null || true)"
+USER_GID="$(awk -F: -v u="$TARKIN_USER" '$1 == u { print $4 }' "$MNT/etc/passwd" 2>/dev/null || true)"
 if [[ -z "$USER_UID" ]]; then
-  echo "== Creating the 'user' account..."
-  in_chroot adduser -D -u 1000 -G users -s /bin/sh user 2>/dev/null || \
-  in_chroot adduser -D -s /bin/sh user 2>/dev/null || \
-  echo "[!] Could not create user 'user' with adduser; creating it manually."
-  if ! grep -q '^user:' "$MNT/etc/passwd"; then
-    echo 'user:x:1000:1000::/home/user:/bin/sh' >> "$MNT/etc/passwd"
-    echo 'user:x:1000:' >> "$MNT/etc/group"
-    mkdir -p "$MNT/home/user"
-    chown 1000:1000 "$MNT/home/user"
-    chmod 755 "$MNT/home/user"
+  echo "== Creating the '$TARKIN_USER' account..."
+  in_chroot adduser -D -u 1000 -G users -s /bin/sh "$TARKIN_USER" 2>/dev/null || \
+  in_chroot adduser -D -s /bin/sh "$TARKIN_USER" 2>/dev/null || \
+  echo "[!] Could not create user '$TARKIN_USER' with adduser; creating it manually."
+  if ! grep -q "^$TARKIN_USER:" "$MNT/etc/passwd"; then
+    echo "$TARKIN_USER:x:1000:1000::$HOME_DIR:/bin/sh" >> "$MNT/etc/passwd"
+    echo "$TARKIN_USER:x:1000:" >> "$MNT/etc/group"
   fi
   USER_UID=1000; USER_GID=1000
 fi
 USER_UID="${USER_UID:-1000}"; USER_GID="${USER_GID:-1000}"
-[[ -d "$MNT/home/user" ]] || { mkdir -p "$MNT/home/user"; chown "$USER_UID:$USER_GID" "$MNT/home/user"; }
+[[ -d "$MNT$HOME_DIR" ]] || { mkdir -p "$MNT$HOME_DIR"; chown "$USER_UID:$USER_GID" "$MNT$HOME_DIR"; }
 
 # sudo for the user (wheel group)
 [[ -d "$MNT/etc/sudoers.d" ]] || install -d -m 750 "$MNT/etc/sudoers.d"
@@ -951,6 +973,22 @@ else
   chmod 644 "$MNT/etc/tarkin/kernel-packages.conf"
   in_chroot apk update \
     || { PKG_OK=0; echo "[!] apk update failed (no network from this shell, or no route to the mirrors?)." >&2; }
+  # Network stack: wpa_supplicant + dhcpcd by default; NetworkManager is opt-in.
+  # Both never coexist: two DHCP clients on one interface fight over the route.
+  if [[ "$NET_MODE" == nm ]]; then
+    echo "   Wi-Fi stack: NetworkManager (opt-in)"
+    TARKIN_PKGS_MANDATORY="$TARKIN_PKGS_NETWORK_NM $TARKIN_PKGS_MANDATORY"
+  else
+    TARKIN_PKGS_MANDATORY="$TARKIN_PKGS_MANDATORY"
+  fi
+  if (( PIPEWIRE )); then
+    echo "   Sound: ALSA + PipeWire (per-user daemon)"
+    TARKIN_PKGS_MANDATORY="$TARKIN_PKGS_MANDATORY $TARKIN_PKGS_AUDIO_PIPEWIRE"
+  fi
+  if (( GPU_EXPERIMENTAL )); then
+    echo "   Graphics: panfrost Vulkan userspace requested (experimental, see docs/GRAPHICS.md)"
+    TARKIN_PKGS_MANDATORY="$TARKIN_PKGS_MANDATORY $TARKIN_PKGS_GPU_EXPERIMENTAL"
+  fi
   if (( PKG_OK )); then
     # shellcheck disable=SC2086
     if ! in_chroot apk add --no-cache $TARKIN_PKGS_MANDATORY; then
@@ -991,16 +1029,16 @@ add_user_to_group() {
   local g="$1"
   if in_chroot addgroup "$g" 2>/dev/null; then :; fi          # create it if missing
   grep -q "^$g:" "$MNT/etc/group" || return 0                  # group does not exist here
-  if ! in_chroot addgroup user "$g" 2>/dev/null; then
+  if ! in_chroot addgroup "$TARKIN_USER" "$g" 2>/dev/null; then
     # addgroup refuses when the user is already a member; only report real failures
-    awk -F: -v g="$g" -v u="user" '$1 == g { n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == u) ok = 1 } END { exit !ok }' \
+    awk -F: -v g="$g" -v u="$TARKIN_USER" '$1 == g { n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == u) ok = 1 } END { exit !ok }' \
       "$MNT/etc/group" || echo "[!] Could not add user to group $g." >&2
   fi
 }
-for g in video input render audio seat wheel; do add_user_to_group "$g"; done
+for g in video input render audio seat wheel plugdev; do add_user_to_group "$g"; done
 
 SUDO_OK=0
-user_groups=" $(in_chroot id -nG user 2>/dev/null || true) "
+user_groups=" $(in_chroot id -nG "$TARKIN_USER" 2>/dev/null || true) "
 visudo_path=""
 for v in /usr/bin/visudo /usr/sbin/visudo /sbin/visudo; do
   [[ -x "$MNT$v" ]] && { visudo_path="$v"; break; }
@@ -1011,15 +1049,15 @@ if [[ -x "$MNT/usr/bin/sudo" && -n "$visudo_path" && "$user_groups" == *" wheel 
 fi
 
 if (( NEED_PASSWORD )); then
-  in_chroot_stdin "$(printf 'user:%s\n' "$USER_PASS")" chpasswd \
-    || die "Could not set the password of user on the stick."
+  in_chroot_stdin "$(printf '%s:%s\n' "$TARKIN_USER" "$USER_PASS")" chpasswd \
+    || die "Could not set the password of $TARKIN_USER on the stick."
   if (( ! SUDO_OK )); then
     in_chroot_stdin "$(printf 'root:%s\n' "$USER_PASS")" chpasswd || die "Could not set the root password on the stick."
-    echo "   [!] sudo is not usable on the stick, so root is NOT locked: root now has the same password as user."
+    echo "   [!] sudo is not usable on the stick, so root is NOT locked: root now has the same password as $TARKIN_USER."
   fi
   USER_PASS=""
   mark_done password
-  echo "   Password set for user."
+  echo "   Password set for $TARKIN_USER."
 fi
 if (( SUDO_OK )); then
   in_chroot passwd -l root >/dev/null 2>&1 || true
@@ -1068,10 +1106,28 @@ fi
 for svc in devfs dmesg hwdrivers; do enable_svc "$svc" sysinit; done
 for svc in udev udev-trigger udev-settle; do enable_svc "$svc" sysinit; done
 for svc in modules sysctl hostname bootmisc swap; do enable_svc "$svc" boot; done
-for svc in networking wpa_supplicant dhcpcd; do enable_svc "$svc" default; done
-for svc in seatd tarkin-touchpad tarkin-audio tarkin-bootcheck tarkin-firstboot tarkin-console; do
+if [[ "$NET_MODE" == nm ]]; then
+  # NetworkManager owns the interface: it runs its own DHCP client and starts
+  # wpa_supplicant itself. Enabling both stacks is the classic "no route after
+  # connect" bug, so only one of them is ever enabled.
+  for svc in networking networkmanager; do enable_svc "$svc" default; done
+  for svc in wpa_supplicant dhcpcd; do
+    rm -f "$MNT"/etc/runlevels/*/"$svc" 2>/dev/null || true
+  done
+  echo "   Wi-Fi: NetworkManager enabled; wpa_supplicant/dhcpcd left disabled."
+else
+  for svc in networking wpa_supplicant dhcpcd; do enable_svc "$svc" default; done
+  rm -f "$MNT"/etc/runlevels/*/networkmanager 2>/dev/null || true
+fi
+# Bluetooth: the hardware is present (MT7925 combo); whether the firmware loads
+# is only knowable on the board, so the service is enabled and tolerated.
+enable_svc bluetooth default
+for svc in seatd tarkin-touchpad tarkin-audio tarkin-audio-jack tarkin-bootcheck tarkin-firstboot tarkin-console; do
   enable_svc "$svc" default
 done
+if (( PIPEWIRE )); then
+  enable_svc tarkin-audio-tools default
+fi
 enable_svc local default
 for svc in killprocs mount-ro savecache; do enable_svc "$svc" shutdown; done
 

@@ -30,11 +30,9 @@ need_cmd() {
 check_offline() {
   step "Offline checks"
   need_cmd bash sh tar gzip find
-  bash "$ROOT/tests/test-structure.sh"
-  bash "$ROOT/tests/test-boot.sh"
-  bash "$ROOT/tests/test-packages.sh"
-  bash "$ROOT/tests/test-rootfs.sh"
-  bash "$ROOT/tests/test-scripts.sh"
+  # One entry point: run-all.sh registers every suite, so a new suite cannot be
+  # forgotten here (tests/test-structure.sh asserts the registration).
+  bash "$ROOT/tests/run-all.sh"
 }
 
 run_tests() {
@@ -62,7 +60,10 @@ build_release() {
       --exclude='*.tar.gz' --exclude='__pycache__' \
       "$(basename "$ROOT")"
   printf '   %s (%s)\n' "$TARBALL" "$(tarkin_human "$(stat -c %s "$TARBALL")")"
+  # SHA256 only: the release artefact carries one checksum file, nothing else.
+  ( cd "$DIST" && sha256sum "$(basename "$TARBALL")" > "$(basename "$TARBALL").sha256" )
   printf '   sha256: %s\n' "$(sha256sum "$TARBALL" | awk '{print $1}')"
+  printf '   written: %s\n' "$DIST/$(basename "$TARBALL").sha256"
   echo
   echo "   Copy it to the Chromebook, then:"
   echo "     cd ~/Downloads && tar xzf $(basename "$TARBALL")"

@@ -83,7 +83,7 @@ test_metadata_files() {
 test_documentation_set() {
   local f rc=0
   for f in ARCHITECTURE.md HARDWARE.md BOOT.md BUILD.md INSTALL.md TROUBLESHOOTING.md \
-           REFERENCE.md GRAPHICS.md AUDIT.md; do
+           REFERENCE.md GRAPHICS.md AUDIT.md KERNEL.md NETWORK.md AUDIO.md; do
     [[ -s "$ROOT/docs/$f" ]] || { echo "missing docs/$f"; rc=1; }
   done
   return $rc
@@ -131,6 +131,41 @@ test_systemd_absent() {
   return 0
 }
 
+test_hardware_suite_is_gated() {
+  # The hardware suite must refuse to run off-board, and the runner must treat
+  # that refusal as a skip, never as a pass.
+  local hw="$ROOT/tests/test-hardware.sh" run="$ROOT/tests/run-all.sh"
+  assert_grep 'google,tarkin' "$hw" "the hardware suite does not check the board"
+  assert_grep 'exit 77' "$hw" "the hardware suite does not skip off-board"
+  assert_grep '77)' "$run" "the runner does not handle the skip code"
+  assert_grep 'nothing was tested' "$run" "the runner does not say nothing was tested"
+  # and it must never be part of the default run
+  grep -q 'WITH_HARDWARE' "$run" || { echo "the runner has no opt-in for hardware"; return 1; }
+}
+
+test_every_suite_is_registered() {
+  # A test file that nobody runs is worse than no test: it looks like coverage.
+  local f base missing=""
+  local registered
+  registered="$(sed -n 's/.*"\([a-z-]*\):\(test-[a-z-]*\.sh\)".*/\2/p' "$ROOT/tests/run-all.sh")"
+  for f in "$ROOT"/tests/test-*.sh; do
+    base="$(basename "$f")"
+    [[ "$base" == "test-hardware.sh" ]] && continue   # opt-in, physical
+    grep -qx "$base" <<<"$registered" || missing+=" $base"
+  done
+  [[ -z "$missing" ]] || { echo "not registered in run-all.sh:$missing"; return 1; }
+}
+
+test_scripts_have_usage() {
+  # Every script in scripts/ that takes options must answer --help.
+  local f rc=0
+  for f in "$ROOT"/scripts/*.sh; do
+    case "$(basename "$f")" in lib-*) continue ;; esac
+    grep -q -- '--help' "$f" || { echo "$(basename "$f") has no --help"; rc=1; }
+  done
+  return $rc
+}
+
 # --- run ---------------------------------------------------------------------
 
 echo "== Repository structure"
@@ -146,6 +181,9 @@ t_run "packages/manifest.sh parses and is non-empty" test_manifest
 t_run "scripts/lib-tarkin.sh constants are consistent" test_lib_constants
 t_run "UCM audio profile is valid and duplicated consistently" test_ucm_profile
 t_run "no systemd units on an OpenRC system" test_systemd_absent
+t_run "the hardware suite is gated and never auto-passes" test_hardware_suite_is_gated
+t_run "every test suite is registered in run-all.sh" test_every_suite_is_registered
+t_run "every option-taking script answers --help" test_scripts_have_usage
 
 echo
 t_summary

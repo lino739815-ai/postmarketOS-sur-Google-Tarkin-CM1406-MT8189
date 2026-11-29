@@ -30,8 +30,8 @@ Both trees were read file by file, not summarised from their READMEs.
 | Wi-Fi | **REAL**: MT7925, WPA2, `wpa_supplicant` | **CODE**: same driver/firmware, OpenRC service instead of systemd | fixed interface name, PSK hashing, `wlan0` everywhere |
 | Bluetooth | **TESTERS**: audio to a JBL speaker, hand-configured | **IMPL**: `bluez` installed, no service configuration, no test | documented as untested; `tarkin-diag` reports the USB device |
 | Audio | **CODE**: UCM profile copied from ChromeOS, jack routing | **IMPL**: same UCM shipped, loaded by `tarkin-audio` service; PipeWire not installed by default | added `tarkin-audio` (status, `--test`, routes) + service |
-| GPU Mali-G57 | **CODE**: vendor blob + EGL shim (glibc), probes pass, no live compositor session | **NO** by design | `docs/GRAPHICS.md` explains the musl blocker; `tarkin-gpu-check` reports the truth |
-| Acceleration | **?**: never verified live, even on Arch | **NO**, and stated as such | no desktop is presented as accelerated |
+| GPU Mali-G57 | **CODE**: the ChromeOS 6.6 kernel has `CONFIG_MALI=y` (`kbase`, `mediatek` platform) and **no** `CONFIG_DRM_PANFROST` → `/dev/mali0`, no `/dev/dri/renderD128` | **NO**, and the reason is the kernel, not libc: Mesa `panfrost`/`panvk` only speak the DRM ioctl ABI | `docs/GRAPHICS.md` (kernel evidence, mainline route), `tarkin-gpu-check --json` reports kbase vs render node |
+| Acceleration | **?**: never verified live, even on Arch | **NO**, and stated as such; requires a mainline MT8189 kernel + depthcharge FIT signing, neither done | no desktop is presented as accelerated; `tests/test-gpu.sh` fails the build if one is |
 | Battery | **REAL**: `sbs-10-000f` present in the DT | **IMPL**: no tool reads it | `tarkin-diag` prints the power supplies |
 | Thermal | **?**: nothing verified | **IMPL**: `tarkin-diag` prints thermal zones if the kernel exposes them | no governor is changed (would be guessing) |
 | USB | **REAL**: boot from USB | **CODE** | guards against the internal disk in every script |
@@ -61,7 +61,7 @@ Both trees were read file by file, not summarised from their READMEs.
 | Arch Linux ARM rootfs, `pacman`, `pacman.d/hooks` masking | this is a postmarketOS/Alpine project: `apk`, OpenRC |
 | systemd units (`tarkin-console.service`, …) | rewritten as OpenRC services; a systemd unit would be dead weight |
 | Hyprland + `hyprland.lua` config, niri, Vitrum Plus | need a working DRM/EGL stack; not available (see above) |
-| `libmali` patching with LIEF, glibc `DT_RELR` fix | glibc-specific; not applicable to musl |
+| `libmali` patching with LIEF, glibc `DT_RELR` fix, EGL shim | Needs the KBase ABI (`/dev/mali0`), which only the ChromeOS kernel exposes; the glibc/musl difference is *not* the blocker (see `docs/GRAPHICS.md`) |
 | `tarkin-dns` (`resolvectl`), `tarkin-dpms` (`hyprctl`), `tarkin-lock` (`swaylock` for Hyprland) | tied to systemd-resolved / Hyprland; the equivalents here are `dhcpcd` + `rc-service` |
 | Firefox Widevine helper, pacman repair scripts | out of scope for a base port; noted, not implemented |
 
@@ -71,7 +71,11 @@ Both trees were read file by file, not summarised from their READMEs.
    compatibility, but a real `pmbootstrap` port needs a mainline MT8189 kernel
    that does not exist upstream. Building one is a kernel project, not an
    installer project.
-2. **No accelerated desktop.** The vendor blob is glibc; Alpine is musl.
+2. **No accelerated desktop.** The stock ChromeOS kernel only provides the
+   vendor KBase GPU interface (`/dev/mali0`) and has no `CONFIG_DRM_PANFROST`, so
+   there is no DRM render node for Mesa. libc (glibc vs musl) is *not* the
+   blocker. The way out is a mainline MT8189 kernel + DRM/panfrost, not proven
+   bootable on a CM1406 — see `docs/GRAPHICS.md` and `docs/KERNEL.md`.
 3. **Suspend untested**, therefore disabled.
 4. **Bluetooth configured but untested**; `bluez` is installed and the firmware is
    copied, nothing more is claimed.

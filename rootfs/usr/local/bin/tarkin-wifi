@@ -2,7 +2,12 @@
 # tarkin-wifi - connect the CM1406 to a WPA2-PSK network.
 # Usage: sudo tarkin-wifi "NetworkName"        (passphrase is asked, or read from stdin)
 #        sudo tarkin-wifi --list               (scan)
+#        sudo tarkin-wifi --status             (interface, driver, firmware, address)
 #        sudo tarkin-wifi --forget             (remove the saved network)
+#
+# Stack: wpa_supplicant + dhcpcd on wlan0 (the reference project uses exactly
+# this: systemd units in Arch, OpenRC services here). NetworkManager is not used
+# by default; see docs/NETWORK.md.
 set -eu
 
 CONF=/etc/wpa_supplicant/wpa_supplicant-wlan0.conf
@@ -12,6 +17,7 @@ usage() {
 	cat <<'EOF'
 Usage: sudo tarkin-wifi "NetworkName"
        sudo tarkin-wifi --list
+       sudo tarkin-wifi --status
        sudo tarkin-wifi --forget
 
 WPA2-PSK (personal) networks only. The passphrase is read from the terminal

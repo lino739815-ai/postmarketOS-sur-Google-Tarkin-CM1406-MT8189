@@ -30,7 +30,8 @@ test_services_have_tools() {
 test_enabled_services_exist() {
   local rc=0 svc
   # services the installer puts in the default runlevel must exist in rootfs/
-  for svc in seatd tarkin-touchpad tarkin-audio tarkin-bootcheck tarkin-firstboot tarkin-console; do
+  for svc in seatd tarkin-touchpad tarkin-audio tarkin-audio-jack tarkin-audio-tools \
+             tarkin-bootcheck tarkin-firstboot tarkin-console; do
     grep -q "enable_svc \"$svc\" default" "$INSTALLER" || continue
     [[ -f "$RF/etc/init.d/$svc" ]] || { echo "the installer enables $svc but it is not shipped"; rc=1; }
   done
@@ -44,7 +45,7 @@ test_console_chain() {
   assert_grep 'SEATD_VTBOUND=0' "$RF/usr/local/bin/tarkin-console" "seatd must not use a VT on this kernel"
   assert_grep 'LIBSEAT_BACKEND=seatd' "$RF/usr/local/bin/tarkin-console" "libseat backend"
   assert_grep 'exec cage -- foot' "$RF/usr/local/bin/tarkin-console" "the terminal is cage + foot"
-  assert_grep 'WLR_RENDERER=pixman' "$RF/usr/local/bin/tarkin-console" \
+  assert_grep 'WLR_RENDERER:-pixman' "$RF/usr/local/bin/tarkin-console" \
     "rendering must be software (no DRM render node for Mali here)"
 }
 
@@ -149,6 +150,27 @@ test_firstboot_idempotent() {
   assert_grep 'resize2fs' "$f" "the root filesystem is grown at first boot"
 }
 
+test_phase2_payload() {
+  # Every file the phase-2 tools call by absolute path must exist in rootfs/.
+  local rc=0 f
+  for f in rootfs/usr/local/libexec/tarkin/audio-route \
+           rootfs/usr/local/libexec/tarkin/audio-jack \
+           rootfs/etc/init.d/tarkin-audio-jack \
+           rootfs/etc/init.d/tarkin-audio-tools \
+           rootfs/usr/local/bin/tarkin-gpu-check \
+           rootfs/etc/conf.d/tarkin-console; do
+    [[ -f "$ROOT/$f" ]] || { echo "missing $f"; rc=1; }
+  done
+  for f in rootfs/usr/local/libexec/tarkin/audio-route rootfs/usr/local/libexec/tarkin/audio-jack; do
+    [[ -x "$ROOT/$f" ]] || { echo "$f is not executable"; rc=1; }
+  done
+  # the audio service must actually reference the route helper
+  assert_grep 'audio-route' "$RF/etc/init.d/tarkin-audio-jack" "the jack service does not call audio-route"
+  # and the console config file must document the overrides it defaults
+  assert_grep 'WLR_RENDERER' "$RF/etc/conf.d/tarkin-console" "the renderer override is not documented"
+  return $rc
+}
+
 echo "== Root filesystem payload"
 t_run "services reference shipped tools only" test_services_have_tools
 t_run "every service the installer enables is shipped" test_enabled_services_exist
@@ -157,6 +179,7 @@ t_run "console waits for the DRM node and prefers mediatek" test_console_waits_f
 t_run "suspend is disabled (unverified on this board)" test_no_suspend
 t_run "input modules and the pressure quirk" test_input_modules
 t_run "audio payload: UCM, tool and service agree" test_audio_payload
+t_run "the phase-2 helpers are shipped and executable" test_phase2_payload
 t_run "Wi-Fi files agree with the installer" test_wifi_files
 t_run "keyboard layout is written and read consistently" test_keyboard_layout
 t_run "boot check looks at modules, firmware and DRM" test_bootcheck_content

@@ -30,10 +30,16 @@ Deux constats ont dicté toutes les modifications :
    device tree MT8189 en amont. Donc : on garde le noyau signé d'origine, on le
    re-signe (`--flags 0`, jamais `0x1` qui fige la machine) et on ne le laisse
    **jamais** mettre à jour par `apk`.
-2. **Pas d'accélération GPU en postmarketOS.** Le blob Mali de ChromeOS est
-   compilé pour glibc, Alpine utilise musl : pas de nœud de rendu DRM, donc
-   rendu logiciel (pixman) uniquement. Cela élimine KDE et GNOME comme cibles
-   sérieuses et rend XFCE expérimental. Détail et preuves : **[docs/GRAPHICS.md](GRAPHICS.md)**.
+2. **Pas d'accélération GPU aujourd'hui, et la raison n'est pas musl.** Le blob
+   Mali de ChromeOS est compilé pour glibc, mais le vrai verrou est situé plus
+   bas : le noyau ChromeOS 6.6 de cette carte a `CONFIG_MALI=y` (KBase,
+   interface `/dev/mali0`) et **pas** `CONFIG_DRM_PANFROST`. Mesa `panfrost` et
+   `panvk` ne parlent que l'ABI DRM : sans nœud `/dev/dri/renderD128`, aucune
+   pile libre ne peut s'attacher. Alpine aarch64 fournit pourtant bien
+   `panfrost` (gallium) et `mesa-vulkan-panfrost` dans `main/mesa`. Donc :
+   rendu logiciel (pixman) aujourd'hui, KDE/GNOME non proposés, XFCE
+   expérimental. Preuves, chemin mainline et ce qui reste à démontrer :
+   **[docs/GRAPHICS.md](GRAPHICS.md)** ; côté noyau : **[docs/KERNEL.md](KERNEL.md)**.
 
 ---
 
@@ -137,12 +143,15 @@ Format : **problème → fichier → correction → résultat attendu → valida
 - Validation : `tests/test-structure.sh` (outil exécutable, shebang) ; matériel.
   Niveau : **Impl.** (rapporté fonctionnel sous Arch par des testeurs).
 
-**11. Blocage `panfrost`**
+**11. `panfrost` : raison corrigée en phase 2**
 - Fichier : `rootfs/etc/modprobe.d/tarkin-blacklist.conf`.
-- Correction : `blacklist panfrost` — sur cette carte c'est le pilote KBase
-  propriétaire qui possède le GPU ; laisser panfrost s'attacher ne peut que
-  produire des erreurs de sonde.
-- Validation : `tests/test-rootfs.sh`.
+- Correction : l'entrée `blacklist panfrost` reste, mais le commentaire dit
+  maintenant la vérité : le noyau ChromeOS n'embarque pas `CONFIG_DRM_PANFROST`,
+  donc le module ne peut pas se charger de toute façon ; l'entrée n'est là que
+  pour rendre explicite, et réversible, une situation imposée par le noyau.
+  Le jour où un noyau avec panfrost démarre sur la carte, cette ligne doit
+  disparaître — et le fichier dit comment.
+- Validation : `tests/test-gpu.sh` (cohérence fichier / documentation / noyau).
 
 **12. Suspension non testée = suspension désactivée**
 - Fichier : `rootfs/etc/elogind/logind.conf.d/10-tarkin-no-suspend.conf`.
@@ -222,7 +231,7 @@ pu être rejouée ici. Aucun test ne prouve un démarrage.
 | Pavé tactile | `sudo tarkin-touchpad --status` | `hid-multitouch`, quirk chargé |
 | Audio | `sudo tarkin-audio --test` | son sur haut-parleurs puis casque |
 | Wi-Fi | `sudo tarkin-wifi --list` puis connexion | MT7925 associé, IP obtenue |
-| GPU (attendu : aucun) | `sudo tarkin-gpu-check` | « render node: none » |
+| GPU (attendu : aucun) | `sudo tarkin-gpu-check` puis `--json` | `render_node: none`, `kbase: present` |
 | Batterie / thermique | `sudo tarkin-diag` | `sbs-10-000f`, zones thermiques |
 | Veille | — | non supportée, non revendiquée |
 | Bluetooth | `rc-service bluetooth start` | non testé, non revendiqué |
@@ -230,7 +239,8 @@ pu être rejouée ici. Aucun test ne prouve un démarrage.
 
 ## 5. Ce qui n'a pas été fait, volontairement
 
-- **Aucun bureau « accéléré »** : impossible sans pilote GPU musl.
+- **Aucun bureau « accéléré »** : le noyau ChromeOS n'expose pas de nœud de
+  rendu DRM pour Mesa (KBase uniquement) ; ce n'est pas un problème de libc.
 - **Aucun noyau compilé**, aucun APKBUILD noyau factice.
 - **Aucune conversion en Arch**, aucun fichier systemd/pacman réutilisé.
 - **Aucune écriture sur l'eMMC** : tous les scripts refusent un disque non-USB
