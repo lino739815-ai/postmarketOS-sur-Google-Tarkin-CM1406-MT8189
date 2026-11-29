@@ -179,7 +179,9 @@ jobs:
             || tar -xzf /tmp/apk-tools-static.apk -C /tmp 2>/dev/null
           [[ -x /tmp/sbin/apk.static ]] || chmod +x /tmp/sbin/apk.static
           # Refuse an HTML error page dressed as a package: apk.static is an ELF.
-          if [[ "$(head -c 4 /tmp/sbin/apk.static | od -An -c | tr -d ' \n')" != '\177ELF' ]]; then
+          # ELF magic read as hex: `od -c` would print 0x7f as the octal 177,
+          # which is not comparable to a hex or escaped string.
+          if [[ "$(head -c 4 /tmp/sbin/apk.static | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]]; then
             echo "::error::apk.static is not an ELF binary (mirror returned an error page?)"; exit 1
           fi
           sudo /tmp/sbin/apk.static --root dist/rootfs --arch "$ALPINE_ARCH" \
@@ -343,14 +345,22 @@ jobs:
             cp dist/input/kernel.bin dist/kernel.bin
             echo "real=yes" > dist/kernel-origin.txt
           else
-            python3 - <<'PY'
-          import struct
-          data = bytearray(b'\0' * (4 * 1024 * 1024))
-          data[56:60] = b'ARM\x64'                 # arm64 Image magic
-          struct.pack_into('<Q', data, 16, 0x80080000)   # text_offset
-          struct.pack_into('<Q', data, 32, 0x200000)     # image_size
-          open('dist/kernel.bin', 'wb').write(bytes(data))
-          PY
+            # Written with dd instead of a python here-document on purpose: a
+            # here-document inside a YAML block scalar needs its body indented
+            # like everything else, and `<<-` strips tabs only, so a delimiter
+            # indented with spaces is never recognised. `bash -n` on the step
+            # body (a test) is what caught that version of the mistake.
+            dd if=/dev/zero of=dist/kernel.bin bs=1M count=4 status=none
+            # arm64 Image magic at offset 56: "ARM" + 0x64
+            printf 'ARM\x64' | dd of=dist/kernel.bin bs=1 seek=56 conv=notrunc status=none
+            # text_offset at 16 (0x80080000) and image_size at 32 (2 MiB), both
+            # little-endian, which is what the loader reads.
+            # 0x80080000 little-endian is 00 00 08 80 00 00 00 00 (writing the
+            # bytes in reading order gives 0x880000000, which is not an address).
+            printf '\x00\x00\x08\x80\x00\x00\x00\x00' \
+              | dd of=dist/kernel.bin bs=1 seek=16 conv=notrunc status=none
+            printf '\x00\x00\x20\x00\x00\x00\x00\x00' \
+              | dd of=dist/kernel.bin bs=1 seek=32 conv=notrunc status=none
             echo "real=no" > dist/kernel-origin.txt
             echo "::warning::no kernel blob supplied: the image uses a test payload and is NOT bootable"
           fi

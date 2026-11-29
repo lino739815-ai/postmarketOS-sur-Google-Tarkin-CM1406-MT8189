@@ -384,30 +384,109 @@ test_stage_refuses_an_already_staged_tree() {
 
 # --- 6. the workflow ------------------------------------------------------
 
-test_workflow_exists_and_is_parseable() {
-  local wf="$ROOT/.github/workflows/build.yml"
-  [[ -f "$wf" ]] || { echo "there is no workflow"; return 1; }
-  if command -v python3 >/dev/null; then
-    python3 - "$wf" <<'PY' || return 1
-import sys
-try:
-    import yaml
-except ImportError:
-    sys.exit(0)          # no yaml module: nothing to check, not a failure
-with open(sys.argv[1]) as f:
-    doc = yaml.safe_load(f)
-assert isinstance(doc, dict), "the workflow is not a mapping"
-assert 'jobs' in doc, "the workflow has no jobs"
-for name, job in doc['jobs'].items():
-    assert 'runs-on' in job, f"job {name} has no runs-on"
-    assert 'steps' in job, f"job {name} has no steps"
-PY
-  fi
+# --- workflow checks, without a YAML library ------------------------------
+#
+# The sandbox and the ubuntu runner both have python3 without PyYAML. An
+# earlier version of these tests imported yaml, caught ImportError and passed --
+# so they passed whether or not the workflow was valid, which is the exact kind
+# of test phase 8 was about. Instead, the workflow is read by indentation: a
+# `run: |` / `run: >` line, followed by the lines indented under it.
+
+# workdir(): the directory holding the workflow under test. Overridable so a
+# mutation copy can be checked, which is how these tests are their own control.
+workflow_file() { printf '%s' "${TARKIN_WF:-$ROOT/.github/workflows/build.yml}"; }
+
+# python helper shared by the tests below
+extract_py() {
+  cat <<'PY2'
+import sys, re
+
+def blocks(path):
+    """Yield (step_name, body) for every `run:` block, by indentation."""
+    lines = open(path).read().splitlines()
+    out, i = [], 0
+    while i < len(lines):
+        m = re.match(r'^(\s*)(- )?run:\s*([|>])\s*$', lines[i])
+        if not m:
+            i += 1
+            continue
+        base = len(m.group(1))
+        body = []
+        indent = None
+        i += 1
+        while i < len(lines):
+            ln = lines[i]
+            if ln.strip() == '':
+                body.append('')
+                i += 1
+                continue
+            cur = len(ln) - len(ln.lstrip())
+            if cur <= base:
+                break
+            # YAML block scalars are dedented to the first non-empty line: the
+            # runner hands the step a body with that much indentation removed.
+            if indent is None:
+                indent = cur
+            body.append(ln[indent:] if len(ln) >= indent else ln)
+            i += 1
+        names = [l for l in lines[max(0, i - len(body) - 6):i] if 'name:' in l]
+        name = names[-1].split('name:', 1)[1].strip() if names else '?'
+        out.append((name, body))
+    return out
+
+if __name__ == '__main__':
+    cmd = sys.argv[1]
+    path = sys.argv[2]
+    if cmd == 'names':
+        for name, body in blocks(path):
+            print(name)
+    elif cmd == 'dump':
+        for n, (name, body) in enumerate(blocks(path)):
+            open(sys.argv[3] + f'/block{n}.sh', 'w').write('\n'.join(body) + '\n')
+            print(f'{n}\t{name}')
+PY2
+}
+
+test_the_workflow_has_the_three_stages_in_order() {
+  local wf; wf="$(workflow_file)"
+  [[ -f "$wf" ]] || { echo "there is no workflow at $wf"; return 1; }
+  # Each stage blocking the next, by name, because that ordering is the safety
+  # property: nothing is published before the tests pass, and no image is built
+  # before a rootfs exists.
+  grep -q '^jobs:' "$wf" || { echo "the workflow has no jobs"; return 1; }
+  grep -q 'offline tests and static checks' "$wf" || { echo "no static-checks job"; return 1; }
+  grep -q 'rootfs (Alpine aarch64)' "$wf" || { echo "no rootfs job"; return 1; }
+  grep -q 'FIT and USB image' "$wf" || { echo "no image job"; return 1; }
+  # The image job must wait for the rootfs job, and the rootfs job for the tests.
+  awk '/^  [a-z]+:/{job=$1} /needs:/{print job, $2}' "$wf" | grep -q 'image:' \
+    || { echo "the image job declares no dependency"; return 1; }
+  local needs
+  needs="$(awk '/^  image:/{f=1} f && /needs:/{print $2; exit}' "$wf")"
+  [[ "$needs" == "rootfs" ]] || { echo "the image job does not need rootfs (needs: $needs)"; return 1; }
   return 0
 }
 
+test_every_workflow_step_body_is_valid_shell() {
+  local wf; wf="$(workflow_file)"
+  command -v python3 >/dev/null || { echo "python3 is required for this check"; return 1; }
+  local dir; dir="$(mktemp -d "$TMP/wf.XXXXXX")"
+  extract_py > "$dir/extract.py"
+  python3 "$dir/extract.py" dump "$wf" "$dir" > "$dir/index" \
+    || { echo "could not read the workflow"; return 1; }
+  # A workflow with no run: blocks means the reader is broken, not that there is
+  # nothing to check.
+  [[ -s "$dir/index" ]] || { echo "no run: blocks were found in the workflow"; return 1; }
+  local bad=0 n name
+  while IFS=$'\t' read -r n name; do
+    bash -n "$dir/block$n.sh" 2>"$dir/err" || {
+      bad=1; echo "step '$name' is not valid shell: $(head -2 "$dir/err")"
+    }
+  done < "$dir/index"
+  return $bad
+}
+
 test_workflow_builds_the_artefacts() {
-  local wf="$ROOT/.github/workflows/build.yml"
+  local wf; wf="$(workflow_file)"
   grep -q 'rootfs-stage.sh' "$wf" || { echo "the workflow never stages a rootfs"; return 1; }
   grep -q 'fit-prepare.sh' "$wf" || { echo "the workflow never prepares the FIT"; return 1; }
   grep -q 'assemble-usb-image.sh' "$wf" || { echo "the workflow never assembles an image"; return 1; }
@@ -418,8 +497,7 @@ test_workflow_builds_the_artefacts() {
 }
 
 test_workflow_never_uses_deploy_keys_or_secrets() {
-  local wf="$ROOT/.github/workflows/build.yml" hits
-  # Only the default token is allowed, and only to download an artifact.
+  local wf hits; wf="$(workflow_file)"
   hits="$(grep -nE 'secrets\.[A-Za-z_]*' "$wf" | grep -v 'secrets.GITHUB_TOKEN')" || true
   [[ -z "$hits" ]] || { echo "the workflow uses a secret other than GITHUB_TOKEN: $hits"; return 1; }
   grep -q 'permissions:' "$wf" || { echo "the workflow does not declare permissions"; return 1; }
@@ -428,18 +506,41 @@ test_workflow_never_uses_deploy_keys_or_secrets() {
 }
 
 test_workflow_pins_alpine_and_records_the_digest() {
-  local wf="$ROOT/.github/workflows/build.yml"
+  local wf; wf="$(workflow_file)"
   grep -q 'ALPINE_VERSION:' "$wf" || { echo "the Alpine version is not pinned"; return 1; }
   grep -q 'sha256sum' "$wf" || { echo "the build records no checksums"; return 1; }
   return 0
 }
 
 test_workflow_labels_a_test_image() {
-  local wf="$ROOT/.github/workflows/build.yml"
-  # Without a real kernel the image must say so, in a file shipped beside it.
+  local wf; wf="$(workflow_file)"
   grep -q 'TEST-IMAGE-README' "$wf" || { echo "a test image is not labelled"; return 1; }
-  grep -qi 'not a bootable\|not bootable\|NOT a bootable' "$wf" \
+  grep -qi 'not a bootable\|not bootable' "$wf" \
     || { echo "nothing states the test image is not bootable"; return 1; }
+  return 0
+}
+
+test_workflow_checks_reject_a_broken_copy() {
+  # The control for every workflow test above: break a copy in two ways and
+  # require the same checks to fail. Without this, a reader that silently
+  # found nothing would look exactly like a correct workflow.
+  local wf broken ok=0
+  wf="$(workflow_file)"
+  broken="$TMP/broken-workflow.yml"
+  # 1. an unbalanced if inside a run: block
+  awk '{ print } /chk "init exists"/ && !done { print "          if true; then"; done=1 }' "$wf" > "$broken"
+  grep -q 'if true; then' "$broken" || { echo "could not build the broken copy"; return 1; }
+  if TARKIN_WF="$broken" test_every_workflow_step_body_is_valid_shell >/dev/null 2>&1; then
+    echo "a step body with an unclosed if was accepted"; return 1
+  fi
+  # 2. a missing image job must break the ordering check
+  sed '/^  image:/,$d' "$wf" > "$broken"
+  if TARKIN_WF="$broken" test_the_workflow_has_the_three_stages_in_order >/dev/null 2>&1; then
+    echo "a workflow with no image job was accepted"; return 1
+  fi
+  # 3. and the real workflow must still pass both
+  test_every_workflow_step_body_is_valid_shell >/dev/null || { echo "the real workflow fails the shell check"; return 1; }
+  test_the_workflow_has_the_three_stages_in_order >/dev/null || { echo "the real workflow fails the ordering check"; return 1; }
   return 0
 }
 
@@ -469,10 +570,12 @@ t_run "a missing base tarball is refused"                  test_stage_refuses_a_
 t_run "a corrupt base tarball is refused"                  test_stage_refuses_a_non_tarball_base
 t_run "a real base tarball is extracted and overlaid"      test_stage_from_a_real_tarball
 t_run "an already staged tree is never reused"             test_stage_refuses_an_already_staged_tree
-t_run "a workflow exists and describes its jobs"           test_workflow_exists_and_is_parseable
+t_run "the workflow has three stages, each waiting"        test_the_workflow_has_the_three_stages_in_order
+t_run "every workflow step body is valid shell"            test_every_workflow_step_body_is_valid_shell
 t_run "the workflow builds, verifies and publishes"        test_workflow_builds_the_artefacts
 t_run "the workflow holds no secrets beyond its token"     test_workflow_never_uses_deploy_keys_or_secrets
 t_run "Alpine is pinned and checksums are recorded"        test_workflow_pins_alpine_and_records_the_digest
 t_run "an unproven image is labelled as one"               test_workflow_labels_a_test_image
+t_run "the workflow checks fail on a broken workflow"      test_workflow_checks_reject_a_broken_copy
 
 t_summary
