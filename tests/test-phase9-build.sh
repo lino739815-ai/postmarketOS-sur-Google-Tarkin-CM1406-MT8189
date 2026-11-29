@@ -573,8 +573,11 @@ test_workflow_checks_reject_a_broken_copy() {
   local wf broken ok=0
   wf="$(workflow_file)"
   broken="$TMP/broken-workflow.yml"
-  # 1. an unbalanced if inside a run: block
-  awk '{ print } /chk "init exists"/ && !done { print "          if true; then"; done=1 }' "$wf" > "$broken"
+  # 1. an unbalanced if inside a run: block, injected into the first step body
+  #    that has one (anchoring on one particular line made this control break
+  #    as soon as that line was rewritten).
+  awk '/^          set -euo pipefail$/ && !done { print; print "          if true; then"; done=1; next } { print }' \
+    "$wf" > "$broken"
   grep -q 'if true; then' "$broken" || { echo "could not build the broken copy"; return 1; }
   if TARKIN_WF="$broken" test_every_workflow_step_body_is_valid_shell >/dev/null 2>&1; then
     echo "a step body with an unclosed if was accepted"; return 1
