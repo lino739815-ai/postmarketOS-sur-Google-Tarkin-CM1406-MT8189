@@ -1,0 +1,40 @@
+From: Tarkin mainline bring-up <noreply@example.invalid>
+Subject: [RFC] drm/panfrost: bind the MT8189 GPU to the existing MT8370 platform data
+
+MT8189 (Kompanio 540) integrates the same Mali-G57 MC2 as MT8370 (Genio 510),
+with the same two GPU power domains. Upstream already carries
+mediatek_mt8370_data for exactly that part, so what MT8189 needs is a
+compatible string, not new platform data and not new quirks.
+
+This patch is a PROPOSAL kept in this repository for reference. It is in no
+tree, it has not been compiled here, and build.sh does not apply it. It is
+included so the shape of the change is exact and reviewable instead of
+described in prose. The hunk context WILL drift: rebase it on the tree you
+build, and expect to update the binding as well
+(Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml, one enum entry).
+
+Why re-use MT8370 platform data rather than inventing MT8189 data:
+  - the silicon reports id 0x9093 (Mali-G57) on an MT8189 board;
+  - MT8370 data already describes "two power domains, mali supply, AARCH64_4K
+    page tables", which is exactly what the MT8189 GPU node provides;
+  - deviating from it would need a reason, and there is none today.
+
+Still required on top of this patch (see docs/GPU-PANFROST.md):
+  - a clock driver for mfgcfg with runtime PM: CLK_MFG_BG3D lives inside the
+    MFG power domain, and reading it domain-off is an SError;
+  - MFG power domains (MFG2/MFG3 as core0/core1) and an OPP table.
+
+Signed-off-by: Tarkin mainline bring-up <noreply@example.invalid>
+---
+ drivers/gpu/drm/panfrost/panfrost_drv.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/gpu/drm/panfrost/panfrost_drv.c
++++ b/drivers/gpu/drm/panfrost/panfrost_drv.c
+@@ static const struct of_device_id dt_match[] = {
+ 	{ .compatible = "mediatek,mt8188-mali", .data = &mediatek_mt8188_data },
+ 	{ .compatible = "mediatek,mt8192-mali", .data = &mediatek_mt8192_data },
++	{ .compatible = "mediatek,mt8189-mali", .data = &mediatek_mt8370_data },
+ 	{ .compatible = "mediatek,mt8370-mali", .data = &mediatek_mt8370_data },
+ 	{}
+ };

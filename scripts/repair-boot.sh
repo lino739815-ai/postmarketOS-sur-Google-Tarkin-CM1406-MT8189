@@ -1,6 +1,11 @@
 #!/bin/bash
 # repair-boot.sh - make a Tarkin stick bootable again, from ChromeOS, without erasing it.
-# Usage: sudo bash scripts/repair-boot.sh [/dev/sdX] [--cmdline "..."]
+# Usage: sudo bash scripts/repair-boot.sh [/dev/sdX] [--cmdline "..."] [--kernel-only]
+#
+# --kernel-only: re-sign and write the kernel, then stop. Used by
+# scripts/kernel-sync.sh, which has already copied the modules and firmware
+# itself (and must not have them copied a second time, or two manifests could
+# disagree about what is on the stick).
 #
 # What it repairs:
 #   1. re-signs the RUNNING ChromeOS kernel with the developer keys and writes it
@@ -21,17 +26,20 @@ SK=/usr/share/vboot/devkeys/kernel_data_key.vbprivk
 KVER="$(uname -r)"
 
 die() { echo "[-] $*" >&2; exit 1; }
-[[ $EUID -eq 0 ]] || die "Run as root:  sudo bash scripts/repair-boot.sh"
 
 DEV=""
+KERNEL_ONLY=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --cmdline) CMDLINE="${2:?missing value for --cmdline}"; shift 2 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    --kernel-only) KERNEL_ONLY=1; shift ;;
+    -h|--help) sed -n "2,16p" "$0"; exit 0 ;;
     -*) die "Unknown option: $1" ;;
     *) DEV="$1"; shift ;;
   esac
 done
+
+[[ $EUID -eq 0 ]] || die "Run as root:  sudo bash scripts/repair-boot.sh"
 
 if [[ -z "$DEV" ]]; then
   for d in $(tarkin_usb_disks); do
@@ -84,6 +92,13 @@ cmp -s "$tmp/readback.trim" "$tmp/kernel.bin" || die "Read-back differs: try ano
 futility vbutil_kernel --verify "$tmp/readback.trim" >/dev/null || die "The kernel on $part1 does not verify."
 cgpt add -i 1 -S 1 -T 1 -P 15 "$DEV"
 echo "   kernel written, verified and marked successful."
+
+if (( KERNEL_ONLY )); then
+  echo "-- --kernel-only: modules and firmware are left to the caller"
+  echo
+  echo "== Done (kernel only). Unplug, power off, power on, press Ctrl+U."
+  exit 0
+fi
 
 echo "-- Copying the modules and firmware of $KVER onto the stick"
 mnt="$(mktemp -d /var/tmp/tarkin-repair-mnt.XXXXXX)"

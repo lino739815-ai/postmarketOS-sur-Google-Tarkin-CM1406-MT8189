@@ -1,0 +1,23 @@
+GPT layout written by install/install-usb.sh on the USB stick
+============================================================
+
+Sector size: 512 bytes. Values come from scripts/lib-tarkin.sh.
+
+  Sector      Size      Partition  Content
+  ---------------------------------------------------------------------------
+  0        17 KiB       (GPT)      primary GPT header + entries
+  8192    64 MiB         p1        ChromeOS kernel partition, label "KERN-A"
+                                   type GUID fe3a2a5d-4f32-41a7-b725-accc3285a309
+                                   content: stock ChromeOS FIT image, re-signed
+                                   attributes: S=1 T=1 P=15
+  139264  rest-2048      p2        ext4, label "PMOS", type "data"
+  end     1 MiB          (GPT)      backup GPT
+
+Requirements
+------------
+* p1 must exist and be the kernel type: Depthcharge looks for nothing else.
+* p1 must hold a kernel signed with the developer keys and repacked with
+  --flags 0 (0x1 freezes the board after "jumping to kernel").
+* p2 must be ext4 with a PARTUUID; the command line addresses it as
+  root=PARTUUID=<p1 uuid>/PARTNROFF=1, so the stick works in any USB port.
+* Minimum stick: 4 GiB (installer refuses less, recommends 8 GiB).

@@ -1,0 +1,3 @@
+# PCIe gen3 MT8189 + T-PHY bindings
+# https://ratatoskr.run/linux-devicetree/2026/07/17199763/t
+# C'est par là que passe le Wi-Fi MT7925.

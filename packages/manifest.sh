@@ -1,0 +1,236 @@
+# Package manifest of the postmarketOS stick for the ASUS CM1406 (google-tarkin).
+# Sourced by install/install-usb.sh, scripts/*.sh and tests/check-packages.sh.
+# Plain shell: package names only, comments allowed.
+#
+# Repository note: `apk add` searches every repository listed in
+# /etc/apk/repositories, so a package living in `community/` installs fine as
+# long as `community` is listed (this project lists it). What matters is that the
+# NAME exists; a wrong name silently skips a feature (the installer then reports
+# a degradation instead of pretending everything is fine).
+#
+# Verification: tests/check-packages.sh checks every name below against the
+# Alpine aports tree and against TARKIN_SUBPACKAGE_PARENTS.
+
+# --- Mandatory: the machine is useless without these -------------------------
+
+# init, device management, accounts, shell
+TARKIN_PKGS_BASE="
+openrc
+eudev
+udev-init-scripts
+kmod
+alpine-baselayout
+busybox
+util-linux
+shadow
+doas
+sudo
+ca-certificates-bundle
+alpine-conf
+"
+
+# terminal on the panel: cage owns the DRM node, foot is the terminal
+TARKIN_PKGS_CONSOLE="
+cage
+foot
+foot-extra-terminfo
+seatd
+font-dejavu
+xkeyboard-config
+libinput
+brightnessctl
+"
+
+# Wi-Fi (MT7925) and Bluetooth
+TARKIN_PKGS_NETWORK="
+wpa_supplicant
+dhcpcd
+iw
+wireless-regdb
+bluez
+bluez-deprecated
+"
+
+# graphics userspace: Mesa with BOTH renderers.
+# The aarch64 build of Alpine's Mesa always contains gallium/panfrost, so the
+# *same* packages carry the software rasteriser (llvmpipe/pixman, always usable)
+# and the hardware driver (panfrost, only usable if the ChromeOS kernel exposes a
+# DRM render node -- see docs/GRAPHICS.md, section "What is proven").
+TARKIN_PKGS_GRAPHICS="
+mesa
+mesa-egl
+mesa-gbm
+mesa-dri-gallium
+mesa-gles
+"
+
+# tools a person needs on the machine to diagnose it
+TARKIN_PKGS_TOOLS="
+python3
+pciutils
+usbutils
+nano
+less
+dialog
+e2fsprogs
+e2fsprogs-extra
+chrony
+tzdata
+"
+
+TARKIN_PKGS_MANDATORY="
+$TARKIN_PKGS_BASE
+$TARKIN_PKGS_CONSOLE
+$TARKIN_PKGS_NETWORK
+$TARKIN_PKGS_GRAPHICS
+$TARKIN_PKGS_TOOLS
+"
+
+# --- Optional: the install continues without them, features degrade ----------
+
+# sound: ALSA userspace, the ChromeOS UCM profile comes from tarkin-config
+TARKIN_PKGS_AUDIO="
+alsa-utils
+alsa-ucm-conf
+"
+
+# PipeWire as a *per-user* daemon (dsec) for the console session: it gives
+# profile switching and a volume mixer that alsamixer alone cannot do, and it is
+# what browsers/wayland clients expect. Optional: without it the session falls
+# back to plain ALSA, which is what the reference project uses too.
+TARKIN_PKGS_AUDIO_PIPEWIRE="
+pipewire
+pipewire-alsa
+pipewire-tools
+wireplumber
+"
+
+# Everything about the desktop is optional: the stick boots to a terminal
+# without any of it.
+TARKIN_PKGS_OPTIONAL="
+$TARKIN_PKGS_AUDIO
+tree
+htop
+"
+
+# --- postmarketOS layer ------------------------------------------------------
+# Installed after the Alpine base, one by one: a failure leaves a working Alpine
+# system instead of a broken one. These names come from pmaports (not patchable
+# by this project); a missing one is reported and skipped.
+
+TARKIN_PKGS_PMOS="
+postmarketos-base
+postmarketos-base-openrc
+postmarketos-artwork-icons
+"
+
+# --- Graphical sessions (separate step: scripts/install-session.sh) ----------
+# Only sessions that can render without a usable DRM/EGL driver are offered by
+# default. XFCE is listed but marked experimental: it needs X11 and a display
+# manager, which was never verified on this board.
+
+TARKIN_PKGS_SESSION_SWAY="
+sway
+swaybg
+swayidle
+swaylock
+waybar
+wmenu
+grim
+slurp
+wl-clipboard
+"
+
+TARKIN_PKGS_SESSION_XFCE="
+xfce4
+xfce4-terminal
+xfce4-session
+lightdm
+lightdm-gtk-greeter
+xorg-server
+xf86-input-libinput
+elogind
+polkit
+"
+
+# Userspace of the experimental mainline kernel (docs/GRAPHICS.md, docs/SESSIONS.md).
+# None of this is installed by default: it only becomes useful once a mainline
+# kernel boots on the board and exposes a DRM render node.
+#
+#   A) the render stack, for ANY session  (Mesa panfrost = GLES/GL 3.1 on Mali-G57)
+#   B) the boxes that work in software and in hardware, no compositor needed
+#   C) the full-desktop boxes, offered but never default (see docs/SESSIONS.md)
+TARKIN_PKGS_GPU_PANFROST="
+mesa-dri-gallium
+mesa-egl
+mesa-gles
+mesa-gbm
+mesa-utils
+"
+
+TARKIN_PKGS_DESKTOP_MINIMAL="
+xfwm4
+xfce4-terminal
+xfce4-panel
+thunar
+tint2
+xterm
+xinit
+"
+
+TARKIN_PKGS_DESKTOP_FULL="
+plasma-desktop
+gnome-shell
+gnome-session
+mutter
+"
+
+# Packages that must never be installed or upgraded by apk here: the kernel and
+# its modules come from ChromeOS and are copied by the installer.
+TARKIN_PKGS_PINNED="
+linux-lts
+linux-virt
+linux-edge
+linux-postmarketos-mediatek-mt8183
+"
+
+# Experimental GPU path: panfrost's *Vulkan* driver exists in Mesa for aarch64 in
+# Alpine (subpackage mesa-vulkan-panfrost), so Vulkan can be attempted without
+# any blob. It is NOT installed by default: without a render node it only adds
+# weight, and docs/GRAPHICS.md refuses to present it as working before it is
+# proven on the board.
+TARKIN_PKGS_GPU_EXPERIMENTAL="
+mesa-vulkan-panfrost
+vulkan-loader
+mesa-utils
+"
+
+# Alternative network stacks. The default (TARKIN_NET_MODE=wpa) installs nothing
+# from here: wpa_supplicant + dhcpcd are already in TARKIN_PKGS_NETWORK.
+# NetworkManager is offered because the reference project's desktop flow assumes
+# a tray applet; it is opt-in because it replaces dhcpcd as the DHCP client and
+# that configuration is unverified on this board.
+TARKIN_PKGS_NETWORK_NM="
+networkmanager
+networkmanager-wifi
+networkmanager-openrc
+networkmanager-cli
+"
+
+# Names that are *subpackages* of another APKBUILD (checked by
+# tests/check-packages.sh): name parent-apkbuild-path
+TARKIN_SUBPACKAGE_PARENTS="
+ca-certificates-bundle:main/ca-certificates
+foot-extra-terminfo:community/foot
+mesa-egl:main/mesa
+mesa-gbm:main/mesa
+mesa-dri-gallium:main/mesa
+mesa-gles:main/mesa
+mesa-vulkan-panfrost:main/mesa
+networkmanager-wifi:community/networkmanager
+networkmanager-openrc:community/networkmanager
+networkmanager-cli:community/networkmanager
+pipewire-alsa:community/pipewire
+pipewire-tools:community/pipewire
+e2fsprogs-extra:main/e2fsprogs
+"

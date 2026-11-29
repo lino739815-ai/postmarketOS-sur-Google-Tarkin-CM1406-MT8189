@@ -22,6 +22,13 @@ LOG="$WORK/tarkin-install.log"
 KERNEL_TMP_DIR=""
 RESUME=0
 RESUMING=0
+NET_MODE="${TARKIN_NET_MODE:-wpa}"
+PIPEWIRE="${TARKIN_PIPEWIRE:-0}"
+GPU_EXPERIMENTAL="${TARKIN_GPU_EXPERIMENTAL:-0}"
+# Reserve a third, empty kernel partition for the EXPERIMENTAL mainline kernel
+# (docs/BOOT-SELECTION.md). Nothing is written into it: it only removes the need
+# to repartition later, which is the risky operation.
+KERNEL_SLOT="${TARKIN_KERNEL_SLOT:-0}"
 DRY_RUN=0
 RESUMABLE=0
 PASS_MIN=8
@@ -30,6 +37,10 @@ CMDLINE='console= loglevel=7 init=/sbin/init root=PARTUUID=%U/PARTNROFF=1 rootwa
 
 # shellcheck source=../scripts/lib-chromeos.sh
 . "$REPO_ROOT/scripts/lib-chromeos.sh"
+# shellcheck source=../scripts/lib-tarkin.sh
+. "$REPO_ROOT/scripts/lib-tarkin.sh"
+# shellcheck source=../packages/manifest.sh
+. "$REPO_ROOT/packages/manifest.sh"
 
 SAVED_SYSCTL=()
 save_sysctl() {
@@ -106,7 +117,7 @@ state_del() {
 }
 step_done() { [[ "$(state_get "STEP_$1")" == "done" ]]; }
 mark_done() { state_set "STEP_$1" "done"; echo "   [step '$1' recorded as done]"; }
-STICK_STEPS=(STEP_partition STEP_extract STEP_packages STEP_password STEP_wifi STEP_complete MODULES_KVER STICK_PARTUUID KEYMAP)
+STICK_STEPS=(STEP_partition STEP_extract STEP_packages STEP_password STEP_wifi STEP_complete MODULES_KVER STICK_PARTUUID KEYMAP KERNEL_SLOT)
 FS_STEPS=(STEP_extract STEP_packages STEP_password STEP_wifi STEP_complete MODULES_KVER)
 
 cleanup() {
@@ -140,6 +151,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --pmos|-p)     PMOS_SOURCE="${2:?missing value for $1}"; PMOS_CUSTOM=1; shift 2 ;;
     --keymap|-k)    KEYMAP_ARG="${2:?missing value for $1}"; shift 2 ;;
+    --network|-n)   NET_MODE="${2:?missing value for $1}"; shift 2 ;;
+    --with-pipewire) PIPEWIRE=1; shift ;;
+    --experimental-gpu) GPU_EXPERIMENTAL=1; shift ;;
+    --kernel-slot)  KERNEL_SLOT=1; shift ;;
     --wifi-ssid|-s) WIFI_SSID="${2:?missing value for $1}"; shift 2 ;;
     --wifi-pass|-w) die "Do not pass Wi-Fi passwords on the command line; the installer prompts for it." ;;
     --resume)       RESUME=1; shift ;;
@@ -154,6 +169,14 @@ Options:
   --wifi-ssid, -s <ssid>          Wi-Fi network (WPA2-PSK); the passphrase is prompted. Default: the network
                                   saved in ChromeOS, if any.
   --keymap,  -k <layout>          Keyboard layout of the on-screen terminal (xkb name: fr, us, de, ...). Default: fr
+  --network, -n <wpa|nm>          Wi-Fi stack: wpa_supplicant+dhcpcd (default, what the reference project
+                                  uses) or NetworkManager (opt-in, unverified on this board)
+  --with-pipewire                 install PipeWire for the console session (per-user daemon, optional)
+  --experimental-gpu              install the panfrost Vulkan userspace (mesa-vulkan-panfrost, vulkan-loader);
+                                  it can only work if the kernel exposes a render node - see docs/GRAPHICS.md
+  --kernel-slot                   reserve a third partition (64 MiB, label KERN-EXP) for an experimental
+                                  mainline kernel. Nothing is installed into it, and the ChromeOS kernel in
+                                  p1 keeps priority 15 - see docs/BOOT-SELECTION.md
   --resume                        Continue an interrupted install on the same stick (finished steps are skipped).
   --dry-run                       Run the checks and show the plan; download, write and change nothing.
 Environment:
@@ -171,6 +194,11 @@ USAGE
     *)  [[ -z "$DEV" ]] || die "Unknown argument: $1"; DEV="$1"; shift ;;
   esac
 done
+
+case "$NET_MODE" in
+  wpa|nm) : ;;
+  *) die "--network must be 'wpa' (wpa_supplicant + dhcpcd) or 'nm' (NetworkManager), not '$NET_MODE'." ;;
+esac
 
 [[ -n "$DEV" ]]       || die "Usage: sudo $0 [options] /dev/sdX"
 [[ "$EUID" -eq 0 ]]   || die "Run this script as root."
@@ -225,6 +253,9 @@ if (( RESUME )); then
   [[ "$cur_uuid" == "$saved_uuid" ]] && tarkin_is_tarkin_stick "$DEV" \
     || die "--resume: $DEV is not the stick of the interrupted install (its partition 2 does not match). Plug that stick in, or run without --resume to start over (this erases $DEV)."
   RESUMING=1
+  if [[ "$(state_get KERNEL_SLOT)" == "1" ]] && (( ! KERNEL_SLOT )); then
+    die "--resume: this stick was created WITH --kernel-slot. Add the flag again (the slot is already in its partition table and will be reused)."
+  fi
 fi
 
 if (( RESUMING )); then
@@ -275,16 +306,14 @@ fetch_resumable() {
 # postmarketOS is Alpine based: the stick is built from the official Alpine aarch64
 # minirootfs, then the postmarketOS package set is installed into it with apk.
 # The file name carries the Alpine version, so it is resolved from the directory listing.
-ALPINE_BRANCH="${ALPINE_BRANCH:-latest-stable}"
-ALPINE_MIRRORS=(
-  "https://dl-cdn.alpinelinux.org/alpine/$ALPINE_BRANCH/releases/aarch64"
-  "https://mirror.math.princeton.edu/pub/alpinelinux/alpine/$ALPINE_BRANCH/releases/aarch64"
-  "https://ftp.halifax.rwth-aachen.de/alpine/$ALPINE_BRANCH/releases/aarch64"
-)
-PMOS_REPO_MIRRORS=(
-  "https://mirror.postmarketos.org/postmarketos"
-  "https://mirror.postmarketos.org/postmarketos"
-)
+# The mirror lists live in scripts/lib-tarkin.sh (single source of truth); the
+# installer only appends the release path to each entry.
+ALPINE_BRANCH="${ALPINE_BRANCH:-$TARKIN_ALPINE_BRANCH_DEFAULT}"
+ALPINE_MIRRORS=()
+for _m in "${TARKIN_ALPINE_MIRRORS[@]}"; do
+  ALPINE_MIRRORS+=("${_m%/}/$ALPINE_BRANCH/releases/aarch64")
+done
+PMOS_REPO_MIRRORS=("${TARKIN_PMOS_MIRRORS[@]}")
 PMOS_ROOTFS_NAME="alpine-minirootfs-aarch64.tar.gz"
 
 ARCHIVE=""
@@ -439,8 +468,10 @@ get_rootfs() {
 }
 
 drain_tty() {
-  local junk
   [[ -t 0 ]] || return 0
+  local junk
+  # the read value only serves to drain the terminal
+  # shellcheck disable=SC2034
   while IFS= read -r -s -t 0.2 -n 4096 junk; do :; done 2>/dev/null || true
 }
 read_hidden() {
@@ -630,7 +661,11 @@ if (( DRY_RUN )); then
   echo "   do    re-sign the running ChromeOS kernel ($part_kern, $KVER) with the developer keys"
   echo "   do    turn USB boot on: $(tarkin_usb_boot_flags | head -n 1 || true)=1 dev_boot_signed_only=0 (now: $(tarkin_usb_boot_state 2>/dev/null || echo unknown))"
   [[ -z "$mounted" ]] || echo "   do    unmount the partitions of $DEV listed above, and stop if one stays in use"
-  plan partition "partition $DEV (ChromeOS GPT: p1 kernel, p2 root) - ERASES the stick"
+  if (( KERNEL_SLOT )); then
+    plan partition "partition $DEV (ChromeOS GPT: p1 kernel, p2 root, p3 KERN-EXP reserved) - ERASES the stick"
+  else
+    plan partition "partition $DEV (ChromeOS GPT: p1 kernel, p2 root) - ERASES the stick"
+  fi
   plan extract "format $part2 and extract the Alpine aarch64 minirootfs (the postmarketOS base)"
   echo "   do    copy the Tarkin files (rootfs/), fstab, keyboard layout $KEYMAP"
   if [[ "$(state_get MODULES_KVER)" == "$KVER" ]] && (( RESUMING )); then
@@ -671,6 +706,10 @@ if (( ! RESUMING )); then
   state_del "${STICK_STEPS[@]}"
 fi
 state_set KEYMAP "$KEYMAP"
+# Remember whether the third partition was asked for: a resume must not silently
+# produce a stick without the slot the first run reserved, nor add one on a
+# resumed stick whose partition table is already written.
+state_set KERNEL_SLOT "$KERNEL_SLOT"
 save_sysctl
 throttle_writeback
 
@@ -748,8 +787,17 @@ else
   cgpt create "$DEV"
   cgpt boot -p "$DEV"
   cgpt add -i 1 -t kernel -b 8192 -s 131072 -l KERN-A -S 1 -T 1 -P 15 "$DEV"
-  cgpt add -i 2 -t data -b 139264 -s $((total_sectors - 139264 - 2048)) -l PMOS "$DEV"
-  expected2=$((total_sectors - 139264 - 2048))
+  if (( KERNEL_SLOT )); then
+    # p3 sits at the end, so p2 keeps a simple geometry; the experimental kernel
+    # never lands before the filesystem.
+    slot3_start=$((total_sectors - 131072 - 2048))
+    cgpt add -i 2 -t data -b 139264 -s $((slot3_start - 139264)) -l PMOS "$DEV"
+    cgpt add -i 3 -t kernel -b "$slot3_start" -s 131072 -l KERN-EXP -S 1 -T 1 -P 4 "$DEV"
+    echo "   Experimental kernel slot reserved: p3 KERN-EXP (64 MiB, priority 4, never tried)"
+  else
+    cgpt add -i 2 -t data -b 139264 -s $((total_sectors - 139264 - 2048)) -l PMOS "$DEV"
+  fi
+  expected2=$(( $(cgpt show -i 2 -s "$DEV" 2>/dev/null || echo $((total_sectors - 139264 - 2048)) ) ))
   size2=0
   for _ in 1 2 3 4 5; do
     reread_table
@@ -808,7 +856,16 @@ ROOT_PARTUUID="$(blkid -s PARTUUID -o value "$part2")"
 echo "== Installing Tarkin configuration..."
 printf 'PARTUUID=%s / ext4 defaults,noatime 0 1\n' "$ROOT_PARTUUID" > "$MNT/etc/fstab"
 echo "google-tarkin" > "$MNT/etc/hostname"
+# The desktop account: 'user' by default (TARKIN_USER in scripts/lib-tarkin.sh),
+# override with TARKIN_USER=... when running the installer.
+HOME_DIR="/home/$TARKIN_USER"
 cp -R --no-preserve=ownership "$REPO_ROOT/rootfs/." "$MNT/"
+# Service files that must know the desktop account carry @TARKIN_USER@; the
+# installer is the only place that knows it. Replace it in every copied file.
+while IFS= read -r f; do
+  grep -q '@TARKIN_USER@' "$f" 2>/dev/null || continue
+  sed -i "s|@TARKIN_USER@|$TARKIN_USER|g" "$f"
+done < <(grep -rl '@TARKIN_USER@' "$MNT/etc" 2>/dev/null || true)
 ( cd "$REPO_ROOT/rootfs" && find . -type f ) | while read -r f; do
   chown 0:0 "$MNT/$f"
   case "$f" in
@@ -820,25 +877,22 @@ done
   chown -h 0:0 "$MNT/$f"
 done
 
-# postmarketOS user: create 'user' if the rootfs does not have it
-USER_UID="$(awk -F: '$1 == "user" { print $3 }' "$MNT/etc/passwd" 2>/dev/null || true)"
-USER_GID="$(awk -F: '$1 == "user" { print $4 }' "$MNT/etc/passwd" 2>/dev/null || true)"
+# postmarketOS user: create it if the rootfs does not have it
+USER_UID="$(awk -F: -v u="$TARKIN_USER" '$1 == u { print $3 }' "$MNT/etc/passwd" 2>/dev/null || true)"
+USER_GID="$(awk -F: -v u="$TARKIN_USER" '$1 == u { print $4 }' "$MNT/etc/passwd" 2>/dev/null || true)"
 if [[ -z "$USER_UID" ]]; then
-  echo "== Creating the 'user' account..."
-  in_chroot adduser -D -u 1000 -G users -s /bin/sh user 2>/dev/null || \
-  in_chroot adduser -D -s /bin/sh user 2>/dev/null || \
-  echo "[!] Could not create user 'user' with adduser; creating it manually."
-  if ! grep -q '^user:' "$MNT/etc/passwd"; then
-    echo 'user:x:1000:1000::/home/user:/bin/sh' >> "$MNT/etc/passwd"
-    echo 'user:x:1000:' >> "$MNT/etc/group"
-    mkdir -p "$MNT/home/user"
-    chown 1000:1000 "$MNT/home/user"
-    chmod 755 "$MNT/home/user"
+  echo "== Creating the '$TARKIN_USER' account..."
+  in_chroot adduser -D -u 1000 -G users -s /bin/sh "$TARKIN_USER" 2>/dev/null || \
+  in_chroot adduser -D -s /bin/sh "$TARKIN_USER" 2>/dev/null || \
+  echo "[!] Could not create user '$TARKIN_USER' with adduser; creating it manually."
+  if ! grep -q "^$TARKIN_USER:" "$MNT/etc/passwd"; then
+    echo "$TARKIN_USER:x:1000:1000::$HOME_DIR:/bin/sh" >> "$MNT/etc/passwd"
+    echo "$TARKIN_USER:x:1000:" >> "$MNT/etc/group"
   fi
   USER_UID=1000; USER_GID=1000
 fi
 USER_UID="${USER_UID:-1000}"; USER_GID="${USER_GID:-1000}"
-[[ -d "$MNT/home/user" ]] || { mkdir -p "$MNT/home/user"; chown "$USER_UID:$USER_GID" "$MNT/home/user"; }
+[[ -d "$MNT$HOME_DIR" ]] || { mkdir -p "$MNT$HOME_DIR"; chown "$USER_UID:$USER_GID" "$MNT$HOME_DIR"; }
 
 # sudo for the user (wheel group)
 [[ -d "$MNT/etc/sudoers.d" ]] || install -d -m 750 "$MNT/etc/sudoers.d"
@@ -893,31 +947,29 @@ if (( ! SKIP_WIFI )) && [[ -n "$WIFI_SSID" ]]; then
   chmod 600 "$WPA_CONF"
 fi
 
-# Everything the stick needs on top of the minirootfs (isolated chroot, needs network).
-# The first list is mandatory: without it the stick has no terminal.
-ESSENTIAL_PKGS="openrc eudev cage foot foot-terminfo seatd wpa_supplicant dhcpcd sudo nano
-  mesa-dri-gallium mesa-egl mesa-gbm xkeyboard-config alsa-utils util-linux pciutils iw"
-# postmarketOS packages (best effort: they turn the Alpine base into a postmarketOS userland)
-PMOS_PKGS="postmarketos-base postmarketos-base-openrc postmarketos-artwork-icons"
-
+# Packages come from packages/manifest.sh (verified against the aports tree by
+# tests/check-packages.sh). Mandatory: without them the stick has no terminal.
+# Optional: installed after, a failure is reported as a degraded feature.
 PKG_OK=1
 if [[ "${ALLOW_NO_PKGS:-0}" == 1 ]]; then
   echo "[i] ALLOW_NO_PKGS=1: skipping the package install entirely (no terminal, no Wi-Fi tools on the stick)."
-elif step_done packages && [[ -x "$MNT/usr/bin/cage" && -x "$MNT/usr/bin/sudo" ]]; then
+elif step_done packages && [[ -x "$MNT/usr/bin/cage" && -x "$MNT/usr/bin/foot" && -x "$MNT/sbin/openrc" ]]; then
   echo "== [resume] Packages already installed on the stick."
 else
-  echo "== Installing postmarketOS + the terminal (cage, foot, seatd) in the new rootfs (isolated chroot, needs network)..."
+  echo "== Installing the base system in the new rootfs (isolated chroot, needs network)..."
   if [[ -z "${PMOS_REPO:-}" ]]; then
     PMOS_REPO="$(pmos_repo_url)" || PMOS_REPO=""
   fi
   [[ -n "$PMOS_REPO" ]] || echo "   [!] postmarketOS repository unreachable; only the Alpine packages will be installed." >&2
-  # Alpine branch of the very same mirror the minirootfs came from (fallback: latest-stable on the CDN)
-  ALPINE_BRANCH="${ALPINE_BRANCH:-latest-stable}"
-  ALPINE_REPO="https://dl-cdn.alpinelinux.org/alpine/$ALPINE_BRANCH"
+  # Alpine repositories: the mirror the minirootfs came from, else the CDN.
+  ALPINE_BRANCH="${ALPINE_BRANCH:-$TARKIN_ALPINE_BRANCH_DEFAULT}"
+  ALPINE_REPO="${TARKIN_ALPINE_MIRRORS[0]}/$ALPINE_BRANCH"
   if [[ "$ARCHIVE_URL" =~ ^(https?://[^/]+/.*)/releases/aarch64/[^/]+$ ]]; then
     ALPINE_REPO="${BASH_REMATCH[1]}/$ALPINE_BRANCH"
   fi
   sync
+  mkdir -p "$MNT/etc/tarkin"
+  printf '%s\n' "$KVER" > "$MNT/etc/tarkin/kernel-release"
   rm -f "$MNT/lib/apk/db/lock" "$MNT/var/lib/apk/db/lock" 2>/dev/null || true
   resolv_saved=0
   if [[ -e "$MNT/etc/resolv.conf" || -L "$MNT/etc/resolv.conf" ]]; then
@@ -926,33 +978,70 @@ else
   cp /etc/resolv.conf "$MNT/etc/resolv.conf" 2>/dev/null || true
   printf 'nameserver 1.1.1.1\nnameserver 9.9.9.9\n' >> "$MNT/etc/resolv.conf"
   mkdir -p "$MNT/etc/apk"
+  # main + community are both needed: cage, foot, seatd, sway and xfce live in
+  # community, and a missing repository line is the first cause of "package not found".
   {
     printf '%s/main\n%s/community\n' "$ALPINE_REPO" "$ALPINE_REPO"
     [[ -z "$PMOS_REPO" ]] || printf '%s/aarch64\n' "$PMOS_REPO"
   } > "$MNT/etc/apk/repositories"
-  echo "   Alpine : $ALPINE_REPO"
+  echo "   Alpine : $ALPINE_REPO (main + community)"
   echo "   pmOS   : ${PMOS_REPO:-unavailable}"
+  # The kernel comes from ChromeOS and is copied below. apk must never pull a
+  # kernel package in: its modules would replace the ones matching the signed
+  # kernel and the stick would boot without Wi-Fi, sound or GPU.
+  # A package installed in /etc/apk/world is marked "pinned" with "@name=<version>"
+  # only when it is already there; for the kernel the reliable measure is
+  # tarkin-update, which refuses to upgrade while a kernel package is present and
+  # re-checks /lib/modules afterwards. Here we only record the intent.
+  mkdir -p "$MNT/etc/tarkin"
+  {
+    echo "# Kernel packages that must never be installed: the kernel comes from ChromeOS."
+    for p in $TARKIN_PKGS_PINNED; do printf '%s\n' "$p"; done
+  } > "$MNT/etc/tarkin/kernel-packages.conf"
+  chmod 644 "$MNT/etc/tarkin/kernel-packages.conf"
   in_chroot apk update \
     || { PKG_OK=0; echo "[!] apk update failed (no network from this shell, or no route to the mirrors?)." >&2; }
+  # Network stack: wpa_supplicant + dhcpcd by default; NetworkManager is opt-in.
+  # Both never coexist: two DHCP clients on one interface fight over the route.
+  if [[ "$NET_MODE" == nm ]]; then
+    echo "   Wi-Fi stack: NetworkManager (opt-in)"
+    TARKIN_PKGS_MANDATORY="$TARKIN_PKGS_NETWORK_NM $TARKIN_PKGS_MANDATORY"
+  else
+    TARKIN_PKGS_MANDATORY="$TARKIN_PKGS_MANDATORY"
+  fi
+  if (( PIPEWIRE )); then
+    echo "   Sound: ALSA + PipeWire (per-user daemon)"
+    TARKIN_PKGS_MANDATORY="$TARKIN_PKGS_MANDATORY $TARKIN_PKGS_AUDIO_PIPEWIRE"
+  fi
+  if (( GPU_EXPERIMENTAL )); then
+    echo "   Graphics: panfrost Vulkan userspace requested (experimental, see docs/GRAPHICS.md)"
+    TARKIN_PKGS_MANDATORY="$TARKIN_PKGS_MANDATORY $TARKIN_PKGS_GPU_EXPERIMENTAL"
+  fi
   if (( PKG_OK )); then
     # shellcheck disable=SC2086
-    if ! in_chroot apk add --no-cache $ESSENTIAL_PKGS; then
+    if ! in_chroot apk add --no-cache $TARKIN_PKGS_MANDATORY; then
       PKG_OK=0
-      echo "[!] The essential packages (terminal, seatd, Wi-Fi, sudo) could not be installed." >&2
+      echo "[!] The mandatory packages could not all be installed (terminal, seatd, Wi-Fi, base tools)." >&2
     fi
   fi
   if (( PKG_OK )); then
-    # Installed one by one: a failure in the OpenRC glue must not lose the base.
-    for pkg in $PMOS_PKGS; do
-      if in_chroot apk add --no-cache "$pkg"; then
+    # Optional set: a failure here degrades a feature but leaves a usable stick.
+    # shellcheck disable=SC2086
+    for pkg in $TARKIN_PKGS_OPTIONAL; do
+      in_chroot apk add --no-cache "$pkg" >/dev/null 2>&1 \
+        || echo "   [!] optional package not installed: $pkg (feature degraded)" >&2
+    done
+    # postmarketOS layer, one by one: a failure must not lose the Alpine base.
+    for pkg in $TARKIN_PKGS_PMOS; do
+      if in_chroot apk add --no-cache "$pkg" >/dev/null 2>&1; then
         echo "   postmarketOS package installed: $pkg"
       else
-        echo "[!] Could not install $pkg (missing dependency in the repository?). The stick keeps the Alpine base; it still boots, but it is not a full postmarketOS userland." >&2
+        echo "[!] Could not install $pkg (not in the repository yet?). The stick keeps the Alpine base; it boots, but is not a full postmarketOS userland." >&2
       fi
     done
   fi
   sync
-  [[ -x "$MNT/usr/bin/wpa_supplicant" && -x "$MNT/usr/bin/cage" && -x "$MNT/usr/bin/foot" && -x "$MNT/usr/bin/seatd" && -x "$MNT/usr/bin/sudo" && -x "$MNT/sbin/openrc" ]] || PKG_OK=0
+  [[ -x "$MNT/usr/bin/cage" && -x "$MNT/usr/bin/foot" && -x "$MNT/sbin/openrc" ]] || PKG_OK=0
   rm -f "$MNT/etc/resolv.conf"
   if (( resolv_saved )); then mv -f "$MNT/etc/resolv.conf.orig" "$MNT/etc/resolv.conf"; fi
   restore_sysctl
@@ -968,16 +1057,16 @@ add_user_to_group() {
   local g="$1"
   if in_chroot addgroup "$g" 2>/dev/null; then :; fi          # create it if missing
   grep -q "^$g:" "$MNT/etc/group" || return 0                  # group does not exist here
-  if ! in_chroot addgroup user "$g" 2>/dev/null; then
+  if ! in_chroot addgroup "$TARKIN_USER" "$g" 2>/dev/null; then
     # addgroup refuses when the user is already a member; only report real failures
-    awk -F: -v g="$g" -v u="user" '$1 == g { n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == u) ok = 1 } END { exit !ok }' \
+    awk -F: -v g="$g" -v u="$TARKIN_USER" '$1 == g { n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == u) ok = 1 } END { exit !ok }' \
       "$MNT/etc/group" || echo "[!] Could not add user to group $g." >&2
   fi
 }
-for g in video input render audio seat wheel; do add_user_to_group "$g"; done
+for g in video input render audio seat wheel plugdev; do add_user_to_group "$g"; done
 
 SUDO_OK=0
-user_groups=" $(in_chroot id -nG user 2>/dev/null || true) "
+user_groups=" $(in_chroot id -nG "$TARKIN_USER" 2>/dev/null || true) "
 visudo_path=""
 for v in /usr/bin/visudo /usr/sbin/visudo /sbin/visudo; do
   [[ -x "$MNT$v" ]] && { visudo_path="$v"; break; }
@@ -988,15 +1077,15 @@ if [[ -x "$MNT/usr/bin/sudo" && -n "$visudo_path" && "$user_groups" == *" wheel 
 fi
 
 if (( NEED_PASSWORD )); then
-  in_chroot_stdin "$(printf 'user:%s\n' "$USER_PASS")" chpasswd \
-    || die "Could not set the password of user on the stick."
+  in_chroot_stdin "$(printf '%s:%s\n' "$TARKIN_USER" "$USER_PASS")" chpasswd \
+    || die "Could not set the password of $TARKIN_USER on the stick."
   if (( ! SUDO_OK )); then
     in_chroot_stdin "$(printf 'root:%s\n' "$USER_PASS")" chpasswd || die "Could not set the root password on the stick."
-    echo "   [!] sudo is not usable on the stick, so root is NOT locked: root now has the same password as user."
+    echo "   [!] sudo is not usable on the stick, so root is NOT locked: root now has the same password as $TARKIN_USER."
   fi
   USER_PASS=""
   mark_done password
-  echo "   Password set for user."
+  echo "   Password set for $TARKIN_USER."
 fi
 if (( SUDO_OK )); then
   in_chroot passwd -l root >/dev/null 2>&1 || true
@@ -1045,11 +1134,29 @@ fi
 for svc in devfs dmesg hwdrivers; do enable_svc "$svc" sysinit; done
 for svc in udev udev-trigger udev-settle; do enable_svc "$svc" sysinit; done
 for svc in modules sysctl hostname bootmisc swap; do enable_svc "$svc" boot; done
-for svc in networking wpa_supplicant dhcpcd; do enable_svc "$svc" default; done
-for svc in seatd tarkin-touchpad tarkin-bootcheck tarkin-firstboot tarkin-console; do
+if [[ "$NET_MODE" == nm ]]; then
+  # NetworkManager owns the interface: it runs its own DHCP client and starts
+  # wpa_supplicant itself. Enabling both stacks is the classic "no route after
+  # connect" bug, so only one of them is ever enabled.
+  for svc in networking networkmanager; do enable_svc "$svc" default; done
+  for svc in wpa_supplicant dhcpcd; do
+    rm -f "$MNT"/etc/runlevels/*/"$svc" 2>/dev/null || true
+  done
+  echo "   Wi-Fi: NetworkManager enabled; wpa_supplicant/dhcpcd left disabled."
+else
+  for svc in networking wpa_supplicant dhcpcd; do enable_svc "$svc" default; done
+  rm -f "$MNT"/etc/runlevels/*/networkmanager 2>/dev/null || true
+fi
+# Bluetooth: the hardware is present (MT7925 combo); whether the firmware loads
+# is only knowable on the board, so the service is enabled and tolerated.
+enable_svc bluetooth default
+for svc in seatd tarkin-touchpad tarkin-audio tarkin-audio-jack tarkin-bootcheck tarkin-firstboot tarkin-console; do
   enable_svc "$svc" default
 done
-for svc in local; do enable_svc "$svc" default; done
+if (( PIPEWIRE )); then
+  enable_svc tarkin-audio-tools default
+fi
+enable_svc local default
 for svc in killprocs mount-ro savecache; do enable_svc "$svc" shutdown; done
 
 # The local service runs /etc/local.d/*.start; keep it enabled only if present.

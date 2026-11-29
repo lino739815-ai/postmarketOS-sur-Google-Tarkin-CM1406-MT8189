@@ -1,0 +1,35 @@
+#!/bin/sh
+# tarkin-kbd-backlight - toggle the keyboard backlight of the CM1406.
+# The LEDs are exposed by the ChromeOS EC as /sys/class/leds/*kbd_backlight*.
+# Does nothing at all if the hardware or brightnessctl is absent.
+set -u
+
+have() { command -v "$1" >/dev/null 2>&1; }
+have brightnessctl || exit 0
+
+dev=""
+for d in /sys/class/leds/*kbd_backlight*; do
+	[ -e "$d" ] || continue
+	dev="${d##*/}"
+	break
+done
+[ -n "$dev" ] || exit 0
+
+cur="$(brightnessctl -d "$dev" get 2>/dev/null)" || exit 0
+max="$(brightnessctl -d "$dev" max 2>/dev/null)" || exit 0
+case "$cur" in ''|*[!0-9]*) exit 0 ;; esac
+case "$max" in ''|*[!0-9]*) exit 0 ;; esac
+[ "$max" -gt 0 ] || exit 0
+
+state="${XDG_RUNTIME_DIR:-/tmp}/tarkin-kbd-backlight.$(id -u)"
+if [ "$cur" -gt 0 ]; then
+	# remember the current level, then switch off
+	printf '%s\n' "$cur" > "$state" 2>/dev/null || true
+	brightnessctl -q -d "$dev" set 0 >/dev/null 2>&1 || exit 0
+else
+	last="$(cat "$state" 2>/dev/null || true)"
+	case "$last" in ''|*[!0-9]*) last="$max" ;; esac
+	{ [ "$last" -gt 0 ] && [ "$last" -le "$max" ]; } || last="$max"
+	brightnessctl -q -d "$dev" set "$last" >/dev/null 2>&1 || exit 0
+fi
+exit 0

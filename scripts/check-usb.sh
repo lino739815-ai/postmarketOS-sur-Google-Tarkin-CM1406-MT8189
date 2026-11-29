@@ -13,6 +13,7 @@ FULL=0
 for a in "$@"; do
   case "$a" in
     --full) FULL=1 ;;
+    -h|--help) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "Unknown option: $a" >&2; exit 2 ;;
     *) DEV="$a" ;;
   esac

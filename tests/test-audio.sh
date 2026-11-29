@@ -1,0 +1,127 @@
+#!/bin/bash
+# test-audio.sh - audio consistency, offline.
+#
+# Checks what can be checked without a codec: the card identity used by every
+# file, the UCM syntax, the device/PCM numbers agreeing with the tools, the jack
+# helper's protocol, and the two runtime layouts (ALSA / PipeWire) not conflicting.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(dirname "$HERE")"
+# shellcheck source=lib-test.sh
+. "$HERE/lib-test.sh"
+
+UCM_DIR="$ROOT/rootfs/usr/share/alsa/ucm2"
+HIFI="$UCM_DIR/mt8189_rt5650/HiFi.conf"
+TOOL="$ROOT/rootfs/usr/local/bin/tarkin-audio"
+JACK="$ROOT/rootfs/usr/local/libexec/tarkin/audio-jack"
+ROUTE="$ROOT/rootfs/usr/local/libexec/tarkin/audio-route"
+DOC="$ROOT/docs/AUDIO.md"
+
+test_card_name_is_consistent() {
+  local f
+  for f in "$TOOL" "$ROOT/rootfs/etc/init.d/tarkin-audio" "$ROOT/rootfs/usr/local/libexec/tarkin/audio-route"; do
+    grep -q 'mt8189_rt5650' "$f" || { echo "${f#"$ROOT"/} does not use the card name mt8189_rt5650"; return 1; }
+  done
+}
+
+test_ucm_syntax_and_sequences() {
+  # UCM sections must be balanced; a missing closing brace makes alsaucm reject
+  # the whole profile at boot and the mixer keeps a random state.
+  local opens closes
+  opens="$(grep -c '{' "$HIFI")"
+  closes="$(grep -c '}' "$HIFI")"
+  [[ "$opens" == "$closes" ]] || { echo "unbalanced braces in HiFi.conf ($opens/$closes)"; return 1; }
+  assert_grep 'SectionVerb' "$HIFI" "no verb section"
+  assert_grep 'BootSequence\|EnableSequence' "$HIFI" "no sequence at all"
+  assert_grep 'Syntax 4' "$UCM_DIR/mt8189_rt5650/mt8189_rt5650.conf" "conf has no Syntax marker"
+}
+
+test_ucm_devices_match_the_tool() {
+  # The tool calls "Internal Mic" and "Mic" by name; the profile must provide them.
+  local d
+  for d in Speaker Headphone "Internal Mic" Mic; do
+    grep -q "SectionDevice.\"$d\"" "$HIFI" || { echo "UCM has no \"$d\" device"; return 1; }
+  done
+}
+
+test_ucm_pcm_numbers_unique() {
+  # Two devices sharing a PCM is a silent routing bug.
+  local dups
+  dups="$(grep -oE '(Playback|Capture)PCM "hw:[^"]*"' "$HIFI" | sort | uniq -d)"
+  [[ -z "$dups" ]] || { echo "duplicate PCM declarations: $dups"; return 1; }
+}
+
+test_confd_copy_is_identical() {
+  # The card-name discovery copy must be byte-identical, or two sessions can get
+  # two different profiles depending on how the card was found.
+  cmp -s "$HIFI" "$UCM_DIR/conf.d/mt8189_rt5650/HiFi.conf" \
+    || { echo "conf.d/HiFi.conf differs from the main profile"; return 1; }
+  cmp -s "$UCM_DIR/mt8189_rt5650/mt8189_rt5650.conf" "$UCM_DIR/conf.d/mt8189_rt5650/mt8189_rt5650.conf" \
+    || { echo "conf.d/mt8189_rt5650.conf differs"; return 1; }
+}
+
+test_jack_helper_protocol() {
+  # audio-route is called as: audio-route HP MIC ; audio-jack prints headphone=/mic=
+  assert_grep 'hp="${1:-0}"' "$ROUTE" "the route helper does not read HP"
+  assert_grep 'mic="${2:-0}"' "$ROUTE" "the route helper does not read MIC"
+  assert_grep 'headphone=%d mic=%d' "$JACK" "the jack helper does not print the documented format"
+  assert_grep 'SW_HEADPHONE_INSERT = 2' "$JACK" "the jack helper lost the headphone switch"
+  assert_grep 'SW_MICROPHONE_INSERT = 4' "$JACK" "the jack helper lost the mic switch"
+  # and the UCM must agree on the switch numbers
+  assert_grep 'JackSwitch "2"' "$HIFI" "UCM headphone switch differs from the helper"
+  assert_grep 'JackSwitch "4"' "$HIFI" "UCM mic switch differs from the helper"
+}
+
+test_jack_helper_is_offline_safe() {
+  # On a machine without the board it must exit 2/3 with a message, never crash.
+  local out rc=0
+  out="$(python3 "$JACK" --status 2>&1)" || rc=$?
+  case "$rc" in
+    0|2|3) : ;;
+    *) echo "audio-jack --status exited $rc: $out"; return 1 ;;
+  esac
+  if [[ "$rc" != 0 ]]; then
+    printf '%s' "$out" | grep -qi 'jack' || { echo "no explanation on failure: $out"; return 1; }
+  fi
+}
+
+test_pipewire_is_optional() {
+  # Plain ALSA must work with no pipewire installed: every pactl call is behind
+  # pipewire_ok, and the service exits 0 when the binary is absent.
+  local n
+  n="$(grep -c 'pactl' "$TOOL")"
+  [[ "$n" -gt 0 ]] || { echo "the tool never uses PipeWire (then --volume is ALSA-only)"; }
+  assert_grep 'pipewire_ok' "$TOOL" "no PipeWire guard"
+  assert_grep 'pipewire is not installed' "$ROOT/rootfs/etc/init.d/tarkin-audio-tools" \
+    "the PipeWire service would fail instead of skipping"
+  assert_grep 'pactl info' "$TOOL" "the guard does not test a live daemon"
+}
+
+test_audio_service_waits_for_the_card() {
+  assert_grep 'while \[' "$ROOT/rootfs/etc/init.d/tarkin-audio" "the audio service does not wait"
+  assert_grep 'alsaucm' "$ROOT/rootfs/etc/init.d/tarkin-audio" "the boot service does not load the verb"
+  # a missing card must not fail the boot
+  assert_grep 'return 0' "$ROOT/rootfs/etc/init.d/tarkin-audio" "a missing card would fail the boot"
+}
+
+test_audio_doc_matches_the_sources() {
+  assert_grep 'rt5650' "$DOC" "the doc does not name the codec"
+  assert_grep 'mt8189_rt5650' "$DOC" "the doc does not name the card"
+  assert_grep 'BootSequence' "$DOC" "the DPCM gap is not documented"
+  assert_grep 'cbj-sleeve-gpio' "$DOC" "the jack hardware is not documented"
+}
+
+echo "== Audio (offline)"
+t_run "one card name everywhere" test_card_name_is_consistent
+t_run "the UCM profile is syntactically sound" test_ucm_syntax_and_sequences
+t_run "the UCM devices the tool uses exist" test_ucm_devices_match_the_tool
+t_run "no PCM is declared twice" test_ucm_pcm_numbers_unique
+t_run "the conf.d copy is identical" test_confd_copy_is_identical
+t_run "jack helper, route helper and UCM agree" test_jack_helper_protocol
+t_run "the jack helper fails safely off-board" test_jack_helper_is_offline_safe
+t_run "PipeWire stays optional" test_pipewire_is_optional
+t_run "the boot service waits and never blocks the boot" test_audio_service_waits_for_the_card
+t_run "docs/AUDIO.md matches the sources" test_audio_doc_matches_the_sources
+
+echo
+t_summary

@@ -1,0 +1,25 @@
+#!/sbin/openrc-run
+# Follows the headset jack and switches the audio route (speakers <-> headphones,
+# internal <-> headset microphone) on every plug/unplug.
+#
+# It needs the RT5650 jack input device, which only exists once the codec driver
+# probed, so it waits for the ALSA card instead of failing at boot. It is a
+# long-running watcher: stop it with "rc-service tarkin-audio-jack stop".
+description="Tarkin headset jack watcher"
+command="/usr/local/libexec/tarkin/audio-jack"
+command_args="--watch /usr/local/libexec/tarkin/audio-route"
+command_background="yes"
+pidfile="/run/tarkin-audio-jack.pid"
+respawn_delay=5
+
+depend() {
+	need tarkin-audio
+	use seatd
+	after tarkin-audio-tools
+}
+
+start_pre() {
+	# Everything is optional: without python3 or alsaucm the service starts,
+	# fails loudly in the log and respawns; it never blocks the boot.
+	:
+}

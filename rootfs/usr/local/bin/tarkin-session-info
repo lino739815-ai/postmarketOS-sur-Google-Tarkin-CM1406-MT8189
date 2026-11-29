@@ -1,0 +1,135 @@
+#!/bin/sh
+# tarkin-session-info - what the graphical stack can actually use, right now.
+#
+#   tarkin-session-info            human readable
+#   tarkin-session-info --json     machine readable
+#   tarkin-session-info --check    exit 0 if a hardware render node is usable
+#
+# This tool exists because "the GUI works" is not a measurement. It answers three
+# separate questions and never merges them:
+#   1. does the kernel expose a DRM render node (Mesa can render)?
+#   2. does a Mesa driver actually load for the GPU (panfrost)?
+#   3. does an EGL client get a hardware renderer?
+#
+# On the ChromeOS kernel the answers are: no, no, no (KBase only).
+# On a mainline kernel with panfrost: yes, yes, "Mali-G57 (Panfrost)".
+set -u
+
+JSON=0
+CHECK=0
+for a in "$@"; do
+  case "$a" in
+    --json) JSON=1 ;;
+    --check) CHECK=1 ;;
+    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown option: $a" >&2; exit 2 ;;
+  esac
+done
+
+# --- 1. kernel side ----------------------------------------------------------
+render_node=""
+for n in /dev/dri/renderD*; do
+  [ -e "$n" ] || continue
+  render_node="$n"
+  break
+done
+card_node=""
+for n in /dev/dri/card*; do
+  [ -e "$n" ] || continue
+  card_node="$n"
+  break
+done
+kbase="no"
+[ -e /dev/mali0 ] && kbase="yes"
+
+# The GPU model, as the kernel reports it (not as a DT file claims).
+gpu_model=""
+if [ -r /sys/class/drm/card0/device/uevent ] 2>/dev/null; then
+  gpu_model="$(sed -n 's/^DRIVER=//p' /sys/class/drm/card0/device/uevent 2>/dev/null)"
+fi
+# Panfrost exposes its own attributes when it is bound.
+if [ -r /sys/kernel/debug/dri/0/name ] 2>/dev/null; then
+  debug_name="$(cat /sys/kernel/debug/dri/0/name 2>/dev/null)"
+else
+  debug_name=""
+fi
+
+# --- 2. Mesa side -----------------------------------------------------------
+mesa_dri_dir=""
+for d in /usr/lib/dri /usr/lib/aarch64-linux-gnu/dri /usr/lib64/dri; do
+  [ -d "$d" ] && { mesa_dri_dir="$d"; break; }
+done
+panfrost_dri="no"
+[ -n "$mesa_dri_dir" ] && [ -e "$mesa_dri_dir/panfrost_dri.so" ] && panfrost_dri="yes"
+llvmpipe_dri="no"
+[ -n "$mesa_dri_dir" ] && [ -e "$mesa_dri_dir/swrast_dri.so" ] && llvmpipe_dri="yes"
+
+vulkan_icd=""
+for f in /usr/share/vulkan/icd.d/*.json; do
+  [ -e "$f" ] || continue
+  vulkan_icd="$vulkan_icd$(basename "$f" .json) "
+done
+
+# --- 3. a real client -------------------------------------------------------
+# eglinfo is optional; when it is there, its answer is the only one that counts.
+egl_renderer=""
+if command -v eglinfo >/dev/null 2>&1; then
+  egl_renderer="$(timeout 20 eglinfo -B 2>/dev/null \
+    | sed -n 's/.*OpenGL core profile renderer: *//p' | head -n 1)"
+  [ -n "$egl_renderer" ] || egl_renderer="$(timeout 20 eglinfo -B 2>/dev/null \
+    | sed -n 's/.*EGL_VENDOR_STRING: *//p' | head -n 1)"
+fi
+
+verdict="software"
+[ -n "$render_node" ] && verdict="render-node"
+case "$egl_renderer" in
+  *Panfrost*|*Mali*) verdict="hardware" ;;
+esac
+
+if [ "$JSON" = 1 ]; then
+  cat <<EOF
+{"render_node":"${render_node:-none}","card_node":"${card_node:-none}","kbase":"$kbase","drm_driver":"${gpu_model:-unknown}","debug_name":"${debug_name}","mesa_dri_dir":"${mesa_dri_dir:-none}","panfrost_dri":"$panfrost_dri","llvmpipe_dri":"$llvmpipe_dri","vulkan_icd":"$(printf '%s' "$vulkan_icd" | sed 's/ $//')","egl_renderer":"${egl_renderer:-none}","verdict":"$verdict"}
+EOF
+  exit 0
+fi
+
+if [ "$CHECK" = 1 ]; then
+  # Usable by a GL client means: a render node AND a Mesa driver that is not
+  # llvmpipe. A render node alone is not enough (it can exist with no driver).
+  [ -n "$render_node" ] && [ "$panfrost_dri" = yes ] && exit 0
+  exit 1
+fi
+
+echo "== Rendering on this machine"
+echo "   kernel"
+echo "     DRM card node    : ${card_node:-none}"
+echo "     DRM render node  : ${render_node:-none}"
+echo "     KBase (/dev/mali0): $kbase"
+[ -n "$debug_name" ] && echo "     kernel driver name: $debug_name"
+echo "   Mesa"
+echo "     DRI directory    : ${mesa_dri_dir:-none}"
+echo "     panfrost_dri.so  : $panfrost_dri"
+echo "     swrast (llvmpipe): $llvmpipe_dri"
+echo "     Vulkan ICDs      : ${vulkan_icd:-none}"
+echo "   a real EGL client"
+echo "     renderer         : ${egl_renderer:-not measured (eglinfo missing)}"
+echo
+echo "   verdict: $verdict"
+case "$verdict" in
+  hardware)
+    echo "            a GL client gets the GPU. This is the only state in which a"
+    echo "            compositor (sway, KDE, GNOME, Hyprland) should be called"
+    echo "            'accelerated'."
+    ;;
+  render-node)
+    echo "            a render node exists but no EGL client reported Panfrost."
+    echo "            Check Mesa (panfrost_dri.so above) before believing it works."
+    ;;
+  software)
+    echo "            no GPU rendering: everything goes through pixman/llvmpipe."
+    if [ "$kbase" = yes ]; then
+      echo "            /dev/mali0 is present: this kernel uses the vendor KBase"
+      echo "            interface, which Mesa cannot use. See docs/GPU-PANFROST.md."
+    fi
+    ;;
+esac

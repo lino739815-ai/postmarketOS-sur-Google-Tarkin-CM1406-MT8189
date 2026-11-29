@@ -39,7 +39,14 @@ fi
 
 export AQ_DRM_DEVICES="$card"
 export WLR_DRM_DEVICES="$card"
-export WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1
+# Software rendering is the default and the only verified path on this board.
+# The three variables below can be overridden from /etc/tarkin/console.env, but
+# only after `sudo tarkin-gpu-check` reports a render node: nothing switches to
+# hardware rendering by itself, because claiming it without proof was the exact
+# failure mode this project is written against.
+export WLR_RENDERER="${WLR_RENDERER:-pixman}"
+export WLR_NO_HARDWARE_CURSORS="${WLR_NO_HARDWARE_CURSORS:-1}"
+export LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}"
 export XKB_DEFAULT_LAYOUT="${XKB_DEFAULT_LAYOUT:-fr}"
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=foot
 echo "tarkin-console: display $card, keyboard layout $XKB_DEFAULT_LAYOUT"

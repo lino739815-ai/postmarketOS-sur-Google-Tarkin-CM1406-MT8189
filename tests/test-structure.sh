@@ -1,0 +1,235 @@
+#!/bin/bash
+# test-structure.sh - repository shape, shell syntax, permissions, encoding.
+# Runs anywhere: no hardware, no network.
+#
+#   tests/test-structure.sh
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(dirname "$HERE")"
+# shellcheck source=lib-test.sh
+. "$HERE/lib-test.sh"
+
+# --- tests -------------------------------------------------------------------
+
+test_all_scripts_parse() {
+  local f first rc=0
+  while IFS= read -r f; do
+    first="$(head -n 1 "$f" 2>/dev/null)"
+    case "$first" in
+      '#!/bin/bash'|'#!/usr/bin/env bash'|'#!/bin/bash -e') bash -n "$f" || { echo "$f: bash syntax error"; rc=1; } ;;
+      '#!/bin/sh'|'#!/bin/ash'|'#!/sbin/openrc-run') sh -n "$f" || { echo "$f: sh syntax error"; rc=1; } ;;
+    esac
+  done < <(find "$ROOT" -path "$ROOT/.git" -prune -o -type f -print)
+  return $rc
+}
+
+test_installer_entry_points() {
+  local f
+  for f in install.sh install/go.sh install/install-usb.sh; do
+    [[ -f "$ROOT/$f" ]] || { echo "missing $f"; return 1; }
+  done
+  [[ -x "$ROOT/install.sh" ]] || { echo "install.sh is not executable"; return 1; }
+  return 0
+}
+
+test_rootfs_tools() {
+  local f rc=0
+  for f in "$ROOT"/rootfs/usr/local/bin/*; do
+    [[ -f "$f" ]] || continue
+    [[ -x "$f" ]] || { echo "$(basename "$f") is not executable"; rc=1; }
+    head -n 1 "$f" | grep -Eq '^#!(/bin/sh|/bin/bash|/usr/bin/env bash)' \
+      || { echo "$(basename "$f") has no shell shebang"; rc=1; }
+  done
+  return $rc
+}
+
+test_openrc_services() {
+  local f rc=0
+  for f in "$ROOT"/rootfs/etc/init.d/*; do
+    [[ -f "$f" ]] || continue
+    [[ -x "$f" ]] || { echo "$(basename "$f") is not executable"; rc=1; }
+    head -n 1 "$f" | grep -q '^#!/sbin/openrc-run' \
+      || { echo "$(basename "$f") does not use #!/sbin/openrc-run"; rc=1; }
+  done
+  return $rc
+}
+
+test_no_crlf() {
+  local f rc=0
+  while IFS= read -r f; do
+    LC_ALL=C grep -q $'\r' "$f" 2>/dev/null && { echo "CRLF in ${f#"$ROOT"/}"; rc=1; }
+  done < <(find "$ROOT" -path "$ROOT/.git" -prune -o -type f \
+             \( -name '*.sh' -o -name '*.md' -o -name '*.conf' -o -name '*.ini' \
+                -o -name 'deviceinfo' -o -name '*.rules' \) -print)
+  return $rc
+}
+
+test_required_dirs() {
+  local d rc=0
+  for d in install scripts rootfs docs notes tests packages device boot; do
+    [[ -d "$ROOT/$d" ]] || { echo "missing directory $d"; rc=1; }
+  done
+  return $rc
+}
+
+test_metadata_files() {
+  local f rc=0
+  for f in README.md LICENSE VERSION; do
+    [[ -s "$ROOT/$f" ]] || { echo "missing or empty $f"; rc=1; }
+  done
+  return $rc
+}
+
+test_documentation_set() {
+  local f rc=0
+  for f in ARCHITECTURE.md HARDWARE.md BOOT.md BUILD.md INSTALL.md TROUBLESHOOTING.md \
+           REFERENCE.md GRAPHICS.md AUDIT.md KERNEL.md NETWORK.md AUDIO.md \
+           SESSIONS.md KERNEL-MAINLINE.md GPU-PANFROST.md BOOT-SELECTION.md \
+           VS-ARCH.md REPORT-PHASE3.md; do
+    [[ -s "$ROOT/docs/$f" ]] || { echo "missing docs/$f"; rc=1; }
+  done
+  return $rc
+}
+
+test_manifest() {
+  bash -n "$ROOT/packages/manifest.sh" || { echo "manifest syntax error"; return 1; }
+  # shellcheck disable=SC1091
+  . "$ROOT/packages/manifest.sh"
+  [[ -n "$(printf '%s' "$TARKIN_PKGS_MANDATORY" | tr -d '[:space:]')" ]] \
+    || { echo "TARKIN_PKGS_MANDATORY is empty"; return 1; }
+}
+
+test_lib_constants() {
+  bash -n "$ROOT/scripts/lib-tarkin.sh" || { echo "lib-tarkin.sh syntax error"; return 1; }
+  # shellcheck disable=SC1091
+  . "$ROOT/scripts/lib-tarkin.sh"
+  assert_eq "fe3a2a5d-4f32-41a7-b725-accc3285a309" "$TARKIN_KERNEL_TYPE_GUID" \
+    "kernel type GUID must be the ChromeOS one"
+  # 8192 + 131072 sectors must stay inside what the installer checks
+  [[ $((TARKIN_KPART_START + TARKIN_KPART_SECTORS)) -eq "$TARKIN_ROOT_START" ]] \
+    || { echo "root partition start is inconsistent"; return 1; }
+}
+
+test_ucm_profile() {
+  local f rc=0
+  for f in "$ROOT"/rootfs/usr/share/alsa/ucm2/mt8189_rt5650/*.conf \
+           "$ROOT"/rootfs/usr/share/alsa/ucm2/conf.d/mt8189_rt5650/*.conf; do
+    [[ -f "$f" ]] || continue
+    head -n 1 "$f" | grep -q '^Syntax 4' || { echo "${f##*/}: not a UCM Syntax 4 file"; rc=1; }
+  done
+  # the two copies must be identical: alsaucm reads conf.d/, the profile refers to HiFi.conf
+  diff -q "$ROOT/rootfs/usr/share/alsa/ucm2/mt8189_rt5650/HiFi.conf" \
+          "$ROOT/rootfs/usr/share/alsa/ucm2/conf.d/mt8189_rt5650/HiFi.conf" >/dev/null \
+    || { echo "the two copies of HiFi.conf differ"; rc=1; }
+  return $rc
+}
+
+test_systemd_absent() {
+  # This is an OpenRC system: a stray systemd unit would never run and would
+  # mislead anyone reading the tree.
+  local hits
+  hits="$(find "$ROOT/rootfs" \( -name '*.service' -o -name '*.timer' \) 2>/dev/null)"
+  [[ -z "$hits" ]] || { echo "systemd unit shipped on an OpenRC system: ${hits#"$ROOT"/}"; return 1; }
+  return 0
+}
+
+test_hardware_suite_is_gated() {
+  # The hardware suite must refuse to run off-board, and the runner must treat
+  # that refusal as a skip, never as a pass.
+  local hw="$ROOT/tests/test-hardware.sh" run="$ROOT/tests/run-all.sh"
+  assert_grep 'google,tarkin' "$hw" "the hardware suite does not check the board"
+  assert_grep 'exit 77' "$hw" "the hardware suite does not skip off-board"
+  assert_grep '77)' "$run" "the runner does not handle the skip code"
+  assert_grep 'nothing was tested' "$run" "the runner does not say nothing was tested"
+  # and it must never be part of the default run
+  grep -q 'WITH_HARDWARE' "$run" || { echo "the runner has no opt-in for hardware"; return 1; }
+}
+
+test_every_suite_is_registered() {
+  # A test file that nobody runs is worse than no test: it looks like coverage.
+  local f base missing=""
+  local registered
+  registered="$(sed -n 's/.*"\([a-z-]*\):\(test-[a-z-]*\.sh\)".*/\2/p' "$ROOT/tests/run-all.sh")"
+  for f in "$ROOT"/tests/test-*.sh; do
+    base="$(basename "$f")"
+    [[ "$base" == "test-hardware.sh" ]] && continue   # opt-in, physical
+    grep -qx "$base" <<<"$registered" || missing+=" $base"
+  done
+  [[ -z "$missing" ]] || { echo "not registered in run-all.sh:$missing"; return 1; }
+}
+
+test_mainline_layout() {
+  # The experimental tree is self-contained: library, series, patches, config,
+  # scripts. A missing piece must be a test failure, not a surprise at build time.
+  local f rc=0
+  for f in kernel/mainline/lib-mainline.sh \
+           kernel/mainline/config/tarkin-mainline.fragment \
+           kernel/mainline/series/00-upstream.README.md \
+           kernel/mainline/scripts/build-kernel.sh \
+           kernel/mainline/scripts/fetch-series.sh \
+           kernel/mainline/scripts/package-fit.sh \
+           kernel/mainline/scripts/fetch-board-dt.sh \
+           kernel/mainline/scripts/install-modules.sh \
+           scripts/kernel-select.sh; do
+    [[ -f "$ROOT/$f" ]] || { echo "missing $f"; rc=1; }
+  done
+  # every series file is named NN-name.series and the README explains the scheme
+  local s
+  for s in "$ROOT"/kernel/mainline/series/*.series; do
+    [[ -e "$s" ]] || continue
+    [[ "$(basename "$s")" =~ ^[0-9]{2}-[a-z0-9-]+\.series$ ]] \
+      || { echo "bad series name: $(basename "$s")"; rc=1; }
+  done
+  return $rc
+}
+
+test_stable_kernel_untouched() {
+  # Rule of the whole phase: the working configuration must be structurally
+  # intact. The ChromeOS path keeps its own kernel, DT and modules.
+  local rc=0
+  assert_grep 'ChromiumOS, MT8189' "$ROOT/docs/ARCHITECTURE.md" \
+    "the stable kernel version is no longer documented" || rc=1
+  [[ -d "$ROOT/device" ]] || { echo "device/ (ChromeOS kernel path) is gone"; rc=1; }
+  # the experimental scripts must never install into the stable boot path
+  # "arch/arm64/boot/Image" is the build tree's output and is fine; what is
+  # forbidden is the stick's own /boot. Match only that.
+  if grep -rnE '(^|[^a-z0-9_/)])/boot/(Image|vmlinuz|vmlinux)' "$ROOT/scripts/kernel-select.sh" \
+      "$ROOT"/kernel/mainline/scripts/*.sh >/dev/null 2>&1; then
+    echo "an experimental script writes into the stable /boot"; rc=1
+  fi
+  return $rc
+}
+
+test_scripts_have_usage() {
+  # Every script in scripts/ that takes options must answer --help.
+  local f rc=0
+  for f in "$ROOT"/scripts/*.sh "$ROOT"/kernel/mainline/scripts/*.sh; do
+    case "$(basename "$f")" in lib-*) continue ;; esac
+    grep -q -- '--help' "$f" || { echo "$(basename "$f") has no --help"; rc=1; }
+  done
+  return $rc
+}
+
+# --- run ---------------------------------------------------------------------
+
+echo "== Repository structure"
+t_run "every shell script parses" test_all_scripts_parse
+t_run "installer entry points exist" test_installer_entry_points
+t_run "rootfs tools are executable with a shell shebang" test_rootfs_tools
+t_run "OpenRC services use #!/sbin/openrc-run" test_openrc_services
+t_run "no CRLF line endings" test_no_crlf
+t_run "required directories exist" test_required_dirs
+t_run "README, LICENSE and VERSION are present" test_metadata_files
+t_run "documentation set is complete" test_documentation_set
+t_run "packages/manifest.sh parses and is non-empty" test_manifest
+t_run "scripts/lib-tarkin.sh constants are consistent" test_lib_constants
+t_run "UCM audio profile is valid and duplicated consistently" test_ucm_profile
+t_run "no systemd units on an OpenRC system" test_systemd_absent
+t_run "the hardware suite is gated and never auto-passes" test_hardware_suite_is_gated
+t_run "every test suite is registered in run-all.sh" test_every_suite_is_registered
+t_run "every option-taking script answers --help" test_scripts_have_usage
+t_run "the experimental mainline tree is complete" test_mainline_layout
+t_run "the stable ChromeOS kernel path is untouched" test_stable_kernel_untouched
+
+echo
+t_summary

@@ -1,0 +1,30 @@
+#!/sbin/openrc-run
+# Loads the UCM profile of the CM1406 audio codec at boot, so that the mixer has
+# a sane state before any application opens the sound card.
+description="Tarkin audio (UCM mt8189_rt5650)"
+
+depend() {
+	after modules udev-settle
+	before local
+}
+
+start() {
+	ebegin "Loading the CM1406 audio profile"
+	# Wait briefly for the card: the codec probes over I2C and can be late.
+	i=0
+	while [ "$i" -lt 20 ]; do
+		grep -q mt8189 /proc/asound/cards 2>/dev/null && break
+		sleep 1
+		i=$((i + 1))
+	done
+	if ! grep -q mt8189 /proc/asound/cards 2>/dev/null; then
+		eend 0 "no mt8189_rt5650 card (sound unavailable; the kernel modules may be missing)"
+		return 0
+	fi
+	if command -v alsaucm >/dev/null 2>&1; then
+		alsaucm -c mt8189_rt5650 set _verb HiFi >/dev/null 2>&1 \
+			|| alsaucm -c hw:mt8189rt5650 set _verb HiFi >/dev/null 2>&1 \
+			|| { eend 1 "UCM profile HiFi could not be loaded"; return 1; }
+	fi
+	eend 0
+}

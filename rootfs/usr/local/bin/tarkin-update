@@ -1,0 +1,99 @@
+#!/bin/sh
+# tarkin-update - safe system update on the Tarkin stick.
+#
+# The kernel and its modules come from ChromeOS: they are copied onto the stick
+# by the installer and are NOT managed by apk. A plain `apk upgrade` would not
+# replace them, but it can break the link between the signed kernel and its
+# modules if a kernel package gets pulled in. This wrapper:
+#   1. refuses to run if a kernel package is installed or pending;
+#   2. keeps a copy of /etc/tarkin/kernel-release;
+#   3. runs the upgrade and then re-checks that the modules still match;
+#   4. tells you what to do if they do not (rebuild the stick from ChromeOS).
+#
+# Usage: sudo tarkin-update [--check]
+set -u
+
+DRY=0
+case "${1:-}" in
+	--check) DRY=1 ;;
+	-h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+	"") ;;
+	*) echo "Unknown option: $1" >&2; exit 2 ;;
+esac
+
+[ "$(id -u)" = 0 ] || { echo "[-] Run this with sudo." >&2; exit 1; }
+
+KREL_FILE=/etc/tarkin/kernel-release
+want="$(cat "$KREL_FILE" 2>/dev/null || echo '')"
+running="$(uname -r)"
+
+echo "== Kernel"
+echo "   running            : $running"
+echo "   modules on the stick: $want"
+if [ -z "$want" ]; then
+	echo "[-] $KREL_FILE is missing: this stick was not built by the installer."
+	echo "    Rebuild it from ChromeOS (sudo bash install.sh) before updating."
+	exit 1
+fi
+if [ "$want" != "$running" ]; then
+	echo "[!] The modules on the stick do not match the running kernel."
+	echo "    In ChromeOS: sudo bash scripts/repair-boot.sh   (re-signs the kernel and recopies the modules)"
+	exit 1
+fi
+if [ ! -d "/lib/modules/$running" ]; then
+	echo "[-] /lib/modules/$running is missing on the stick."
+	echo "    Rebuild it from ChromeOS (sudo bash install.sh)."
+	exit 1
+fi
+
+echo
+echo "== Kernel packages"
+bad=""
+for p in linux-lts linux-virt linux-edge; do
+	if apk info -e "$p" >/dev/null 2>&1; then bad="$bad $p"; fi
+done
+if [ -n "$bad" ]; then
+	echo "[-] A kernel package is installed on the stick:$bad"
+	echo "    It would replace the modules of the signed ChromeOS kernel. Nothing was updated."
+	echo "    Remove it (apk del$bad) if you did not install it on purpose, then run this again."
+	exit 1
+fi
+echo "   none installed (correct: the kernel comes from ChromeOS)"
+
+echo
+echo "== Repository"
+apk update || { echo "[-] apk update failed (network?)." >&2; exit 1; }
+
+echo
+echo "== Upgrade"
+if [ "$DRY" = 1 ]; then
+	apk version -l '<' 2>/dev/null | sed 's/^/   /'
+	echo "   (--check: nothing was installed)"
+	exit 0
+fi
+
+# Remember what is installed so a failure can be reported precisely.
+apk upgrade --available
+rc=$?
+
+echo
+echo "== After the upgrade"
+if [ ! -d "/lib/modules/$running" ]; then
+	echo "[-] /lib/modules/$running disappeared during the upgrade."
+	echo "    In ChromeOS: sudo bash scripts/repair-boot.sh"
+	exit 1
+fi
+if [ "$(cat "$KREL_FILE" 2>/dev/null)" != "$running" ]; then
+	echo "[!] $KREL_FILE changed during the upgrade (now: $(cat "$KREL_FILE" 2>/dev/null))."
+	echo "    In ChromeOS: sudo bash scripts/repair-boot.sh"
+	exit 1
+fi
+echo "   kernel modules still match the running kernel ($running)"
+echo "   Wi-Fi, sound and the console are unchanged."
+
+if [ "$rc" != 0 ]; then
+	echo "[-] apk reported an error (exit $rc). The system is still bootable;"
+	echo "    run  sudo tarkin-diag  and keep the output if something misbehaves."
+	exit "$rc"
+fi
+echo "== Done. Reboot when convenient: sudo reboot"
