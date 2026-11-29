@@ -30,6 +30,10 @@ CMDLINE='console= loglevel=7 init=/sbin/init root=PARTUUID=%U/PARTNROFF=1 rootwa
 
 # shellcheck source=../scripts/lib-chromeos.sh
 . "$REPO_ROOT/scripts/lib-chromeos.sh"
+# shellcheck source=../scripts/lib-tarkin.sh
+. "$REPO_ROOT/scripts/lib-tarkin.sh"
+# shellcheck source=../packages/manifest.sh
+. "$REPO_ROOT/packages/manifest.sh"
 
 SAVED_SYSCTL=()
 save_sysctl() {
@@ -275,16 +279,14 @@ fetch_resumable() {
 # postmarketOS is Alpine based: the stick is built from the official Alpine aarch64
 # minirootfs, then the postmarketOS package set is installed into it with apk.
 # The file name carries the Alpine version, so it is resolved from the directory listing.
-ALPINE_BRANCH="${ALPINE_BRANCH:-latest-stable}"
-ALPINE_MIRRORS=(
-  "https://dl-cdn.alpinelinux.org/alpine/$ALPINE_BRANCH/releases/aarch64"
-  "https://mirror.math.princeton.edu/pub/alpinelinux/alpine/$ALPINE_BRANCH/releases/aarch64"
-  "https://ftp.halifax.rwth-aachen.de/alpine/$ALPINE_BRANCH/releases/aarch64"
-)
-PMOS_REPO_MIRRORS=(
-  "https://mirror.postmarketos.org/postmarketos"
-  "https://mirror.postmarketos.org/postmarketos"
-)
+# The mirror lists live in scripts/lib-tarkin.sh (single source of truth); the
+# installer only appends the release path to each entry.
+ALPINE_BRANCH="${ALPINE_BRANCH:-$TARKIN_ALPINE_BRANCH_DEFAULT}"
+ALPINE_MIRRORS=()
+for _m in "${TARKIN_ALPINE_MIRRORS[@]}"; do
+  ALPINE_MIRRORS+=("${_m%/}/$ALPINE_BRANCH/releases/aarch64")
+done
+PMOS_REPO_MIRRORS=("${TARKIN_PMOS_MIRRORS[@]}")
 PMOS_ROOTFS_NAME="alpine-minirootfs-aarch64.tar.gz"
 
 ARCHIVE=""
@@ -439,8 +441,10 @@ get_rootfs() {
 }
 
 drain_tty() {
-  local junk
   [[ -t 0 ]] || return 0
+  local junk
+  # the read value only serves to drain the terminal
+  # shellcheck disable=SC2034
   while IFS= read -r -s -t 0.2 -n 4096 junk; do :; done 2>/dev/null || true
 }
 read_hidden() {
@@ -893,31 +897,29 @@ if (( ! SKIP_WIFI )) && [[ -n "$WIFI_SSID" ]]; then
   chmod 600 "$WPA_CONF"
 fi
 
-# Everything the stick needs on top of the minirootfs (isolated chroot, needs network).
-# The first list is mandatory: without it the stick has no terminal.
-ESSENTIAL_PKGS="openrc eudev cage foot foot-terminfo seatd wpa_supplicant dhcpcd sudo nano
-  mesa-dri-gallium mesa-egl mesa-gbm xkeyboard-config alsa-utils util-linux pciutils iw"
-# postmarketOS packages (best effort: they turn the Alpine base into a postmarketOS userland)
-PMOS_PKGS="postmarketos-base postmarketos-base-openrc postmarketos-artwork-icons"
-
+# Packages come from packages/manifest.sh (verified against the aports tree by
+# tests/check-packages.sh). Mandatory: without them the stick has no terminal.
+# Optional: installed after, a failure is reported as a degraded feature.
 PKG_OK=1
 if [[ "${ALLOW_NO_PKGS:-0}" == 1 ]]; then
   echo "[i] ALLOW_NO_PKGS=1: skipping the package install entirely (no terminal, no Wi-Fi tools on the stick)."
-elif step_done packages && [[ -x "$MNT/usr/bin/cage" && -x "$MNT/usr/bin/sudo" ]]; then
+elif step_done packages && [[ -x "$MNT/usr/bin/cage" && -x "$MNT/usr/bin/foot" && -x "$MNT/sbin/openrc" ]]; then
   echo "== [resume] Packages already installed on the stick."
 else
-  echo "== Installing postmarketOS + the terminal (cage, foot, seatd) in the new rootfs (isolated chroot, needs network)..."
+  echo "== Installing the base system in the new rootfs (isolated chroot, needs network)..."
   if [[ -z "${PMOS_REPO:-}" ]]; then
     PMOS_REPO="$(pmos_repo_url)" || PMOS_REPO=""
   fi
   [[ -n "$PMOS_REPO" ]] || echo "   [!] postmarketOS repository unreachable; only the Alpine packages will be installed." >&2
-  # Alpine branch of the very same mirror the minirootfs came from (fallback: latest-stable on the CDN)
-  ALPINE_BRANCH="${ALPINE_BRANCH:-latest-stable}"
-  ALPINE_REPO="https://dl-cdn.alpinelinux.org/alpine/$ALPINE_BRANCH"
+  # Alpine repositories: the mirror the minirootfs came from, else the CDN.
+  ALPINE_BRANCH="${ALPINE_BRANCH:-$TARKIN_ALPINE_BRANCH_DEFAULT}"
+  ALPINE_REPO="${TARKIN_ALPINE_MIRRORS[0]}/$ALPINE_BRANCH"
   if [[ "$ARCHIVE_URL" =~ ^(https?://[^/]+/.*)/releases/aarch64/[^/]+$ ]]; then
     ALPINE_REPO="${BASH_REMATCH[1]}/$ALPINE_BRANCH"
   fi
   sync
+  mkdir -p "$MNT/etc/tarkin"
+  printf '%s\n' "$KVER" > "$MNT/etc/tarkin/kernel-release"
   rm -f "$MNT/lib/apk/db/lock" "$MNT/var/lib/apk/db/lock" 2>/dev/null || true
   resolv_saved=0
   if [[ -e "$MNT/etc/resolv.conf" || -L "$MNT/etc/resolv.conf" ]]; then
@@ -926,33 +928,54 @@ else
   cp /etc/resolv.conf "$MNT/etc/resolv.conf" 2>/dev/null || true
   printf 'nameserver 1.1.1.1\nnameserver 9.9.9.9\n' >> "$MNT/etc/resolv.conf"
   mkdir -p "$MNT/etc/apk"
+  # main + community are both needed: cage, foot, seatd, sway and xfce live in
+  # community, and a missing repository line is the first cause of "package not found".
   {
     printf '%s/main\n%s/community\n' "$ALPINE_REPO" "$ALPINE_REPO"
     [[ -z "$PMOS_REPO" ]] || printf '%s/aarch64\n' "$PMOS_REPO"
   } > "$MNT/etc/apk/repositories"
-  echo "   Alpine : $ALPINE_REPO"
+  echo "   Alpine : $ALPINE_REPO (main + community)"
   echo "   pmOS   : ${PMOS_REPO:-unavailable}"
+  # The kernel comes from ChromeOS and is copied below. apk must never pull a
+  # kernel package in: its modules would replace the ones matching the signed
+  # kernel and the stick would boot without Wi-Fi, sound or GPU.
+  # A package installed in /etc/apk/world is marked "pinned" with "@name=<version>"
+  # only when it is already there; for the kernel the reliable measure is
+  # tarkin-update, which refuses to upgrade while a kernel package is present and
+  # re-checks /lib/modules afterwards. Here we only record the intent.
+  mkdir -p "$MNT/etc/tarkin"
+  {
+    echo "# Kernel packages that must never be installed: the kernel comes from ChromeOS."
+    for p in $TARKIN_PKGS_PINNED; do printf '%s\n' "$p"; done
+  } > "$MNT/etc/tarkin/kernel-packages.conf"
+  chmod 644 "$MNT/etc/tarkin/kernel-packages.conf"
   in_chroot apk update \
     || { PKG_OK=0; echo "[!] apk update failed (no network from this shell, or no route to the mirrors?)." >&2; }
   if (( PKG_OK )); then
     # shellcheck disable=SC2086
-    if ! in_chroot apk add --no-cache $ESSENTIAL_PKGS; then
+    if ! in_chroot apk add --no-cache $TARKIN_PKGS_MANDATORY; then
       PKG_OK=0
-      echo "[!] The essential packages (terminal, seatd, Wi-Fi, sudo) could not be installed." >&2
+      echo "[!] The mandatory packages could not all be installed (terminal, seatd, Wi-Fi, base tools)." >&2
     fi
   fi
   if (( PKG_OK )); then
-    # Installed one by one: a failure in the OpenRC glue must not lose the base.
-    for pkg in $PMOS_PKGS; do
-      if in_chroot apk add --no-cache "$pkg"; then
+    # Optional set: a failure here degrades a feature but leaves a usable stick.
+    # shellcheck disable=SC2086
+    for pkg in $TARKIN_PKGS_OPTIONAL; do
+      in_chroot apk add --no-cache "$pkg" >/dev/null 2>&1 \
+        || echo "   [!] optional package not installed: $pkg (feature degraded)" >&2
+    done
+    # postmarketOS layer, one by one: a failure must not lose the Alpine base.
+    for pkg in $TARKIN_PKGS_PMOS; do
+      if in_chroot apk add --no-cache "$pkg" >/dev/null 2>&1; then
         echo "   postmarketOS package installed: $pkg"
       else
-        echo "[!] Could not install $pkg (missing dependency in the repository?). The stick keeps the Alpine base; it still boots, but it is not a full postmarketOS userland." >&2
+        echo "[!] Could not install $pkg (not in the repository yet?). The stick keeps the Alpine base; it boots, but is not a full postmarketOS userland." >&2
       fi
     done
   fi
   sync
-  [[ -x "$MNT/usr/bin/wpa_supplicant" && -x "$MNT/usr/bin/cage" && -x "$MNT/usr/bin/foot" && -x "$MNT/usr/bin/seatd" && -x "$MNT/usr/bin/sudo" && -x "$MNT/sbin/openrc" ]] || PKG_OK=0
+  [[ -x "$MNT/usr/bin/cage" && -x "$MNT/usr/bin/foot" && -x "$MNT/sbin/openrc" ]] || PKG_OK=0
   rm -f "$MNT/etc/resolv.conf"
   if (( resolv_saved )); then mv -f "$MNT/etc/resolv.conf.orig" "$MNT/etc/resolv.conf"; fi
   restore_sysctl
@@ -1046,10 +1069,10 @@ for svc in devfs dmesg hwdrivers; do enable_svc "$svc" sysinit; done
 for svc in udev udev-trigger udev-settle; do enable_svc "$svc" sysinit; done
 for svc in modules sysctl hostname bootmisc swap; do enable_svc "$svc" boot; done
 for svc in networking wpa_supplicant dhcpcd; do enable_svc "$svc" default; done
-for svc in seatd tarkin-touchpad tarkin-bootcheck tarkin-firstboot tarkin-console; do
+for svc in seatd tarkin-touchpad tarkin-audio tarkin-bootcheck tarkin-firstboot tarkin-console; do
   enable_svc "$svc" default
 done
-for svc in local; do enable_svc "$svc" default; done
+enable_svc local default
 for svc in killprocs mount-ro savecache; do enable_svc "$svc" shutdown; done
 
 # The local service runs /etc/local.d/*.start; keep it enabled only if present.

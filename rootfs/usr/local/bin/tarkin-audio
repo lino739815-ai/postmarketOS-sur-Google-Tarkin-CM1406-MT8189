@@ -1,0 +1,98 @@
+#!/bin/sh
+# tarkin-audio - audio of the CM1406 (ALSA card mt8189_rt5650).
+#
+#   tarkin-audio              show the card, the UCM profile and the mixer state
+#   tarkin-audio --test       play a short test sound on the speakers
+#   tarkin-audio --headphones route to the headphones instead of the speakers
+#   tarkin-audio --speakers   route back to the speakers
+#   tarkin-audio --mic-test   record 3 s from the internal microphone and play it back
+#
+# The UCM profile (mt8189_rt5650) is shipped by this repository in
+# /usr/share/alsa/ucm2/ and is what makes the routes work: the codec has no
+# usable default mixer state on a generic userspace.
+set -u
+
+CARD_ID="mt8189_rt5650"
+WAV=/tmp/tarkin-audio-test.wav
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+card_index() {
+	# /proc/asound/cards: " 0 [mt8189rt5650   ]: mt8189_rt5650 - ..."
+	awk -v id="$CARD_ID" '
+		index($0, "[") {
+			name = $0; sub(/^[^[]*\[/, "", name); sub(/\].*/, "", name)
+			gsub(/[ \t]/, "", name)
+			if (name == id || name == "mt8189rt5650") { print $1 + 0; exit }
+		}' /proc/asound/cards 2>/dev/null
+}
+
+show() {
+	echo "== ALSA cards"
+	cat /proc/asound/cards 2>/dev/null || echo "   /proc/asound/cards unreadable"
+	idx="$(card_index)"
+	if [ -z "$idx" ]; then
+		echo
+		echo "[-] Card '$CARD_ID' not found. The ChromeOS kernel modules and firmware"
+		echo "    must be on this stick: run  sudo tarkin-bootcheck"
+		return 1
+	fi
+	echo
+	echo "== UCM profile"
+	if have alsaucm; then
+		alsaucm -c "$CARD_ID" list _verbs 2>&1 | sed 's/^/   /' || true
+	else
+		echo "   alsaucm is missing (apk add alsa-utils)"
+	fi
+	echo
+	echo "== Mixer (first 25 controls)"
+	if have amixer; then
+		amixer -c "$idx" scontrols 2>/dev/null | head -25 | sed 's/^/   /'
+	fi
+	echo
+	echo "Enable the profile for the current session with:"
+	echo "   alsaucm -c $CARD_ID set _verb HiFi"
+	return 0
+}
+
+enable_profile() {
+	have alsaucm || { echo "[-] alsaucm missing: apk add alsa-utils" >&2; return 1; }
+	alsaucm -c "$CARD_ID" set _verb HiFi >/dev/null 2>&1 \
+		|| { echo "[-] Could not load the UCM profile HiFi for $CARD_ID." >&2; return 1; }
+	# Speaker route (UCM section "Speaker") is the default after the verb.
+	alsaucm -c "$CARD_ID" set _enadev Speaker >/dev/null 2>&1 || true
+	return 0
+}
+
+test_sound() {
+	have speaker-test || have aplay || { echo "[-] Install alsa-utils." >&2; return 1; }
+	enable_profile || return 1
+	echo "== Playing a 2 s tone on the speakers (Ctrl+C to stop)"
+	if have speaker-test; then
+		timeout 3 speaker-test -c 2 -t sine -f 440 -l 1 >/dev/null 2>&1 || true
+	else
+		timeout 3 aplay -q /dev/zero >/dev/null 2>&1 || true
+	fi
+	echo "   If you heard nothing: run  sudo tarkin-audio  and send the output."
+}
+
+mic_test() {
+	have arecord && have aplay || { echo "[-] Install alsa-utils." >&2; return 1; }
+	enable_profile || return 1
+	echo "== Recording 3 s from the internal microphone..."
+	alsaucm -c "$CARD_ID" set _enadev "Internal Mic" >/dev/null 2>&1 || true
+	arecord -q -d 3 -f S16_LE -r 48000 -c 2 "$WAV" || { echo "[-] Recording failed." >&2; return 1; }
+	echo "== Playing it back..."
+	aplay -q "$WAV" || { echo "[-] Playback failed." >&2; return 1; }
+	rm -f "$WAV"
+}
+
+case "${1:-}" in
+	"")            show ;;
+	--test)        test_sound ;;
+	--headphones)  enable_profile && alsaucm -c "$CARD_ID" set _enadev Headphone ;;
+	--speakers)    enable_profile && alsaucm -c "$CARD_ID" set _enadev Speaker ;;
+	--mic-test)    mic_test ;;
+	-h|--help)     sed -n '2,12p' "$0" ;;
+	*)             echo "Unknown option: $1" >&2; sed -n '2,12p' "$0" >&2; exit 2 ;;
+esac

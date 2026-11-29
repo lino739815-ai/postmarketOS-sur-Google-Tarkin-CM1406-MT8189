@@ -197,19 +197,99 @@ puis la machine se fige juste après « jumping to kernel ». C'est documenté d
 install.sh                    point d'entrée (→ install/go.sh)
 install/go.sh                 choix de la clé, reprise, confirmation
 install/install-usb.sh        tout le travail : GPT, rootfs, paquets, noyau
+build.sh                      vérifications et archive de distribution (dist/)
+
+verify.sh                     vérifier une clé, sans rien modifier  (ChromeOS)
+diagnose.sh                   diagnostic matériel complet           (sur la clé)
+repair.sh                     réparer le démarrage sans effacer      (ChromeOS)
+update.sh                     mise à jour sûre, noyau protégé        (sur la clé)
+
 scripts/lib-chromeos.sh       helpers ChromeOS (GUID noyau, drapeaux USB, sûreté)
+scripts/lib-tarkin.sh         constantes du projet (GPT, cmdline, miroirs)
 scripts/preflight-tarkin.sh   vérification avant installation (lecture seule)
 scripts/check-usb.sh          rapport sur une clé (lecture seule)
 scripts/repair-boot.sh        re-signer/réparer sans effacer
 scripts/set-cmdline.sh        modifier la ligne de commande du noyau
+scripts/install-session.sh    ajouter une session (console / sway / xfce)
+
+packages/manifest.sh          listes de paquets (vérifiées contre aports)
+packages/linux-tarkin/        pourquoi le noyau n'est pas un paquet (documentation)
+packages/tarkin-tools/        inventaire des outils embarqués
+packages/tarkin-config/       inventaire de la configuration embarquée
+
+device/deviceinfo             description postmarketOS de la machine
+device/kernel/                pourquoi aucun noyau n'est compilé ici
+device/firmware/              firmwares copiés depuis ChromeOS
+boot/cmdline.txt              la ligne de commande exacte
+boot/layout.txt               la table de partitions, secteur par secteur
+
 rootfs/                       ce qui est copié sur la clé
-  etc/init.d/                 services OpenRC (console, wifi, bootcheck…)
+  etc/init.d/                 services OpenRC (console, wifi, audio, bootcheck…)
+  etc/ucm2/…                  profil audio du codec RT5650
   usr/local/bin/              tarkin-wifi, tarkin-diag, tarkin-console…
+
+tests/                        suite hors matériel (aucun droit root requis)
+  run-all.sh                  lance tout
+  test-structure.sh           arborescence, docs, UCM, services
+  test-boot.sh                GPT, cmdline, signature, flags
+  test-rootfs.sh              cohérence des services et des outils
+  test-packages.sh            noms de paquets, dépôts, dégradation
+  test-scripts.sh             refus des disques internes, options
+  check-packages.sh           interroge aports/pmaports (réseau)
+
+docs/ARCHITECTURE.md          comment les couches s'emboîtent
+docs/HARDWARE.md              chaque composant, avec son niveau de preuve
+docs/BOOT.md                  la chaîne de démarrage, pas à pas
+docs/BUILD.md                 construire, tester, distribuer
+docs/INSTALL.md               installation détaillée
+docs/GRAPHICS.md              ce qui est possible (et pourquoi pas de GPU)
+docs/AUDIT.md                 comparaison ligne par ligne avec le projet Arch
 docs/REFERENCE.md             référence technique complète
 docs/TROUBLESHOOTING.md       dépannage détaillé
 ```
 
 ---
+
+## Vérifier, tester, réparer
+
+```sh
+# dans ChromeOS, après avoir créé une clé
+sudo bash verify.sh /dev/sdX          # tout contrôler, lecture seule
+sudo bash repair.sh  /dev/sdX         # re-signer/réparer, sans effacer
+
+# sur la clé
+sudo bash diagnose.sh                 # rapport matériel d'une page
+sudo bash update.sh --check           # ce que « apk upgrade » changerait
+sudo bash update.sh                   # mettre à jour, noyau exclu
+
+# n'importe où, sans matériel
+bash tests/run-all.sh                 # 69 tests, aucun droit root
+./build.sh --check                    # cohérence du dépôt
+```
+
+La suite de tests ne remplace pas un essai réel : elle vérifie ce qui est
+vérifiable hors machine (structure, noms de paquets, cohérence des scripts,
+refus des disques internes). Voir [docs/AUDIT.md](docs/AUDIT.md) pour la liste
+exacte de ce qui reste à valider sur un CM1406 physique.
+
+---
+
+## Session graphique
+
+L'installation donne un **terminal plein écran** (`cage` + `foot`). Au-delà :
+
+```sh
+sudo bash scripts/install-session.sh --list
+sudo bash scripts/install-session.sh --session console   # défaut
+sudo bash scripts/install-session.sh --session sway      # façon tuiles, logiciel
+sudo bash scripts/install-session.sh --session xfce      # expérimental
+```
+
+**Il n'y a pas d'accélération GPU** sur cette machine en postmarketOS : le
+pilote Mali fourni par ChromeOS est compilé pour glibc, Alpine utilise musl.
+Tout rendu est logiciel (pixman). KDE et GNOME ne sont pas proposés : ils
+démarrent mais sont inutilisables sans accélération. Les détails et les preuves
+sont dans [docs/GRAPHICS.md](docs/GRAPHICS.md).
 
 ## Sécurité et limites
 

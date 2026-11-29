@@ -20,3 +20,6 @@ postmarketos-*.tar.gz*
 
 # The postmarketOS repository key IS tracked (rootfs/etc/apk/keys/*.pub)
 !rootfs/etc/apk/keys/*.pub
+
+# Build output
+/dist/

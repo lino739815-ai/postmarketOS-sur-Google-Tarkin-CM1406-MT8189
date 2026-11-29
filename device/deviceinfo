@@ -1,0 +1,55 @@
+# postmarketOS deviceinfo for the ASUS Chromebook CM1406 (Google Tarkin, MT8189).
+# Reference: <https://postmarketos.org/deviceinfo>
+#
+# IMPORTANT: this file documents the device for postmarketOS tooling; it is NOT
+# used by the installer in this repository, which boots the *stock signed
+# ChromeOS kernel* and therefore needs no DTB, no boot.img and no initramfs.
+# See docs/BOOT.md and docs/ARCHITECTURE.md.
+#
+# What the values say:
+#   - the kernel is not built here: a mainline MT8189 device tree does not exist
+#     upstream, and the panel/codec/GPU wiring is ChromeOS-only;
+#   - the DT (mt8189-skywalker-tarkin.dtb + the cm1406 DTBOs) is inside the
+#     ChromeOS FIT image, which is re-signed untouched;
+#   - external storage is the supported boot path (the internal eMMC is never
+#     written by this project).
+
+deviceinfo_format_version="0"
+deviceinfo_name="ASUS Chromebook CM1406 (Detachable CM14)"
+deviceinfo_manufacturer="ASUS"
+deviceinfo_codename="google-tarkin"
+deviceinfo_year="2025"
+deviceinfo_arch="aarch64"
+
+# Device related
+deviceinfo_chassis="convertible"
+deviceinfo_external_storage="true"
+deviceinfo_drm="true"
+deviceinfo_disable_dhcpd="true"
+deviceinfo_has_combined_vol_mic_key="false"
+
+# No DTB is shipped by this repository: the one inside the signed ChromeOS FIT
+# image is used. Left documented for tooling that insists on the variable.
+deviceinfo_dtb="mediatek/mt8189-skywalker-tarkin"
+
+# Bootloader related
+# The boot chain is Depthcharge on the stock firmware; the kernel partition is a
+# ChromeOS kernel partition holding the re-signed stock FIT image.
+deviceinfo_cgpt_kpart="/boot/vmlinuz.kpart"
+deviceinfo_cgpt_kpart_start="8192"
+deviceinfo_cgpt_kpart_size="131072"
+deviceinfo_flash_method="none"
+
+# Kernel
+deviceinfo_kernel_cmdline="console= loglevel=7 init=/sbin/init root=PARTUUID=%U/PARTNROFF=1 rootwait rw noinitrd net.ifnames=0 lsm=capability,landlock,yama,bpf cpuidle.governor=teo irqchip.gicv3_pseudo_nmi=1"
+deviceinfo_generate_bootimg="false"
+deviceinfo_generate_extlinux_config="false"
+deviceinfo_generate_depthcharge_image="false"
+
+# Hardware notes (see docs/HARDWARE.md for the evidence behind each line)
+deviceinfo_gpu="Mali-G57 MC2 (vendor KBase driver, no panfrost)"
+deviceinfo_audio="mt8189_rt5650 (UCM shipped by tarkin-config)"
+deviceinfo_wifi="MediaTek MT7925 (PCIe 14c3:7925)"
+deviceinfo_bluetooth="MT7925 combo, USB 13d3:3602 (unconfirmed)"
+deviceinfo_touchpad="Elan I2C-HID 04F3:31C6"
+deviceinfo_touchscreen="none"

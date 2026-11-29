@@ -1,0 +1,69 @@
+#!/bin/sh
+# tarkin-gpu-check - what graphics this system can actually do.
+#
+# Reports the DRM devices, their kernel driver, whether a render node exists
+# (Mesa needs one to accelerate), and which EGL/GLES vendors are installed.
+# Read-only. Exit 0 = something usable found, 1 = software rendering only.
+set -u
+
+rc=0
+echo "== DRM devices"
+nodes=""
+for c in /sys/class/drm/card[0-9] /sys/class/drm/renderD[0-9]*; do
+	[ -e "$c" ] || continue
+	name="$(basename "$c")"
+	dev="/dev/dri/$name"
+	drv="$(readlink -f "$c/device/driver" 2>/dev/null)"
+	drv="${drv##*/}"
+	if [ -e "$dev" ]; then
+		echo "   $name -> /dev/dri/$name  driver=${drv:-none}"
+		nodes="$nodes $dev"
+	else
+		echo "   $name -> (no device node)"
+	fi
+done
+[ -n "$nodes" ] || { echo "   none: no /dev/dri (the GPU driver is not bound)"; }
+
+echo
+echo "== Render node (needed for acceleration)"
+if ls /dev/dri/renderD* >/dev/null 2>&1; then
+	echo "   present: $(ls /dev/dri/renderD* | tr '\n' ' ')"
+else
+	echo "   none: Mesa cannot accelerate; only software rendering (llvmpipe/pixman) works."
+	rc=1
+fi
+
+echo
+echo "== Mesa / EGL"
+if [ -e /usr/lib/libEGL.so.1 ] || [ -e /usr/lib/libEGL.so ]; then
+	echo "   Mesa libEGL: installed"
+else
+	echo "   Mesa libEGL: not installed (apk add mesa-egl)"
+fi
+if command -v eglinfo >/dev/null 2>&1; then
+	eglinfo -B 2>/dev/null | sed -n '1,12p' | sed 's/^/   /'
+else
+	echo "   (eglinfo not installed; apk add mesa-utils)"
+fi
+if [ -d /usr/lib/dri ]; then
+	printf '   DRI drivers: %s\n' "$(ls /usr/lib/dri 2>/dev/null | tr '\n' ' ')"
+fi
+
+echo
+echo "== Vendor blob (ChromeOS libmali)"
+if ls /usr/lib/libmali* /usr/local/lib/tarkin-gpu/lib/libmali* >/dev/null 2>&1; then
+	echo "   found: $(ls /usr/lib/libmali* /usr/local/lib/tarkin-gpu/lib/libmali* 2>/dev/null | tr '\n' ' ')"
+	echo "   note: the ChromeOS build is glibc; Alpine is musl. It will not load as is."
+	echo "         See docs/GRAPHICS.md (experimental, not enabled by any script)."
+else
+	echo "   not installed (expected)"
+fi
+
+echo
+if (( rc == 0 )); then
+	echo "== A render node exists: an accelerated compositor may work. Test it, do not assume it."
+else
+	echo "== Software rendering only. That is the supported configuration on this board:"
+	echo "   tarkin-console (cage + foot) and an optional sway session both run on pixman."
+fi
+exit $rc
