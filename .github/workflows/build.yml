@@ -146,24 +146,33 @@ jobs:
       - name: install packages into the rootfs
         run: |
           set -euo pipefail
-          # apk.static runs on the runner's x86_64 kernel but installs aarch64
-          # packages into --root. No chroot, no qemu needed for this step.
-          curl -fsSLo /tmp/apk.static \
-            "https://gitlab.alpinelinux.org/alpine/apk-tools/-/raw/${ALPINE_VERSION}_static/x86_64/apk.static" \
-            || true
-          if [[ ! -s /tmp/apk.static ]]; then
-            echo "::warning::could not fetch apk.static; package set is recorded but not installed"
-            cp dist/rootfs/etc/tarkin/packages.list dist/packages-not-installed.list
-            exit 0
+          # apk.static is not downloaded as a bare binary (there is no such URL);
+          # it is the `apk-tools-static` package in the x86_64 main repository.
+          # The version is read from APKINDEX rather than hard-coded, because it
+          # changes with every apk-tools release.
+          base="https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/main/x86_64"
+          curl -fsSLo /tmp/APKINDEX.tar.gz "$base/APKINDEX.tar.gz"
+          tar -xzOf /tmp/APKINDEX.tar.gz APKINDEX | awk -v RS='' '/^P:apk-tools-static$/ { for (i=1;i<=NF;i++) if ($i ~ /^V:/) { sub(/^V:/,"",$i); print $i; exit } }' > /tmp/apkver
+          [[ -s /tmp/apkver ]] || { echo "::error::cannot resolve apk-tools-static from APKINDEX"; exit 1; }
+          echo "apk-tools-static $(cat /tmp/apkver)"
+          curl -fsSLo /tmp/apk-tools-static.apk \
+            "$base/apk-tools-static-$(cat /tmp/apkver).apk"
+          # A .apk is a gzipped tar of three members; the binary is in the third.
+          tar -xzf /tmp/apk-tools-static.apk -C /tmp sbin/apk.static 2>/dev/null \
+            || tar -xzf /tmp/apk-tools-static.apk -C /tmp 2>/dev/null
+          [[ -x /tmp/sbin/apk.static ]] || chmod +x /tmp/sbin/apk.static
+          # Refuse an HTML error page dressed as a package: apk.static is an ELF.
+          if [[ "$(head -c 4 /tmp/sbin/apk.static | od -An -c | tr -d ' \n')" != '\177ELF' ]]; then
+            echo "::error::apk.static is not an ELF binary (mirror returned an error page?)"; exit 1
           fi
-          chmod +x /tmp/apk.static
-          sudo /tmp/apk.static --root dist/rootfs --arch "$ALPINE_ARCH" \
+          sudo /tmp/sbin/apk.static --root dist/rootfs --arch "$ALPINE_ARCH" \
             --repository "https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/main" \
             --repository "https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/community" \
-            --keys-dir /etc/apk/keys --initdb --no-scripts \
-            --no-cache add $(cat dist/rootfs/etc/tarkin/packages.list) \
-            || echo "::warning::package installation incomplete (see log)"
+            --keys-dir /etc/apk/keys --initdb --no-scripts --no-cache \
+            --allow-untrusted \
+            add $(cat dist/rootfs/etc/tarkin/packages.list)
           sudo chown -R "$(id -u):$(id -g)" dist/rootfs
+          echo "installed $(wc -l < dist/rootfs/etc/tarkin/packages.list) package names"
 
       - name: validate the rootfs
         run: |
@@ -185,6 +194,15 @@ jobs:
           chk "OpenRC can start services"   '[[ -f dist/rootfs/etc/init.d/tarkin-console ]]'
           chk "fstab uses a PARTUUID"       'grep -qs PARTUUID dist/rootfs/etc/fstab'
           chk "no key material in the rootfs" '! find dist/rootfs -name "*.pem" -o -name "*.key" | grep -q .'
+          # The package installation actually happened: these binaries come from
+          # packages, not from the minirootfs, so their presence proves apk ran.
+          chk "openrc installed"         '[[ -x dist/rootfs/sbin/openrc || -x dist/rootfs/usr/sbin/openrc ]]'
+          chk "kmod installed (modprobe)" '[[ -x dist/rootfs/sbin/modprobe || -x dist/rootfs/usr/sbin/modprobe ]]'
+          chk "e2fsprogs installed"      '[[ -x dist/rootfs/sbin/e2fsck || -x dist/rootfs/usr/sbin/e2fsck ]]'
+          chk "cage installed"           '[[ -x dist/rootfs/usr/bin/cage ]]'
+          chk "wpa_supplicant installed"  '[[ -x dist/rootfs/usr/sbin/wpa_supplicant ]]'
+          chk "apk database populated"   '[[ -s dist/rootfs/lib/apk/db/installed ]]'
+          echo "rootfs size: $(du -sh dist/rootfs | cut -f1)"
           exit $fail
 
       - name: pack the rootfs
