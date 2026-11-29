@@ -212,6 +212,9 @@ scripts/repair-boot.sh        re-signer/réparer sans effacer
 scripts/set-cmdline.sh        modifier la ligne de commande du noyau
 scripts/install-session.sh    ajouter une session (console / sway / xfce / desk-min)
 scripts/kernel-select.sh      armer / restaurer le noyau expérimental (p3)
+scripts/hardware/inventory.sh inventaire matériel du CM1406 (lecture seule, JSON)
+scripts/validate/kernel.sh    vérifier une Image arm64 / vmlinux / .config
+scripts/validate/dtb.sh       vérifier un DTB (structure, identité, phandles)
 
 kernel/mainline/              noyau mainline EXPÉRIMENTAL, isolé du reste
   lib-mainline.sh             constantes, cmdline, contrôles de config et de DTB
@@ -262,6 +265,15 @@ docs/BOOT-SELECTION.md        amorçage expérimental : p3, signature, retour ar
 docs/SESSIONS.md              de la console à KDE : l'échelle et ses verrous
 docs/VS-ARCH.md               comparaison avec le projet Arch, noyau vs userspace
 docs/REPORT-PHASE3.md         rapport de phase 3
+docs/QUIGON-ANALYSIS.md       le port de référence, patch par patch, et sa base
+docs/GPU-COMPATIBILITY.md     verdict GPU : B (probable), avec ses manques
+docs/TARKIN-DT-VALIDATION.md  quatre arbres comparés, différence par différence
+docs/MAINLINE-BUILD.md        la chaîne de build, et l'échec qui la bloque
+docs/GRAPHICS-MATRIX.md       fonctionnel / avec limites / expérimental / absent
+docs/REPORT-PHASE4.md         rapport de phase 4
+docs/HARDWARE_TESTING.md      procédure de test matériel : inventaire, artefacts, interdits
+docs/BOOT_COMPATIBILITY.md    fichier vs noyau vs matériel : ce qui est connu, ce qui ne l'est pas
+docs/REPORT-PHASE6.md         rapport de phase 6 : scripts de validation, aucun test matériel
 docs/KERNEL.md                noyau, modules, firmware : mise à jour reproductible
 docs/NETWORK.md               Wi-Fi MT7925 et Bluetooth : pilotes, firmwares, choix de pile
 docs/AUDIO.md                 RT5650 : UCM, routage, diagnostics

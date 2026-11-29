@@ -1,0 +1,819 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Google Tarkin board (ASUS Chromebook CM1406) - EXPERIMENTAL mainline tree.
+ *
+ * This file is NOT the ChromeOS device tree, and it is not a copy of quigon's.
+ * It is a translation of the Tarkin wiring onto the *mainline* bindings, built
+ * from three sources, in this order of authority:
+ *
+ *   1. the board itself,
+ *      kernel/mainline/dts/reference/chromeos-6.6/mt8189-skywalker-tarkin.dts
+ *      (ChromeOS 6.6, blob 0b249f94...): every GPIO number, I2C address,
+ *      interrupt, rail and peripheral that follows was read there;
+ *   2. the SoC description, mt8189.dtsi from the Genio 520/720 EVK series
+ *      (patch series 10), which this file #includes. Without it nothing here
+ *      compiles, by design: see docs/TARKIN-DT-VALIDATION.md;
+ *   3. quigon's board port (the same SoC on the same baseboard), used only as
+ *      evidence that a given node *works on this silicon* - never as a source of
+ *      values, because the peripherals are wired differently. Every place where
+ *      quigon was followed or deliberately not followed is marked "QUIGON:".
+ *
+ * What this file deliberately does NOT do:
+ *   - no eMMC (mmc0) node: the project never touches the internal storage, and
+ *     describing it would invite exactly that;
+ *   - no UFS: the CM1406 has none (ufshci is disabled on the board);
+ *   - no display: see the "display" block below and docs/TARKIN-DT-VALIDATION.md,
+ *     the panel node depends on a driver that has no mainline binding yet;
+ *   - no audio machine driver: Tarkin has an RT5650, quigon has an NAU8825 and
+ *     an IT61620; there is no mt8189-rt5650 machine driver upstream.
+ *
+ * Status of every block is recorded in docs/TARKIN-DT-VALIDATION.md. Nothing in
+ * this file has ever been compiled (no dtc here) or booted (no board here).
+ */
+
+/dts-v1/;
+
+#include "mt8189.dtsi"
+#include "mt6359.dtsi"
+#include "mt8189-pinfunc.h"
+
+#include <dt-bindings/clock/mediatek,mt8189-clk.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/power/mediatek,mt8189-power.h>
+#include <dt-bindings/reset/mediatek,mt8189-resets.h>
+
+/ {
+	model = "Google Tarkin board";
+	/* Same compatible order as the ChromeOS tree: board first, SoC second. */
+	compatible = "google,tarkin", "mediatek,mt8189";
+	chassis-type = "laptop";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	/*
+	 * No UART is reachable on a stock CM1406 without a SuzyQ cable, so the
+	 * console a bring-up kernel actually gives you is the last-resort one:
+	 * ramoops, read from the running ChromeOS kernel afterwards.
+	 */
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* SCP firmware memory and the audio DMA pool, as ChromeOS lays them out. */
+		scp_mem_reserved: memory@50000000 {
+			compatible = "shared-dma-pool";
+			reg = <0 0x50000000 0 0x2900000>;
+			no-map;
+		};
+
+		afe_dma_mem_reserved: memory@60000000 {
+			compatible = "shared-dma-pool";
+			reg = <0 0x60000000 0 0x300000>;
+			no-map;
+		};
+	};
+
+	/*
+	 * ChromeOS's GPU OPP table for this SoC (390 MHz - 1100 MHz), copied from
+	 * the firmware's own tree through quigon's port. It is the board's table,
+	 * not an invention: the voltages are what ChromeOS programs on skywalker.
+	 * QUIGON: vsram_proc1 is pinned at 900 mV instead of being coupled to the
+	 * core rail, because mtk-regulator-coupler refuses a regulator named
+	 * "vproc1" and takes the whole MT6359 probe down with it. See the
+	 * regulator overrides at the bottom of this file.
+	 */
+	gpu_opp_table: opp-table-gpu {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-390000000 { opp-hz = /bits/ 64 <390000000>;  opp-microvolt = <675000>; };
+		opp-424000000 { opp-hz = /bits/ 64 <424000000>;  opp-microvolt = <681250>; };
+		opp-458000000 { opp-hz = /bits/ 64 <458000000>;  opp-microvolt = <681250>; };
+		opp-492000000 { opp-hz = /bits/ 64 <492000000>;  opp-microvolt = <687500>; };
+		opp-526000000 { opp-hz = /bits/ 64 <526000000>;  opp-microvolt = <687500>; };
+		opp-560000000 { opp-hz = /bits/ 64 <560000000>;  opp-microvolt = <693750>; };
+		opp-595000000 { opp-hz = /bits/ 64 <595000000>;  opp-microvolt = <693750>; };
+		opp-630000000 { opp-hz = /bits/ 64 <630000000>;  opp-microvolt = <700000>; };
+		opp-665000000 { opp-hz = /bits/ 64 <665000000>;  opp-microvolt = <700000>; };
+		opp-700000000 { opp-hz = /bits/ 64 <700000000>;  opp-microvolt = <700000>; };
+		opp-736000000 { opp-hz = /bits/ 64 <736000000>;  opp-microvolt = <718750>; };
+		opp-772000000 { opp-hz = /bits/ 64 <772000000>;  opp-microvolt = <737500>; };
+		opp-808000000 { opp-hz = /bits/ 64 <808000000>;  opp-microvolt = <756250>; };
+		opp-844000000 { opp-hz = /bits/ 64 <844000000>;  opp-microvolt = <775000>; };
+		opp-880000000 { opp-hz = /bits/ 64 <880000000>;  opp-microvolt = <793750>; };
+		opp-935000000 { opp-hz = /bits/ 64 <935000000>;  opp-microvolt = <818750>; };
+		opp-990000000 { opp-hz = /bits/ 64 <990000000>;  opp-microvolt = <850000>; };
+		opp-1045000000 { opp-hz = /bits/ 64 <1045000000>; opp-microvolt = <875000>; };
+		opp-1100000000 { opp-hz = /bits/ 64 <1100000000>; opp-microvolt = <900000>; };
+	};
+
+	/*
+	 * Semi-regulated system rail. Everything that ChromeOS hangs off
+	 * ppvar_sys / pp3300_z1 is fed from it; the EC decides whether the rail
+	 * is actually up, so it is modelled always-on rather than switched.
+	 */
+	ppvar_sys: regulator-ppvar-sys {
+		compatible = "regulator-fixed";
+		regulator-name = "ppvar_sys";
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	pp3300_z1: regulator-pp3300-z1 {
+		compatible = "regulator-fixed";
+		regulator-name = "pp3300_z1";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		vin-supply = <&ppvar_sys>;
+	};
+
+	/* 3.3 V switched by the PMIC; powers the trackpad (Tarkin: pp3300_s3). */
+	pp3300_s3: regulator-pp3300-s3 {
+		compatible = "regulator-fixed";
+		regulator-name = "pp3300_s3";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		vin-supply = <&pp3300_z1>;
+	};
+
+	/*
+	 * eDP panel power. Tarkin switches it with GPIO 25 (EN_PP3300_EDP_X in the
+	 * board's GPIO map) and the ChromeOS tree explicitly *removes*
+	 * regulator-boot-on from its pp3300_edp_x, i.e. the panel rail is off until
+	 * something enables it. Reproduced here, including the off-delay.
+	 */
+	pp3300_edp_x: regulator-pp3300-edp-x {
+		compatible = "regulator-fixed";
+		regulator-name = "pp3300_edp_x";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		off-on-delay-us = <500000>;
+		enable-active-high;
+		gpio = <&pio 25 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&edp_pwr_pins>;
+	};
+
+	/*
+	 * USB-A VBUS. ChromeOS calls the pin AP_XHCI_INIT_DONE (GPIO 131); without
+	 * it nothing enumerates on the A ports. QUIGON: same pin, same reason,
+	 * validated there - this is one of the few board facts that is identical.
+	 */
+	pp5000_usb: regulator-pp5000-usb {
+		compatible = "regulator-fixed";
+		regulator-name = "pp5000_usb";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		enable-active-high;
+		gpio = <&pio 131 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&usb_init_done_pins>;
+		vin-supply = <&ppvar_sys>;
+	};
+
+	/*
+	 * Backlight: PWM on GPIO 29 (BL_PWM_1V8), enable on GPIO 13
+	 * (EDP_BL_EN_1V8). QUIGON: identical wiring on this baseboard.
+	 */
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pinctrl-names = "default";
+		pinctrl-0 = <&backlight_en_pins>;
+		pwms = <&disp_pwm0 0 500000>;
+		power-supply = <&ppvar_sys>;
+		enable-gpios = <&pio 13 GPIO_ACTIVE_HIGH>;
+		brightness-levels = <0 1023>;
+		num-interpolated-steps = <1023>;
+		default-brightness-level = <576>;
+		post-pwm-on-delay-ms = <1>;
+	};
+};
+
+/* ------------------------------------------------------------------------ */
+/* SoC blocks this board needs and the Genio dtsi does not describe           */
+/* ------------------------------------------------------------------------ */
+
+&soc {
+	/*
+	 * Mali-G57 MC2 (Valhall JM). Registers, interrupts and the interrupt order
+	 * are the firmware's own, from the ChromeOS tree; QUIGON: same node, and
+	 * the only mainline change is the "mediatek,mt8189-mali" compatible, which
+	 * kernel/mainline/patches/quigon/mainline-mt8189-gpu.patch maps to
+	 * mediatek_mt8370_data in panfrost_drv.c (2 power domains, AArch64-only
+	 * page tables). Whether that mapping is *correct* is a separate question,
+	 * answered in docs/GPU-COMPATIBILITY.md, not by this file.
+	 *
+	 * The clock lives in mfgcfg, whose registers sit inside the MFG power
+	 * domain: reading a gate with the domain off is a bus error, hence
+	 * "power-domains" on the clock controller and runtime PM in its driver
+	 * (clk-mt8189-mfg.c sets .need_runtime_pm).
+	 */
+	gpu: gpu@13000000 {
+		compatible = "mediatek,mt8189-mali", "arm,mali-valhall-jm";
+		reg = <0 0x13000000 0 0x4000>;
+		interrupts = <GIC_SPI 271 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 270 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 269 IRQ_TYPE_LEVEL_HIGH 0>;
+		interrupt-names = "job", "mmu", "gpu";
+		clocks = <&mfgcfg CLK_MFG_BG3D>;
+		power-domains = <&spm MT8189_POWER_DOMAIN_MFG2>,
+				<&spm MT8189_POWER_DOMAIN_MFG3>;
+		power-domain-names = "core0", "core1";
+		operating-points-v2 = <&gpu_opp_table>;
+		mali-supply = <&mt6359_vproc1_buck_reg>;
+		#cooling-cells = <2>;
+	};
+
+	mfgcfg: clock-controller@13fbf000 {
+		compatible = "mediatek,mt8189-mfgcfg";
+		reg = <0 0x13fbf000 0 0x1000>;
+		power-domains = <&spm MT8189_POWER_DOMAIN_MFG1>;
+		#clock-cells = <1>;
+	};
+
+	/*
+	 * MFG1's bus protection has a step in the EMI config (GALS sleep protect).
+	 * QUIGON: without this syscon the power-controller driver falls back to
+	 * index 0 and writes the step into INFRACFG_AO; after a suspend MFG1 comes
+	 * back unprotected and the display faults with an SError.
+	 */
+	emicfg_ao_mem: syscon@10270000 {
+		compatible = "mediatek,mt8189-emicfg-ao-mem", "syscon";
+		reg = <0 0x10270000 0 0x1000>;
+	};
+
+	/*
+	 * Display pipeline. QUIGON: addresses, interrupts and the OVL0 -> RDMA0 ->
+	 * DVO0 -> eDP-TX chain come from the ChromeOS dtsi, which is the only
+	 * description of them that exists. They are reproduced here as *reviewed
+	 * text*, not as a working display: the eDP TX driver
+	 * (drivers/phy/mediatek/phy-mtk-edp.c) is part of quigon's display patch,
+	 * and the panel bound through aux-bus is "edp-panel", which has no mainline
+	 * binding yet. Until those exist, this block describes hardware that the
+	 * kernel cannot bind, and docs/TARKIN-DT-VALIDATION.md says so.
+	 */
+	disp_pwm0: pwm@1100e000 {
+		compatible = "mediatek,mt8189-disp-pwm", "mediatek,mt8183-disp-pwm";
+		reg = <0 0x1100e000 0 0x1000>;
+		clocks = <&peri_ao CLK_PERAO_DISP_PWM0>,
+			 <&topckgen CLK_TOP_DISP_PWM_SEL>;
+		clock-names = "main", "mm";
+		interrupts = <GIC_SPI 471 IRQ_TYPE_LEVEL_HIGH 0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&disp_pwm0_pins>;
+		#pwm-cells = <2>;
+	};
+
+	mmsys: syscon@14000000 {
+		compatible = "mediatek,mt8189-mmsys", "syscon";
+		reg = <0 0x14000000 0 0x1000>;
+		power-domains = <&spm MT8189_POWER_DOMAIN_DISP>;
+		#clock-cells = <1>;
+		#reset-cells = <1>;
+	};
+
+	disp_mutex0: mutex@14001000 {
+		compatible = "mediatek,mt8189-disp-mutex";
+		reg = <0 0x14001000 0 0x1000>;
+		interrupts = <GIC_SPI 332 IRQ_TYPE_LEVEL_HIGH 0>;
+		power-domains = <&spm MT8189_POWER_DOMAIN_DISP>;
+		clocks = <&mmsys CLK_MM_DISP_MUTEX0>;
+	};
+
+	disp_ovl0: ovl@14002000 {
+		compatible = "mediatek,mt8189-disp-ovl";
+		reg = <0 0x14002000 0 0x1000>;
+		interrupts = <GIC_SPI 302 IRQ_TYPE_LEVEL_HIGH 0>;
+		power-domains = <&spm MT8189_POWER_DOMAIN_DISP>;
+		clocks = <&mmsys CLK_MM_DISP_OVL0_4L>;
+	};
+
+	disp_rdma0: rdma@14006000 {
+		compatible = "mediatek,mt8189-disp-rdma";
+		reg = <0 0x14006000 0 0x1000>;
+		interrupts = <GIC_SPI 308 IRQ_TYPE_LEVEL_HIGH 0>;
+		power-domains = <&spm MT8189_POWER_DOMAIN_DISP>;
+		clocks = <&mmsys CLK_MM_DISP_RDMA0>;
+	};
+
+	disp_dvo0: dvo@14017000 {
+		compatible = "mediatek,mt8189-edp-dvo";
+		reg = <0 0x14017000 0 0x1000>;
+		interrupts = <GIC_SPI 325 IRQ_TYPE_LEVEL_HIGH 0>;
+		power-domains = <&spm MT8189_POWER_DOMAIN_DISP>;
+		clocks = <&mmsys CLK_MMSYS_1_DISP_DVO>,
+			 <&topckgen CLK_TOP_EDP_SEL>,
+			 <&apmixedsys CLK_APMIXED_TVDPLL2>,
+			 <&clk26m>,
+			 <&mmsys CLK_MMSYS_0_DISP_DVO>;
+		clock-names = "engine", "pixel", "pll", "dvo_clk", "hf_fdvo_clk";
+
+		port {
+			disp_dvo0_out: endpoint {
+				remote-endpoint = <&edp_in>;
+			};
+		};
+	};
+
+	/*
+	 * Tarkin's eDP is wired exactly like the baseboard's: AUX/HPD on GPIOs
+	 * 27/28 (EC_AP_DP_HPD_L / EDP_HPD_1V8), 4 lanes, and the panel sits on the
+	 * aux-bus. QUIGON: swing-level 3 and max-linkrate 5400 are their measured
+	 * values for this baseboard, kept with that caveat.
+	 */
+	edp_tx: edp-tx@11b70000 {
+		compatible = "mediatek,mt8189-edp-tx";
+		reg = <0 0x11b70000 0 0x14000>,
+		      <0 0x11e10000 0 0x1500>;
+		interrupts = <GIC_SPI 380 IRQ_TYPE_LEVEL_HIGH 0>;
+		power-domains = <&spm MT8189_POWER_DOMAIN_EDP_TX_DORMANT>;
+		clocks = <&topckgen CLK_TOP_EDP_SEL>;
+		clock-names = "power";
+		pinctrl-names = "default";
+		pinctrl-0 = <&edp_hpd_pins>;
+		max-lane-count = <4>;
+		max-linkrate-mhz = <5400>;
+		swing-level = <3>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				edp_in: endpoint {
+					remote-endpoint = <&disp_dvo0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				edp_out: endpoint {
+					data-lanes = <0 1 2 3>;
+					remote-endpoint = <&edp_panel_in>;
+				};
+			};
+		};
+
+		aux-bus {
+			panel: panel {
+				compatible = "edp-panel";
+				power-supply = <&pp3300_edp_x>;
+				backlight = <&backlight>;
+
+				port {
+					edp_panel_in: endpoint {
+						remote-endpoint = <&edp_out>;
+					};
+				};
+			};
+		};
+	};
+
+	mminfra: clock-controller@1e800000 {
+		compatible = "mediatek,mt8189-mm-infra";
+		reg = <0 0x1e800000 0 0x1000>;
+		#clock-cells = <1>;
+	};
+};
+
+/* ------------------------------------------------------------------------ */
+/* Power domains: GPU and display                                             */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * MFG0 > MFG1 > MFG2, MFG3, with ChromeOS's supplies: MFG0 is the GPU core
+ * rail (vproc1), MFG1 the GPU SRAM rail (vsram_proc1).
+ * QUIGON: identical hierarchy, and the reason is physical - the two cores are
+ * separate children, so panfrost's "core0"/"core1" match them.
+ */
+&spm {
+	mfg0: power-domain@MT8189_POWER_DOMAIN_MFG0 {
+		reg = <MT8189_POWER_DOMAIN_MFG0>;
+		domain-supply = <&mt6359_vproc1_buck_reg>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		#power-domain-cells = <1>;
+
+		mfg1: power-domain@MT8189_POWER_DOMAIN_MFG1 {
+			reg = <MT8189_POWER_DOMAIN_MFG1>;
+			clocks = <&apmixedsys CLK_APMIXED_MFGPLL>,
+				 <&topckgen CLK_TOP_MFG_REF_SEL>;
+			clock-names = "mfg", "alt";
+			domain-supply = <&mt6359_vsram_proc1_ldo_reg>;
+			mediatek,infracfg = <&infra_ao>;
+			mediatek,smi = <&emicfg_ao_mem>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			#power-domain-cells = <1>;
+
+			power-domain@MT8189_POWER_DOMAIN_MFG2 {
+				reg = <MT8189_POWER_DOMAIN_MFG2>;
+				#power-domain-cells = <0>;
+			};
+
+			power-domain@MT8189_POWER_DOMAIN_MFG3 {
+				reg = <MT8189_POWER_DOMAIN_MFG3>;
+				#power-domain-cells = <0>;
+			};
+		};
+	};
+
+	power-domain@MT8189_POWER_DOMAIN_MM_INFRA {
+		reg = <MT8189_POWER_DOMAIN_MM_INFRA>;
+		clocks = <&topckgen CLK_TOP_MMINFRA_SEL>;
+		clock-names = "mm_infra";
+		mediatek,infracfg = <&infra_ao>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		#power-domain-cells = <1>;
+
+		power-domain@MT8189_POWER_DOMAIN_DISP {
+			reg = <MT8189_POWER_DOMAIN_DISP>;
+			clocks = <&topckgen CLK_TOP_DISP0_SEL>;
+			clock-names = "disp";
+			mediatek,infracfg = <&infra_ao>;
+			#power-domain-cells = <0>;
+		};
+	};
+
+	power-domain@MT8189_POWER_DOMAIN_EDP_TX_DORMANT {
+		reg = <MT8189_POWER_DOMAIN_EDP_TX_DORMANT>;
+		#power-domain-cells = <0>;
+	};
+};
+
+/* ------------------------------------------------------------------------ */
+/* PINCTRL: exactly the functions this board uses                             */
+/* ------------------------------------------------------------------------ */
+
+&pio {
+	/* GPIO 13: EDP_BL_EN_1V8 (backlight enable) */
+	backlight_en_pins: backlight-en-pins {
+		pins-en {
+			pinmux = <PINMUX_GPIO13__FUNC_GPIO13>;
+			output-low;
+		};
+	};
+
+	/* GPIO 29: BL_PWM_1V8 */
+	disp_pwm0_pins: disp-pwm0-pins {
+		pins-disp-pwm0 {
+			pinmux = <PINMUX_GPIO29__FUNC_DISP_PWM0>;
+		};
+	};
+
+	/* GPIO 28: EDP_HPD_1V8 */
+	edp_hpd_pins: edp-hpd-pins {
+		pins-hpd {
+			pinmux = <PINMUX_GPIO28__FUNC_EDP_TX_HPD>;
+			input-enable;
+			bias-disable;
+		};
+	};
+
+	/* GPIO 25: EN_PP3300_EDP_X */
+	edp_pwr_pins: edp-pwr-pins {
+		pins-pwr {
+			pinmux = <PINMUX_GPIO25__FUNC_GPIO25>;
+		};
+	};
+
+	/* GPIO 131: AP_XHCI_INIT_DONE, USB-A VBUS */
+	usb_init_done_pins: usb-init-done-pins {
+		pins-init-done {
+			pinmux = <PINMUX_GPIO131__FUNC_GPIO131>;
+			output-low;
+		};
+	};
+
+	/* GPIO 132: EC_AP_INT_ODL, the EC interrupt */
+	ec_int_pins: ec-int-pins {
+		pins-int {
+			pinmux = <PINMUX_GPIO132__FUNC_GPIO132>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	/* GPIOs 69-72: SPI_AP_*_EC, the EC's SPI bus */
+	spi0_pins: spi0-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO69__FUNC_SPIM0_CSB>,
+				 <PINMUX_GPIO70__FUNC_SPIM0_CLK>,
+				 <PINMUX_GPIO71__FUNC_SPIM0_MO>,
+				 <PINMUX_GPIO72__FUNC_SPIM0_MI>;
+		};
+	};
+
+	/* GPIOs 64/65: AP_I2C_TCHPAD */
+	i2c_tchpad_pins: i2c-tchpad-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO64__FUNC_SDA4>,
+				 <PINMUX_GPIO65__FUNC_SCL4>;
+		};
+	};
+
+	/* GPIOs 54/55: AP_I2C_AUD */
+	i2c_aud_pins: i2c-aud-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO54__FUNC_SCL6>,
+				 <PINMUX_GPIO55__FUNC_SDA6>;
+		};
+	};
+
+	/* GPIO 125: TCHPAD_INT_ODL */
+	trackpad_pins: trackpad-pins {
+		pins-int {
+			pinmux = <PINMUX_GPIO125__FUNC_GPIO125>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	/* GPIO 30: CODEC_PWR_SOC_EN, shared with the jack detect sleeve */
+	audio_codec_pins: audio-codec-pins {
+		pins-en-codec-pwr-soc {
+			pinmux = <PINMUX_GPIO30__FUNC_GPIO30>;
+			output-low;
+		};
+	};
+
+	/* GPIO 4: HP_INT_ODL, headphone jack interrupt */
+	hp_int_pins: hp-int-pins {
+		pins-int {
+			pinmux = <PINMUX_GPIO4__FUNC_GPIO4>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	/* GPIOs 48/49/50: PCIE_WLAN_WAKE / RST / CLKREQ */
+	pcie_pins: pcie-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO48__FUNC_WAKEN>,
+				 <PINMUX_GPIO49__FUNC_PERSTN>,
+				 <PINMUX_GPIO50__FUNC_CLKREQN>;
+			bias-pull-up;
+		};
+	};
+
+	/* GPIO 146: WIFI_KILL_1V8_L (active low: driven high to unkill) */
+	wifi_pins: wifi-pins {
+		pins-wifi-kill {
+			pinmux = <PINMUX_GPIO146__FUNC_GPIO146>;
+			output-high;
+		};
+	};
+};
+
+/* ------------------------------------------------------------------------ */
+/* I2C: audio codec and trackpad                                              */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * The Tarkin trackpad is the Elan part at 0x2c on AP_I2C_TCHPAD (GPIOs 64/65),
+ * interrupt on GPIO 125, powered by pp3300_s3. The board also carries a Pixart
+ * part at 0x15, which ChromeOS marks "fail-needs-probe" and never binds; it is
+ * left out here on purpose (one device, one node).
+ */
+&i2c4 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c_tchpad_pins>;
+	status = "okay";
+
+	trackpad: trackpad@2c {
+		compatible = "elan,ekth3000";
+		reg = <0x2c>;
+		interrupts-extended = <&pio 125 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&trackpad_pins>;
+		wakeup-source;
+		vcc-supply = <&pp3300_s3>;
+		status = "okay";
+	};
+};
+
+/*
+ * Audio codec: Tarkin has a Realtek RT5650 at 0x1a on AP_I2C_AUD (GPIOs 54/55),
+ * jack detect through GPIO 30 and IRQ on GPIO 4. The codec driver exists
+ * (rt5645 covers the RT5650 family). The *machine* driver does not: quigon
+ * needed a new mt8189-nau8825 driver, and there is no mt8189-rt5650 upstream,
+ * so no sound card can bind from this node yet. It is declared because the
+ * hardware is there and the codec binds on its own; that is all it proves.
+ */
+&i2c6 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c_aud_pins>;
+	status = "okay";
+
+	rt5650: audio-codec@1a {
+		compatible = "realtek,rt5650";
+		reg = <0x1a>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&audio_codec_pins>;
+		cbj-sleeve-gpio = <&pio 30 GPIO_ACTIVE_HIGH>;
+		interrupts-extended = <&pio 4 IRQ_TYPE_EDGE_BOTH>;
+		#sound-dai-cells = <0>;
+		realtek,dmic1-data-pin = <2>;
+		realtek,jd-mode = <2>;
+		status = "okay";
+	};
+};
+
+/* ------------------------------------------------------------------------ */
+/* EC on SPI0: keyboard matrix, power button, lid, I2C tunnel to the battery  */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * QUIGON: the EC node itself (SPI0 at 0x11010800, interrupt on GPIO 132, the
+ * i2c tunnel to bus 4) is the same on this baseboard and is reused as a shape.
+ * What is NOT reused is the keymap: quigon's linux,keymap is the obiwan v3.0
+ * top row, and Tarkin's keyboard is a different matrix. A wrong keymap gives a
+ * machine whose keyboard "works" but types nonsense - worse than no keyboard
+ * in a bring-up log. It is therefore omitted until it can be extracted from the
+ * board's own firmware tree (see docs/TARKIN-DT-VALIDATION.md, step 0).
+ *
+ * Tarkin's battery is at 0x0f on the EC's I2C tunnel (ChromeOS: sbs-battery@f,
+ * with the @b node deleted); quigon's is at 0x0b.
+ */
+&soc {
+	spi0: spi@11010800 {
+		compatible = "mediatek,mt8189-spi", "mediatek,mt6991-spi";
+		reg = <0 0x11010800 0 0x100>;
+		interrupts = <GIC_SPI 459 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&topckgen CLK_TOP_UNIVPLL_D6_D2>,
+			 <&topckgen CLK_TOP_SPI0_SEL>,
+			 <&peri_ao CLK_PERAO_SPI0_B>,
+			 <&peri_ao CLK_PERAO_SPI0_H>;
+		clock-names = "parent-clk", "sel-clk", "spi-clk", "hclk";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		mediatek,pad-select = <0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&spi0_pins>;
+		status = "okay";
+
+		cros_ec: ec@0 {
+			compatible = "google,cros-ec-spi";
+			reg = <0>;
+			interrupts-extended = <&pio 132 IRQ_TYPE_LEVEL_LOW>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&ec_int_pins>;
+			spi-max-frequency = <3000000>;
+			#gpio-cells = <2>;
+			gpio-controller;
+
+			i2c_tunnel: i2c-tunnel {
+				compatible = "google,cros-ec-i2c-tunnel";
+				google,remote-bus = <4>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				battery: sbs-battery@f {
+					compatible = "sbs,sbs-battery";
+					reg = <0xf>;
+					sbs,i2c-retry-count = <2>;
+					sbs,poll-retry-count = <10>;
+				};
+			};
+		};
+	};
+};
+
+/* ------------------------------------------------------------------------ */
+/* USB: the stick itself, and the A ports                                     */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * The xHCI controller the stick boots from. QUIGON: the node shape (clocks,
+ * phys, vusb supplies) is theirs; Tarkin's VBUS pin is the same GPIO 131, which
+ * is the one board fact that makes this block portable.
+ */
+&soc {
+	xhci0: usb@11200000 {
+		compatible = "mediatek,mt8189-xhci", "mediatek,mtk-xhci";
+		reg = <0 0x11200000 0 0x1000>;
+		interrupts = <GIC_SPI 243 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&topckgen CLK_TOP_SSUSB_XHCI_SEL>,
+			 <&topckgen CLK_TOP_SSUSB_REF>,
+			 <&topckgen CLK_TOP_SSUSB_MCU>,
+			 <&topckgen CLK_TOP_SSUSB_DMA>,
+			 <&peri_ao CLK_PERAO_SSUSB_XHCI>,
+			 <&peri_ao CLK_PERAO_SSUSB_FRMCNT>;
+		clock-names = "sys_ck", "ref_ck", "mcu_ck", "dma_ck", "xhci_ck",
+			      "frmcnt_ck";
+		phys = <&u2port0 PHY_TYPE_USB2>, <&u3port0 PHY_TYPE_USB3>;
+		phy-names = "u2", "u3";
+		vusb33-supply = <&mt6359_vusb_ldo_reg>;
+		status = "okay";
+	};
+};
+
+/* ------------------------------------------------------------------------ */
+/* PCIe: this is where the Wi-Fi is (MT7925 on Tarkin, MT7922 on quigon)      */
+/* ------------------------------------------------------------------------ */
+
+&pcie {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie_pins>, <&wifi_pins>;
+	status = "okay";
+};
+
+/*
+ * ChromeOS (MediaTek's own tree) uses the v2 T-PHY register layout for MT8189.
+ * QUIGON: with the v3 layout the PCIe bring-up froze the SoC hard, with no
+ * watchdog reset. Kept as theirs, flagged, and covered by
+ * kernel/mainline/patches/quigon/mainline-pcie-gen3-chromeos-init.patch.
+ */
+&pciephy {
+	compatible = "mediatek,mt8189-tphy", "mediatek,generic-tphy-v2";
+	status = "okay";
+};
+
+/* ------------------------------------------------------------------------ */
+/* Regulators: what the bootloader leaves on, and the GPU rails               */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * ChromeOS couples vproc1 (GPU core) with vsram_proc1 (GPU SRAM). In mainline,
+ * mtk-regulator-coupler only attaches to names containing "vgpu"/"sram", and
+ * with the stock "vproc1" name it fails -ENOTSUPP and takes the whole MT6359
+ * probe down. QUIGON: rename the rail, drop the coupling, pin the SRAM rail at
+ * its 900 mV maximum (the only property the coupling guaranteed).
+ */
+&mt6359_vproc1_buck_reg {
+	regulator-name = "buck_vgpu";
+	regulator-min-microvolt = <550000>;
+	regulator-max-microvolt = <900000>;
+};
+
+&mt6359_vsram_proc1_ldo_reg {
+	regulator-name = "ldo_sram_gpu";
+	regulator-min-microvolt = <900000>;
+	regulator-max-microvolt = <900000>;
+};
+
+/*
+ * Rails the bootloader leaves on that no driver here claims. Tarkin-specific
+ * list from the ChromeOS tree where it exists (vufs, vpa); the rest are
+ * QUIGON's, kept because the PMIC is the same part and the firmware leaves the
+ * same rails up - flagged as unverified for this board.
+ */
+&mt6359_vufs_ldo_reg { regulator-always-on; };
+&mt6359_vpa_buck_reg {
+	regulator-min-microvolt = <1000000>;
+	regulator-max-microvolt = <1000000>;
+};
+&mt6359_vproc2_buck_reg { regulator-always-on; };
+&mt6359_vgpu11_buck_reg { regulator-always-on; };
+&mt6359_vpu_buck_reg { regulator-always-on; };
+&mt6359_vmodem_buck_reg { regulator-always-on; };
+&mt6359_vrf12_ldo_reg { regulator-always-on; };
+&mt6359_va09_ldo_reg { regulator-always-on; };
+&mt6359_vsram_md_ldo_reg { regulator-always-on; };
+
+/*
+ * PMIC interrupt: GPIO 194 on this baseboard. QUIGON: same pin. Without it the
+ * MT6359 probes but its interrupt-driven events (over-temperature, keys) never
+ * arrive.
+ */
+&pmic {
+	interrupts-extended = <&pio 194 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+/* ------------------------------------------------------------------------ */
+/* Things this board has that we deliberately leave alone                    */
+/* ------------------------------------------------------------------------ */
+
+/* The internal storage (eMMC, mmc0) is not described: see the header. */
+&mmc1 { status = "disabled"; };
+
+/* The CM1406 has no UFS at all. */
+&ufshci { status = "disabled"; };
+
+/* Second SPI flash (BIOS), unused by Linux here. */
+&spi1 { status = "disabled"; };
+
+/* Touchscreen: this board has none fitted. */
+&ap_i2c_tchscr { status = "disabled"; };
+
+/* The ChromeOS codec node is replaced by the discrete RT5650. */
+&pmic {
+	/delete-node/ mt6359codec;
+};

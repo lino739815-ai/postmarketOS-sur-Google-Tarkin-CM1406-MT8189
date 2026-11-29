@@ -1,5 +1,21 @@
 # Mali-G57 MC2 et Panfrost : compatibilité réelle, sans déclaration DT magique
 
+
+> **Note de phase 4.** Ce document est conservé tel quel : il contient la
+> démonstration technique (configuration du noyau ChromeOS, interfaces DRM,
+> absence de render node) qui reste valable. Deux de ses affirmations ont été
+> corrigées depuis, et c'est `docs/GPU-COMPATIBILITY.md` qui fait foi :
+>
+> * le verdict de compatibilité n'est plus « il ne manque qu'un compatible » mais
+>   **B — probable, éléments manquants** (pas de `GPU_ID` lu, pas de binding
+>   upstream, pas de test de rendu, rail SRAM non couplé) ;
+> * `0x9093` n'est pas une identité de modèle utilisable : le code mainline
+>   indique lui-même que les IDs des G57 varient selon la révision.
+>
+> Pour l'état à jour : `docs/GPU-COMPATIBILITY.md` (verdict),
+> `docs/GRAPHICS-MATRIX.md` (ce qui marche, sur quel noyau).
+
+
 Ce document reprend la question du GPU là où la phase 2 l'avait laissée. En phase 2
 la conclusion était : « pas d'accélération avec le noyau ChromeOS, le verrou est le
 noyau ». En phase 3 la question change : **si un noyau mainline démarre, Panfrost
