@@ -1,0 +1,4 @@
+# drm/mediatek: DSC, WDMA, MT8189/96 DSI support (v6+)
+# https://ratatoskr.run/linux-arm-kernel/2026/07/17263395/t
+# + "Add MediaTek SoC DRM support for MT8189" v1 (Patchwork 1013411)
+# L'affichage est l'étape 3 : sans lui, pas de console visible, seulement pstore.

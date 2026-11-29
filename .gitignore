@@ -21,5 +21,19 @@ postmarketos-*.tar.gz*
 # The postmarketOS repository key IS tracked (rootfs/etc/apk/keys/*.pub)
 !rootfs/etc/apk/keys/*.pub
 
+# Kernel build artifacts (the experimental mainline kernel is built outside the
+# repository, but a stray copy here must never be committed: a .dtb or a .fit in
+# a commit would look like a tested kernel)
+*.dtb
+*.dtbo
+*.fit
+*.its
+*.ko
+kernel/**/Image
+kernel/**/*.o
+kernel/**/.config
+kernel/mainline/artifacts/
+
 # Build output
 /dist/
+__pycache__/

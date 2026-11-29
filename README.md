@@ -210,7 +210,16 @@ scripts/preflight-tarkin.sh   vérification avant installation (lecture seule)
 scripts/check-usb.sh          rapport sur une clé (lecture seule)
 scripts/repair-boot.sh        re-signer/réparer sans effacer
 scripts/set-cmdline.sh        modifier la ligne de commande du noyau
-scripts/install-session.sh    ajouter une session (console / sway / xfce)
+scripts/install-session.sh    ajouter une session (console / sway / xfce / desk-min)
+scripts/kernel-select.sh      armer / restaurer le noyau expérimental (p3)
+
+kernel/mainline/              noyau mainline EXPÉRIMENTAL, isolé du reste
+  lib-mainline.sh             constantes, cmdline, contrôles de config et de DTB
+  series/                     série de patches, nommée, vide par défaut
+  patches/                    patch RFC (compatible GPU), non appliqué
+  config/                     fragment de config, avec la raison de chaque option
+  scripts/                    build-kernel, fetch-series, package-fit,
+                              fetch-board-dt, install-modules
 
 packages/manifest.sh          listes de paquets (vérifiées contre aports)
 packages/linux-tarkin/        pourquoi le noyau n'est pas un paquet (documentation)
@@ -229,8 +238,12 @@ rootfs/                       ce qui est copié sur la clé
   usr/local/bin/              tarkin-wifi, tarkin-diag, tarkin-console…
 
 tests/                        suite hors matériel (aucun droit root requis)
-  run-all.sh                  lance tout
+  run-all.sh                  lance tout (12 suites)
   test-structure.sh           arborescence, docs, UCM, services
+  test-kernel-mainline.sh     slot p3, série, config, DTB, FIT, retours arrière
+  test-sessions.sh            échelle graphique et verrou GL
+  lib-dts.py                  validateur DTS (dtc absent ici)
+  test-hardware.sh            19 cas, SUR LA MACHINE uniquement (exit 77 / 78)
   test-boot.sh                GPT, cmdline, signature, flags
   test-rootfs.sh              cohérence des services et des outils
   test-packages.sh            noms de paquets, dépôts, dégradation
@@ -243,6 +256,12 @@ docs/BOOT.md                  la chaîne de démarrage, pas à pas
 docs/BUILD.md                 construire, tester, distribuer
 docs/INSTALL.md               installation détaillée
 docs/GRAPHICS.md              ce qui est possible (et pourquoi pas de GPU)
+docs/GPU-PANFROST.md          Mali-G57 : chaîne de preuve, ce qu'il faudrait au noyau
+docs/KERNEL-MAINLINE.md       MT8189 en amont : matrice de compatibilité, plan
+docs/BOOT-SELECTION.md        amorçage expérimental : p3, signature, retour arrière
+docs/SESSIONS.md              de la console à KDE : l'échelle et ses verrous
+docs/VS-ARCH.md               comparaison avec le projet Arch, noyau vs userspace
+docs/REPORT-PHASE3.md         rapport de phase 3
 docs/KERNEL.md                noyau, modules, firmware : mise à jour reproductible
 docs/NETWORK.md               Wi-Fi MT7925 et Bluetooth : pilotes, firmwares, choix de pile
 docs/AUDIO.md                 RT5650 : UCM, routage, diagnostics
@@ -286,7 +305,9 @@ L'installation donne un **terminal plein écran** (`cage` + `foot`). Au-delà :
 sudo bash scripts/install-session.sh --list
 sudo bash scripts/install-session.sh --session console   # défaut
 sudo bash scripts/install-session.sh --session sway      # façon tuiles, logiciel
+sudo bash scripts/install-session.sh --session desk-min  # X11 minimal, sans GL
 sudo bash scripts/install-session.sh --session xfce      # expérimental
+tarkin-session-info                                      # ce qui rend vraiment
 ```
 
 **Il n'y a pas d'accélération GPU** sur cette machine aujourd'hui. La raison
@@ -296,6 +317,32 @@ rendu DRM ne peut servir Mesa. Tout rendu est logiciel (pixman). KDE et GNOME ne
 sont pas proposés : ils démarrent mais sont inutilisables sans accélération.
 Preuves, dépendances et chemin mainline : [docs/GRAPHICS.md](docs/GRAPHICS.md) ;
 côté noyau : [docs/KERNEL.md](docs/KERNEL.md).
+
+**KDE, GNOME et Hyprland ne sont pas « prévus » : ils sont refusés en code** tant
+qu'aucun nœud de rendu DRM n'existe. Le refus est un test qui échoue si le verrou
+disparaît. L'échelle complète, marche par marche, est dans
+[docs/SESSIONS.md](docs/SESSIONS.md) ; la question du GPU (identifiant
+`0x9093`, Panfrost, absence de Vulkan) est traitée dans
+[docs/GPU-PANFROST.md](docs/GPU-PANFROST.md).
+
+### Noyau expérimental (phase 3)
+
+MT8189 n'est **pas** dans le noyau amont : aucun `mt8189*.dtb` au `Makefile` de
+torvalds, le DT de cette board (`mt8189-skywalker-tarkin.dts`) n'existe que dans
+l'arbre ChromeOS. Un portage mainline est donc un travail de device tree, pas de
+compilation. Le dépôt prépare tout ce qui est préparable et **ne prétend pas**
+avoir démarré un noyau :
+
+```sh
+sudo bash install/install-usb.sh --kernel-slot   # réserve p3 (64 Mio), rien de plus
+sudo bash scripts/kernel-select.sh --status      # état des partitions noyau
+kernel/mainline/scripts/build-kernel.sh --check  # dit ce qui manque, sans mentir
+```
+
+Le noyau stable n'est jamais remplacé, le firmware n'est jamais modifié, et
+`--restore` remet les priorités d'origine. Matrice de compatibilité et plan :
+[docs/KERNEL-MAINLINE.md](docs/KERNEL-MAINLINE.md) ; mécanisme d'amorçage :
+[docs/BOOT-SELECTION.md](docs/BOOT-SELECTION.md).
 
 ## Sécurité et limites
 

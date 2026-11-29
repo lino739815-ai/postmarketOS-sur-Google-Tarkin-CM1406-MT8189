@@ -70,6 +70,29 @@ validated before anything is written, and `--dry-run` prints the resulting plan.
 | `--network nm` | `NetworkManager` replaces both; the other two services are removed from the runlevel, never enabled alongside | no — **unverified on this board** |
 | `--with-pipewire` | `pipewire` + `wireplumber` + `pipewire-alsa`, started as a **per-user daemon** by `tarkin-audio-tools` (OpenRC has no user services) | no — plain ALSA is the default |
 | `--experimental-gpu` | `mesa-vulkan-panfrost` + `vulkan-loader` userspace | no — it cannot work until the kernel exposes a DRM render node (`docs/GRAPHICS.md`) |
+| `--kernel-slot` | reserve a **third** partition, 64 MiB, label `KERN-EXP`, for the experimental mainline kernel. Parked at priority 4: it is never booted by itself | no |
+
+### `--kernel-slot`: what it does and does not do
+
+The option only reserves the space. It does **not** put a kernel in it, does not
+change the priority of partition 1, and does not touch the firmware. On a
+32 GiB stick it costs 64 MiB; on a smaller one, the installer refuses if the
+remaining root filesystem would fall under 3 GiB.
+
+```
+p1  KERN-A   8192   + 64 MiB   kernel   priority 15, tries 1   (ChromeOS kernel, unchanged)
+p2  PMOS    139264 + ...       data     the root filesystem (shorter by 64 MiB)
+p3  KERN-EXP end-64MiB 64 MiB  kernel   priority 4, tries 1    (empty until you fill it)
+```
+
+Filling it, arming it and going back are the subject of `docs/BOOT-SELECTION.md`
+(`scripts/kernel-select.sh --install / --arm / --restore`). Nothing happens
+until you run `--arm`, and `--restore` puts the priorities back exactly as the
+installer wrote them.
+
+The choice is **recorded in the resume state**: a `--resume` run must carry
+`--kernel-slot` again if the first run had it, otherwise the installer stops
+rather than producing a stick whose partition table and state disagree.
 
 Never enable both network stacks: the installer removes the unused one from
 `/etc/runlevels/*` explicitly. `tests/test-network.sh` and

@@ -39,6 +39,8 @@ SUITES=(
   "network:test-network.sh"
   "kernel:test-kernel.sh"
   "install-phases:test-install-phases.sh"
+  "mainline:test-kernel-mainline.sh"
+  "sessions:test-sessions.sh"
 )
 
 selected() {

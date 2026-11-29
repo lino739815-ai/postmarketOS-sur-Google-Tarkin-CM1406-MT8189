@@ -1,0 +1,3 @@
+# arm64: dts: mediatek: mt8189: Add pinmux macro header file
+# https://ratatoskr.run/linux-devicetree/2025/09/3223123/t
+# Le driver pinctrl-mt8189 est déjà fusionné ; seul le header manque.

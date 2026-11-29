@@ -83,7 +83,9 @@ test_metadata_files() {
 test_documentation_set() {
   local f rc=0
   for f in ARCHITECTURE.md HARDWARE.md BOOT.md BUILD.md INSTALL.md TROUBLESHOOTING.md \
-           REFERENCE.md GRAPHICS.md AUDIT.md KERNEL.md NETWORK.md AUDIO.md; do
+           REFERENCE.md GRAPHICS.md AUDIT.md KERNEL.md NETWORK.md AUDIO.md \
+           SESSIONS.md KERNEL-MAINLINE.md GPU-PANFROST.md BOOT-SELECTION.md \
+           VS-ARCH.md REPORT-PHASE3.md; do
     [[ -s "$ROOT/docs/$f" ]] || { echo "missing docs/$f"; rc=1; }
   done
   return $rc
@@ -156,10 +158,52 @@ test_every_suite_is_registered() {
   [[ -z "$missing" ]] || { echo "not registered in run-all.sh:$missing"; return 1; }
 }
 
+test_mainline_layout() {
+  # The experimental tree is self-contained: library, series, patches, config,
+  # scripts. A missing piece must be a test failure, not a surprise at build time.
+  local f rc=0
+  for f in kernel/mainline/lib-mainline.sh \
+           kernel/mainline/config/tarkin-mainline.fragment \
+           kernel/mainline/series/00-upstream.README.md \
+           kernel/mainline/scripts/build-kernel.sh \
+           kernel/mainline/scripts/fetch-series.sh \
+           kernel/mainline/scripts/package-fit.sh \
+           kernel/mainline/scripts/fetch-board-dt.sh \
+           kernel/mainline/scripts/install-modules.sh \
+           scripts/kernel-select.sh; do
+    [[ -f "$ROOT/$f" ]] || { echo "missing $f"; rc=1; }
+  done
+  # every series file is named NN-name.series and the README explains the scheme
+  local s
+  for s in "$ROOT"/kernel/mainline/series/*.series; do
+    [[ -e "$s" ]] || continue
+    [[ "$(basename "$s")" =~ ^[0-9]{2}-[a-z0-9-]+\.series$ ]] \
+      || { echo "bad series name: $(basename "$s")"; rc=1; }
+  done
+  return $rc
+}
+
+test_stable_kernel_untouched() {
+  # Rule of the whole phase: the working configuration must be structurally
+  # intact. The ChromeOS path keeps its own kernel, DT and modules.
+  local rc=0
+  assert_grep 'ChromiumOS, MT8189' "$ROOT/docs/ARCHITECTURE.md" \
+    "the stable kernel version is no longer documented" || rc=1
+  [[ -d "$ROOT/device" ]] || { echo "device/ (ChromeOS kernel path) is gone"; rc=1; }
+  # the experimental scripts must never install into the stable boot path
+  # "arch/arm64/boot/Image" is the build tree's output and is fine; what is
+  # forbidden is the stick's own /boot. Match only that.
+  if grep -rnE '(^|[^a-z0-9_/)])/boot/(Image|vmlinuz|vmlinux)' "$ROOT/scripts/kernel-select.sh" \
+      "$ROOT"/kernel/mainline/scripts/*.sh >/dev/null 2>&1; then
+    echo "an experimental script writes into the stable /boot"; rc=1
+  fi
+  return $rc
+}
+
 test_scripts_have_usage() {
   # Every script in scripts/ that takes options must answer --help.
   local f rc=0
-  for f in "$ROOT"/scripts/*.sh; do
+  for f in "$ROOT"/scripts/*.sh "$ROOT"/kernel/mainline/scripts/*.sh; do
     case "$(basename "$f")" in lib-*) continue ;; esac
     grep -q -- '--help' "$f" || { echo "$(basename "$f") has no --help"; rc=1; }
   done
@@ -184,6 +228,8 @@ t_run "no systemd units on an OpenRC system" test_systemd_absent
 t_run "the hardware suite is gated and never auto-passes" test_hardware_suite_is_gated
 t_run "every test suite is registered in run-all.sh" test_every_suite_is_registered
 t_run "every option-taking script answers --help" test_scripts_have_usage
+t_run "the experimental mainline tree is complete" test_mainline_layout
+t_run "the stable ChromeOS kernel path is untouched" test_stable_kernel_untouched
 
 echo
 t_summary

@@ -31,6 +31,28 @@ possible at all, and it also sets the rules:
 - kernel modules and firmware must be copied from ChromeOS and match `uname -r`;
 - a ChromeOS update changes `uname -r` and invalidates the copy → `repair-boot.sh`.
 
+### The experimental branch (phase 3) sits beside this, never inside it
+
+```
+p1  KERN-A    the FIT above, untouched          ← still the passenger kernel
+p2  PMOS      the root filesystem               ← shared by both kernels
+p3  KERN-EXP  an optional SECOND kernel          ← mainline, never booted unless armed
+```
+
+Three rules make the experiment safe, and each one has a test:
+
+1. the experimental kernel is **only ever written to p3** (`scripts/kernel-select.sh`,
+   `tests/test-kernel-mainline.sh`);
+2. p3 is never marked successful, so Depthcharge falls back to p1 by itself;
+3. arming and restoring are separate, explicit commands — nothing switches kernel
+   as a side effect of an install or an update.
+
+The reasons behind the design (why the DT is the blocker, why Panfrost is the
+only route to GL, what an arm/restore cycle looks like) are in
+[`KERNEL-MAINLINE.md`](KERNEL-MAINLINE.md), [`GPU-PANFROST.md`](GPU-PANFROST.md)
+and [`BOOT-SELECTION.md`](BOOT-SELECTION.md). The graphical consequence is in
+[`SESSIONS.md`](SESSIONS.md).
+
 ## Repository layout
 
 ```
@@ -50,7 +72,10 @@ packages/
   tarkin-config/           UCM audio, quirks, foot config, /etc/tarkin defaults
   tarkin-tools/            the /usr/local/bin tools as an apk package
   linux-tarkin/            documented stub: why there is no kernel package
-scripts/                   ChromeOS-side helpers (preflight, check, repair, cmdline)
+scripts/                   ChromeOS-side helpers (preflight, check, repair, cmdline,
+                           kernel-select for the experimental slot)
+kernel/mainline/           EXPERIMENTAL mainline kernel tree: series, config,
+                           patch scripts, FIT packaging (nothing downloaded by default)
 rootfs/                    files copied verbatim onto the stick
 tests/                     offline test suite, runnable without hardware
 docs/                      this documentation set

@@ -153,6 +153,38 @@ elogind
 polkit
 "
 
+# Userspace of the experimental mainline kernel (docs/GRAPHICS.md, docs/SESSIONS.md).
+# None of this is installed by default: it only becomes useful once a mainline
+# kernel boots on the board and exposes a DRM render node.
+#
+#   A) the render stack, for ANY session  (Mesa panfrost = GLES/GL 3.1 on Mali-G57)
+#   B) the boxes that work in software and in hardware, no compositor needed
+#   C) the full-desktop boxes, offered but never default (see docs/SESSIONS.md)
+TARKIN_PKGS_GPU_PANFROST="
+mesa-dri-gallium
+mesa-egl
+mesa-gles
+mesa-gbm
+mesa-utils
+"
+
+TARKIN_PKGS_DESKTOP_MINIMAL="
+xfwm4
+xfce4-terminal
+xfce4-panel
+thunar
+tint2
+xterm
+xinit
+"
+
+TARKIN_PKGS_DESKTOP_FULL="
+plasma-desktop
+gnome-shell
+gnome-session
+mutter
+"
+
 # Packages that must never be installed or upgraded by apk here: the kernel and
 # its modules come from ChromeOS and are copied by the installer.
 TARKIN_PKGS_PINNED="

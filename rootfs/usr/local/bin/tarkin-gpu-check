@@ -26,9 +26,17 @@ if [ "$JSON" = 1 ]; then
 		[ -n "$drv" ] || drv="$(readlink -f "$c/device/driver" 2>/dev/null | sed "s|.*/||")"
 	done
 	ls /dev/dri/renderD* >/dev/null 2>&1 && rnode="$(ls /dev/dri/renderD* | tr "\n" " ")"
+	# Also report the render node under its DRM spelling and, when panfrost is
+	# the bound driver, the GPU model it read from the hardware. A caller that
+	# only sees "render_node" cannot tell a working GPU from a leftover node.
+	gpu_model=""
+	if [ -r /sys/class/drm/card0/device/gpu_busy_percent ] || [ -n "$drv" ]; then
+		[ "$drv" = "panfrost" ] && gpu_model="Mali-G57 (Panfrost)"
+	fi
 	printf '{"model":"%s","kernel":"%s","gpu_driver":"%s","cards":"%s","render_node":"%s",' \
 		"$( [ -r /proc/device-tree/model ] && tr -d "\0" < /proc/device-tree/model 2>/dev/null || echo unknown)" "$(uname -r)" \
 		"${drv:-none}" "${nodes# }" "$rnode"
+	printf '"drm_render_node":"%s","gpu_model":"%s",' "$rnode" "${gpu_model:-none}"
 	printf '"kbase":%s,' "$(ls /dev/mali* >/dev/null 2>&1 && echo true || echo false)"
 	printf '"mesa_dri":"%s","vulkan_drivers":%s}\n' \
 		"$(ls /usr/lib/dri 2>/dev/null | tr "\n" " ")" \

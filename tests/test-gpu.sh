@@ -82,12 +82,21 @@ test_sessions_never_claim_acceleration() {
   if grep -qE 'acceleration (is|works|available|enabled|supported)' "$SESSIONS"; then
     echo "install-session.sh claims acceleration is available"; return 1
   fi
-  # KDE and GNOME must not be offered at all
-  if grep -qE '\-\-session[ =](kde|plasma|gnome)' "$SESSIONS"; then
-    echo "install-session.sh offers KDE/GNOME"; return 1
+  # KDE and GNOME may be *mentioned* since phase 3 (the brief asks for the
+  # architecture of every desktop), but they must be refused by a capability
+  # check, not merely documented as unavailable. The instant they can be
+  # installed without a render node, this test fails.
+  if grep -qE '\-\-session[ =](kde|plasma|gnome|hyprland)' "$SESSIONS"; then
+    grep -q 'require_render_node' "$SESSIONS" \
+      || { echo "install-session.sh offers KDE/GNOME with no gate"; return 1; }
+    for s in kde gnome hyprland; do
+      grep -qE "^ *${s}\) *require_render_node ${s} " "$SESSIONS" \
+        || { echo "$s is not gated in the capability switch"; return 1; }
+    done
   fi
-  printf '%s' "$(sed -n '1,25p' "$SESSIONS")" | grep -qiE 'kde|gnome' \
-    && { echo "the session script mentions KDE/GNOME in its usage"; return 1; }
+  # The listing must mark them as unavailable today.
+  printf '%s' "$(bash "$SESSIONS" --list 2>/dev/null)" | grep -qiE 'kde.*GATED' \
+    || { echo "the listing does not mark KDE as gated"; return 1; }
   return 0
 }
 

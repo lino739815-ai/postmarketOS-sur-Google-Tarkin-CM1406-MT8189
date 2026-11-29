@@ -228,10 +228,20 @@ do_update() {
   log "== Syncing the kernel set of $ver onto $target"
   # 1) remove module trees of other versions: dead weight, and worse, they make
   #    depmod and the module loader disagree about what exists.
-  local old
+  # Trees listed in /etc/tarkin/mainline-releases belong to an experimental
+  # mainline kernel that was installed on purpose: they are NOT stale, and
+  # removing them would silently break the experimental boot. Everything else
+  # is stale (an older ChromeOS release) and is pruned.
+  local old base keep=""
+  [[ -f "$target/etc/tarkin/mainline-releases" ]] && keep=" $(tr '\n' ' ' < "$target/etc/tarkin/mainline-releases") "
   for old in "$target/usr/lib/modules"/* "$target/lib/modules"/*; do
     [[ -d "$old" ]] || continue
-    [[ "$(basename "$old")" == "$ver" ]] && continue
+    base="$(basename "$old")"
+    [[ "$base" == "$ver" ]] && continue
+    if [[ "$keep" == *" $base "* ]]; then
+      log "   keeping experimental mainline tree: $base"
+      continue
+    fi
     log "   removing stale module tree: ${old#"$target"}"
     rm -rf "$old"
   done

@@ -129,9 +129,17 @@ will simply fail to enumerate. That is why the Vulkan set is opt-in.
 |---|---|---|
 | 1. Console | `cage` + `foot` on the panel, `WLR_RENDERER=pixman`, `LIBGL_ALWAYS_SOFTWARE=1` | **default, works per the reference project** |
 | 2. Wayland session | `install-session.sh --session sway` (wlroots, pixman) | implemented, unverified on hardware |
+| 2b. Minimal X11 | `install-session.sh --session desk-min` (xfwm4, no compositor) | implemented, unverified; no GL needed at all |
 | 3. Hardware acceleration | needs a mainline kernel with drm/panfrost (section 4) | **not available**; tools detect it if it ever appears |
 | 4. XFCE | X11 + lightdm, modesetting, CPU rendering | experimental, unverified |
-| 5. KDE Plasma / GNOME | need GL with a real renderer | **not offered**; will be reconsidered only if stage 3 becomes true |
+| 5. KDE Plasma / GNOME / Hyprland | need GL with a real renderer | **refused in code** unless a render node exists (see `docs/SESSIONS.md`) |
+
+> **Phase 3 pointer.** Stage 3 is the whole subject of `docs/GPU-PANFROST.md` (is
+> the Mali-G57 usable by Mesa, and what does the kernel still need?) and
+> `docs/KERNEL-MAINLINE.md` (how a mainline kernel would be built and booted on
+> this board without touching the working one). Stage 5 is gated in
+> `scripts/install-session.sh` — the refusal is code, not a promise — and the
+> ladder is described step by step in `docs/SESSIONS.md`.
 
 Switching stages is explicit, one service owner at a time
 (`scripts/install-session.sh`). Nothing silently upgrades to GPU rendering:

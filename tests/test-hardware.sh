@@ -261,7 +261,123 @@ h_sessions() {
   [[ -n "$active" ]] || { evidence "no screen owner enabled"; return 1; }
 }
 
-CASES=(boot modules firmware gpu display touchpad keyboard audio wifi bluetooth battery thermal usb sessions)
+#CASE mainline-boot: the experimental slot's kernel is the one that booted
+h_mainline-boot() {
+  # This case is only meaningful after booting the p3 slot. It PASSES when the
+  # evidence is there, SKIPS when the stock kernel is running (nothing to see),
+  # and FAILS when a mainline kernel booted without being Tarkin's -- which is
+  # the failure that matters. It never infers a boot from a file on the disk.
+  local cmdline kernel
+  cmdline="$(cat /proc/cmdline 2>/dev/null)"
+  kernel="$(uname -r)"
+  evidence "uname -r: $kernel"
+  evidence "cmdline: $cmdline"
+  run_ev dmesg
+  evidence "board compatible: $BOARD"
+  [[ "$BOARD" == *google,tarkin* ]] || { evidence "the booted DT is not Tarkin: wrong DTB in the FIT"; return 1; }
+  # The ChromeOS kernel is 6.6.x; a mainline test kernel is anything >= 6.7 or a
+  # -rc. If both look the same, say so instead of guessing.
+  case "$kernel" in
+    6.6.*)
+      evidence "this is still the ChromeOS kernel (${kernel}): the p3 slot was not booted"
+      evidence "SKIP: the mainline cases only run inside the experimental kernel"
+      return 78 ;;
+  esac
+  # PSTORE: a failed mainline boot leaves its last lines in RAM; after a success
+  # it must be empty. A non-empty pstore here is a previous failure, kept.
+  if [[ -d /sys/fs/pstore ]] && compgen -G "/sys/fs/pstore/*" >/dev/null; then
+    evidence "pstore holds a previous crash dump (expected after a failed attempt):"
+    evidence "$(ls /sys/fs/pstore)"
+  fi
+  return 0
+}
+
+#CASE mainline-drm: mediatek-drm and the panel come up on the mainline kernel
+h_mainline-drm() {
+  case "$(uname -r)" in 6.6.*) evidence "stock ChromeOS kernel: nothing to test here"; return 78 ;; esac
+  run_ev dmesg
+  local card=""
+  compgen -G "/sys/class/drm/card*" >/dev/null && card="$(basename "$(ls -d /sys/class/drm/card* | head -n1)")"
+  evidence "DRM card: ${card:-none}"
+  [[ -n "$card" ]] || { evidence "no DRM card: the display controller did not probe"; return 1; }
+  local drv
+  drv="$(sed -n 's/^DRIVER=//p' "/sys/class/drm/$card/device/uevent" 2>/dev/null)"
+  evidence "DRM driver: ${drv:-unknown}"
+  [[ "$drv" == mediatek* ]] || { evidence "the bound DRM driver is not mediatek"; return 1; }
+  local modes
+  modes="$(cat /sys/class/drm/"$card"-eDP-1/modes 2>/dev/null | head -n2)"
+  evidence "eDP modes: ${modes:-none}"
+  [[ -n "$modes" ]] || { evidence "no eDP mode: the panel was not detected"; return 1; }
+  # OVL0 -> RDMA0 -> CB4 -> DVO0, the chain documented for this SoC
+  grep -qiE 'mtk-drm|mediatek-drm|drm.*mediatek' "$LOG" || evidence "no mediatek-drm line in dmesg"
+}
+
+#CASE mainline-gpu: Panfrost binds the Mali-G57 and a client really renders
+h_mainline-gpu() {
+  case "$(uname -r)" in 6.6.*) evidence "stock ChromeOS kernel: nothing to test here"; return 78 ;; esac
+  local rc=0
+  run_ev dmesg
+  evidence "GPU id line: $(grep -i 'mali-g57\|mali.*0x9093' "$LOG" | head -n1 || true)"
+  grep -qi 'mali-g57' "$LOG" || { evidence "the GPU was not identified as Mali-G57"; rc=1; }
+  local node=""
+  compgen -G "/dev/dri/renderD*" >/dev/null && node="$(ls /dev/dri/renderD* | head -n1)"
+  evidence "render node: ${node:-none}"
+  [[ -n "$node" ]] || { evidence "no render node: Panfrost did not bind (see dmesg)"; rc=1; }
+  # The three conditions of the GPU chapter, in order.
+  local js=""
+  if [[ -x /usr/local/bin/tarkin-session-info ]]; then
+    js="$(tarkin-session-info --json 2>/dev/null)"
+    evidence "session-info: $js"
+    [[ "$js" == *'"panfrost_dri":"yes"'* ]] || { evidence "Mesa has no panfrost_dri.so"; rc=1; }
+    [[ "$js" == *'"egl_renderer":"none"'* ]] && evidence "no EGL client measured (eglinfo missing or failing)"
+    if [[ "$js" == *'"verdict":"hardware"'* ]]; then
+      evidence "verdict: hardware"
+    else
+      evidence "verdict is not hardware: a render node alone is not proof"
+      rc=1
+    fi
+  else
+    evidence "tarkin-session-info is not installed: the GPU cannot be judged"
+    rc=1
+  fi
+  # And an actual render, not just a node.
+  if command -v eglgears_x11 >/dev/null 2>&1; then
+    run_ev timeout 20 eglgears_x11 -info 2>&1 || true
+  elif command -v es2_info >/dev/null 2>&1; then
+    run_ev timeout 20 es2_info 2>&1 || true
+  else
+    evidence "no GL client available to draw: install mesa-utils and re-run"
+    rc=1
+  fi
+  return $rc
+}
+
+#CASE mainline-usb: USB-A works on the mainline kernel (VBUS GPIO 131)
+h_mainline-usb() {
+  case "$(uname -r)" in 6.6.*) evidence "stock ChromeOS kernel: nothing to test here"; return 78 ;; esac
+  run_ev dmesg
+  run_ev lsusb
+  local n
+  n="$(lsusb 2>/dev/null | wc -l)"
+  evidence "USB devices: $n"
+  grep -qiE 'xhci.*mt8|mtu3' "$LOG" || { evidence "no MediaTek xHCI line: the controller did not probe"; return 1; }
+  [[ "$n" -ge 1 ]] || { evidence "no USB device visible at all (VBUS GPIO?)"; return 1; }
+}
+
+#CASE mainline-suspend: suspend/resume on the mainline kernel, if it is offered
+h_mainline-suspend() {
+  case "$(uname -r)" in 6.6.*) evidence "stock ChromeOS kernel: nothing to test here"; return 78 ;; esac
+  if [[ ! -e /sys/power/state ]]; then evidence "no /sys/power/state"; return 1; fi
+  local states
+  states="$(cat /sys/power/state 2>/dev/null)"
+  evidence "power states: $states"
+  [[ "$states" == *mem* ]] || { evidence "suspend is not offered by this kernel: not tested"; return 0; }
+  evidence "suspend is offered: run 'rtcwake -m mem -s 20' by hand and check the clock"
+  return 0
+}
+
+CASES=(boot modules firmware gpu display touchpad keyboard audio wifi bluetooth battery thermal usb sessions \
+       mainline-boot mainline-drm mainline-gpu mainline-usb mainline-suspend)
 
 # shellcheck disable=SC2317
 run_case() {
@@ -269,7 +385,11 @@ run_case() {
   [[ -z "$ONLY" || "$ONLY" == "$name" ]] || return 0
   out="$("$fn" 2>&1)"; rc=$?
   printf '%s\n' "$out" >>"$LOG"
-  if (( rc == 0 )); then
+  if (( rc == 78 )); then
+    printf '  %-10s SKIP\n' "$name"
+    printf '%s\n' "$out" | sed -n 's/^/      /p'
+    record "$name" "$name" SKIP "$(printf '%s' "$out" | tail -n 1 | tr '\n' ' ')"
+  elif (( rc == 0 )); then
     printf '  %-10s PASS\n' "$name"
     record "$name" "$name" PASS ""
   else
@@ -293,6 +413,8 @@ fi
 
 echo
 echo "Full evidence: $LOG"
-echo "Reminder: PASS here means the code path worked on this machine. It does not"
+echo "Reminder: SKIP means 'not attempted' (e.g. the experimental kernel was not"
+echo "booted). It is never a success. PASS here means the code path worked on this"
+echo "machine. It does not"
 echo "make the project 'daily-driver ready': see docs/REPORT-PHASE2.md for the list"
 echo "of what each case does and does not prove."

@@ -1,0 +1,4 @@
+# mt8189.dtsi + mt6359.dtsi : série "Add mt8189 dts evaluation board" (Genio 520/720 EVK v3).
+# Sans elle, aucun DTS de carte MT8189 ne compile : le SoC n'est pas décrit.
+# Source : https://patchwork.kernel.org/project/linux-mediatek/list/?q=mt8189+dts
+# Remplir avec les URL de la dernière révision, puis : fetch-series.sh 10

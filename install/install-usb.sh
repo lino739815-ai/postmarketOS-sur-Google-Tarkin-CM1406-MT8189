@@ -25,6 +25,10 @@ RESUMING=0
 NET_MODE="${TARKIN_NET_MODE:-wpa}"
 PIPEWIRE="${TARKIN_PIPEWIRE:-0}"
 GPU_EXPERIMENTAL="${TARKIN_GPU_EXPERIMENTAL:-0}"
+# Reserve a third, empty kernel partition for the EXPERIMENTAL mainline kernel
+# (docs/BOOT-SELECTION.md). Nothing is written into it: it only removes the need
+# to repartition later, which is the risky operation.
+KERNEL_SLOT="${TARKIN_KERNEL_SLOT:-0}"
 DRY_RUN=0
 RESUMABLE=0
 PASS_MIN=8
@@ -113,7 +117,7 @@ state_del() {
 }
 step_done() { [[ "$(state_get "STEP_$1")" == "done" ]]; }
 mark_done() { state_set "STEP_$1" "done"; echo "   [step '$1' recorded as done]"; }
-STICK_STEPS=(STEP_partition STEP_extract STEP_packages STEP_password STEP_wifi STEP_complete MODULES_KVER STICK_PARTUUID KEYMAP)
+STICK_STEPS=(STEP_partition STEP_extract STEP_packages STEP_password STEP_wifi STEP_complete MODULES_KVER STICK_PARTUUID KEYMAP KERNEL_SLOT)
 FS_STEPS=(STEP_extract STEP_packages STEP_password STEP_wifi STEP_complete MODULES_KVER)
 
 cleanup() {
@@ -150,6 +154,7 @@ while [[ $# -gt 0 ]]; do
     --network|-n)   NET_MODE="${2:?missing value for $1}"; shift 2 ;;
     --with-pipewire) PIPEWIRE=1; shift ;;
     --experimental-gpu) GPU_EXPERIMENTAL=1; shift ;;
+    --kernel-slot)  KERNEL_SLOT=1; shift ;;
     --wifi-ssid|-s) WIFI_SSID="${2:?missing value for $1}"; shift 2 ;;
     --wifi-pass|-w) die "Do not pass Wi-Fi passwords on the command line; the installer prompts for it." ;;
     --resume)       RESUME=1; shift ;;
@@ -169,6 +174,9 @@ Options:
   --with-pipewire                 install PipeWire for the console session (per-user daemon, optional)
   --experimental-gpu              install the panfrost Vulkan userspace (mesa-vulkan-panfrost, vulkan-loader);
                                   it can only work if the kernel exposes a render node - see docs/GRAPHICS.md
+  --kernel-slot                   reserve a third partition (64 MiB, label KERN-EXP) for an experimental
+                                  mainline kernel. Nothing is installed into it, and the ChromeOS kernel in
+                                  p1 keeps priority 15 - see docs/BOOT-SELECTION.md
   --resume                        Continue an interrupted install on the same stick (finished steps are skipped).
   --dry-run                       Run the checks and show the plan; download, write and change nothing.
 Environment:
@@ -245,6 +253,9 @@ if (( RESUME )); then
   [[ "$cur_uuid" == "$saved_uuid" ]] && tarkin_is_tarkin_stick "$DEV" \
     || die "--resume: $DEV is not the stick of the interrupted install (its partition 2 does not match). Plug that stick in, or run without --resume to start over (this erases $DEV)."
   RESUMING=1
+  if [[ "$(state_get KERNEL_SLOT)" == "1" ]] && (( ! KERNEL_SLOT )); then
+    die "--resume: this stick was created WITH --kernel-slot. Add the flag again (the slot is already in its partition table and will be reused)."
+  fi
 fi
 
 if (( RESUMING )); then
@@ -650,7 +661,11 @@ if (( DRY_RUN )); then
   echo "   do    re-sign the running ChromeOS kernel ($part_kern, $KVER) with the developer keys"
   echo "   do    turn USB boot on: $(tarkin_usb_boot_flags | head -n 1 || true)=1 dev_boot_signed_only=0 (now: $(tarkin_usb_boot_state 2>/dev/null || echo unknown))"
   [[ -z "$mounted" ]] || echo "   do    unmount the partitions of $DEV listed above, and stop if one stays in use"
-  plan partition "partition $DEV (ChromeOS GPT: p1 kernel, p2 root) - ERASES the stick"
+  if (( KERNEL_SLOT )); then
+    plan partition "partition $DEV (ChromeOS GPT: p1 kernel, p2 root, p3 KERN-EXP reserved) - ERASES the stick"
+  else
+    plan partition "partition $DEV (ChromeOS GPT: p1 kernel, p2 root) - ERASES the stick"
+  fi
   plan extract "format $part2 and extract the Alpine aarch64 minirootfs (the postmarketOS base)"
   echo "   do    copy the Tarkin files (rootfs/), fstab, keyboard layout $KEYMAP"
   if [[ "$(state_get MODULES_KVER)" == "$KVER" ]] && (( RESUMING )); then
@@ -691,6 +706,10 @@ if (( ! RESUMING )); then
   state_del "${STICK_STEPS[@]}"
 fi
 state_set KEYMAP "$KEYMAP"
+# Remember whether the third partition was asked for: a resume must not silently
+# produce a stick without the slot the first run reserved, nor add one on a
+# resumed stick whose partition table is already written.
+state_set KERNEL_SLOT "$KERNEL_SLOT"
 save_sysctl
 throttle_writeback
 
@@ -768,8 +787,17 @@ else
   cgpt create "$DEV"
   cgpt boot -p "$DEV"
   cgpt add -i 1 -t kernel -b 8192 -s 131072 -l KERN-A -S 1 -T 1 -P 15 "$DEV"
-  cgpt add -i 2 -t data -b 139264 -s $((total_sectors - 139264 - 2048)) -l PMOS "$DEV"
-  expected2=$((total_sectors - 139264 - 2048))
+  if (( KERNEL_SLOT )); then
+    # p3 sits at the end, so p2 keeps a simple geometry; the experimental kernel
+    # never lands before the filesystem.
+    slot3_start=$((total_sectors - 131072 - 2048))
+    cgpt add -i 2 -t data -b 139264 -s $((slot3_start - 139264)) -l PMOS "$DEV"
+    cgpt add -i 3 -t kernel -b "$slot3_start" -s 131072 -l KERN-EXP -S 1 -T 1 -P 4 "$DEV"
+    echo "   Experimental kernel slot reserved: p3 KERN-EXP (64 MiB, priority 4, never tried)"
+  else
+    cgpt add -i 2 -t data -b 139264 -s $((total_sectors - 139264 - 2048)) -l PMOS "$DEV"
+  fi
+  expected2=$(( $(cgpt show -i 2 -s "$DEV" 2>/dev/null || echo $((total_sectors - 139264 - 2048)) ) ))
   size2=0
   for _ in 1 2 3 4 5; do
     reread_table
