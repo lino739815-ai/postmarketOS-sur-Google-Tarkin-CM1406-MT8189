@@ -1,0 +1,33 @@
+#!/bin/sh
+# tarkin-firstboot - one-shot setup at first boot (idempotent, safe to re-run).
+set -u
+STAMP=/var/lib/tarkin/firstboot.done
+
+[ -f "$STAMP" ] && exit 0
+mkdir -p /var/lib/tarkin
+
+# 1. Grow the root filesystem to the whole partition.
+if command -v resize2fs >/dev/null 2>&1; then
+	dev="$(findmnt -no SOURCE / 2>/dev/null)"
+	case "$dev" in
+		/dev/*) resize2fs "$dev" >/dev/null 2>&1 || true ;;
+	esac
+fi
+
+# 2. Make sure the console service and its dependencies are enabled, even if the
+#    installer could not run rc-update (belt and braces).
+for svc in tarkin-console tarkin-bootcheck tarkin-touchpad seatd wpa_supplicant dhcpcd; do
+	[ -x "/etc/init.d/$svc" ] || continue
+	[ -L "/etc/runlevels/default/$svc" ] || rc-update add "$svc" default >/dev/null 2>&1 || true
+done
+
+# 3. A short note in the log the first time, so the user knows what to type.
+{
+	echo "postmarketOS on the ASUS CM1406 (Google Tarkin) is up."
+	echo "  sudo tarkin-wifi \"NetworkName\"   connect to Wi-Fi"
+	echo "  sudo tarkin-diag                  collect a diagnosis"
+	echo "  sudo apk update && sudo apk upgrade"
+} > /var/log/tarkin-firstboot.log
+
+date -u +%FT%TZ > "$STAMP"
+exit 0

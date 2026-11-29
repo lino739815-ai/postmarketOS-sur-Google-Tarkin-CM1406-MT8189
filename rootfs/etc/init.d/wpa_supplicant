@@ -1,0 +1,24 @@
+#!/sbin/openrc-run
+# wpa_supplicant for the MT7925 on wlan0, using the config written by the
+# installer or by tarkin-wifi.
+description="WPA supplicant (wlan0)"
+
+command="/usr/sbin/wpa_supplicant"
+command_args="-B -P /run/wpa_supplicant.wlan0.pid -i ${TARKIN_WIFI_IFACE:-wlan0} -c /etc/wpa_supplicant/wpa_supplicant-wlan0.conf -D nl80211,wext"
+pidfile="/run/wpa_supplicant.wlan0.pid"
+
+depend() {
+	need localmount
+	need net.lo
+	after udev modules rfkill
+	before dhcpcd
+	provide net
+}
+
+start_pre() {
+	if ! [ -f /etc/wpa_supplicant/wpa_supplicant-wlan0.conf ]; then
+		eerror "No /etc/wpa_supplicant/wpa_supplicant-wlan0.conf: configure Wi-Fi with  tarkin-wifi \"NetworkName\"."
+		return 1
+	fi
+	checkpath --directory --mode 0700 /run/wpa_supplicant
+}

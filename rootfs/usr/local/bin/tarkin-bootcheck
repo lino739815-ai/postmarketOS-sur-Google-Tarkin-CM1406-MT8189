@@ -1,0 +1,56 @@
+#!/bin/bash
+# tarkin-bootcheck - read-only sanity check of the stick, run at boot and on demand.
+# Exit code 0 = everything looks right; 1 = at least one warning (printed).
+set -u
+KVER="$(uname -r)"
+warn=0
+say() { printf '%s\n' "$*"; }
+bad() { printf '[!] %s\n' "$*"; warn=1; }
+
+say "== Tarkin boot check (kernel $KVER)"
+
+if [[ ! -d "/lib/modules/$KVER" ]]; then
+	bad "No kernel modules in /lib/modules/$KVER: the ChromeOS modules of the booted kernel are missing."
+	bad "Rebuild the stick with the installer of the same kernel version (sudo bash install.sh in ChromeOS)."
+fi
+
+if [[ ! -e /dev/dri/card0 ]]; then
+	bad "No /dev/dri/card0: the GPU driver did not bind; the screen will stay black."
+else
+	say "   display: $(readlink -f /sys/class/drm/card0/device/driver 2>/dev/null || echo unknown)"
+fi
+
+root_src="$(findmnt -no SOURCE / 2>/dev/null || true)"
+say "   root filesystem: ${root_src:-unknown}"
+case "$root_src" in
+	/dev/mmcblk*)
+		bad "The system runs from the internal eMMC ($root_src), not from the USB stick."
+		;;
+esac
+
+if [[ -f /etc/tarkin/version ]]; then
+	say "   stick built by version $(cat /etc/tarkin/version)"
+fi
+
+# Firmware for the MT7925 combo (Wi-Fi + Bluetooth)
+fw=/lib/firmware/mediatek/mt7925
+alt=/usr/lib/firmware/updates/mediatek/mt7925
+if [[ -d "$fw" || -d "$alt" ]]; then
+	say "   MT7925 firmware: present"
+else
+	bad "The MT7925 firmware (mediatek/mt7925) is missing: Wi-Fi and Bluetooth will not come up."
+fi
+
+if [[ -f /etc/wpa_supplicant/wpa_supplicant-wlan0.conf ]]; then
+	say "   Wi-Fi: network configured"
+else
+	say "   Wi-Fi: no network configured (use: sudo tarkin-wifi \"NetworkName\")"
+fi
+
+if (( warn )); then
+	say ""
+	say "Some checks failed. The terminal may still work; see /var/log/tarkin-console.log."
+	exit 1
+fi
+say "   all checks passed"
+exit 0

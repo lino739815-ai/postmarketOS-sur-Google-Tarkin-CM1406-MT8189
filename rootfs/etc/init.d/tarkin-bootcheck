@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+# Boot check for the Tarkin stick: warns in the log (and in every new terminal)
+# when the kernel modules or the firmware of the ChromeOS kernel are missing.
+# Read-only: it never writes to the ChromeOS partitions.
+description="Tarkin boot check"
+
+depend() {
+	after local
+}
+
+start() {
+	ebegin "Checking the Tarkin stick"
+	/usr/local/bin/tarkin-bootcheck
+	eend $?
+}

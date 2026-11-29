@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+# DHCP client for the Tarkin interfaces (Wi-Fi by default).
+description="DHCP client"
+
+command="/sbin/dhcpcd"
+command_args="-B -q -t 30 ${TARKIN_DHCP_IFACES:-wlan0}"
+pidfile="/run/dhcpcd.pid"
+
+depend() {
+	need localmount
+	after wpa_supplicant
+	want wpa_supplicant
+	provide net
+}
+
+start_pre() {
+	checkpath --file --mode 0644 /var/log/tarkin-dhcpcd.log
+}
