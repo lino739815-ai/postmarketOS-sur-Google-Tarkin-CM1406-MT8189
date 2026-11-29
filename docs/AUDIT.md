@@ -37,6 +37,7 @@ Both trees were read file by file, not summarised from their READMEs.
 | USB | **REAL**: boot from USB | **CODE** | guards against the internal disk in every script |
 | eMMC | **REAL**: read-only usage; never written | **CODE**: every script refuses it | `tests/test-scripts.sh` asserts no `dd`/`mkfs` targets `mmcblk` |
 | Graphical env | Hyprland on GPU, XFCE/SDDM experimental | console (+ optional sway, + experimental XFCE) | separate step, `scripts/install-session.sh` |
+| Suspend / lid | **?**: never verified; the reference keeps the machine awake | **NO**: suspend, lid and idle are disabled | `elogind` config; claiming suspend without testing it would be a lie |
 
 ## Bugs found in this project and fixed
 
@@ -75,6 +76,8 @@ Both trees were read file by file, not summarised from their READMEs.
 4. **Bluetooth configured but untested**; `bluez` is installed and the firmware is
    copied, nothing more is claimed.
 5. **No reproducible pinning** of package versions (rolling repositories).
+
+Final report (French, one change per problem): [docs/RAPPORT.md](RAPPORT.md).
 
 ## Tests that remain to be run on a physical CM1406
 

@@ -244,6 +244,7 @@ docs/BUILD.md                 construire, tester, distribuer
 docs/INSTALL.md               installation détaillée
 docs/GRAPHICS.md              ce qui est possible (et pourquoi pas de GPU)
 docs/AUDIT.md                 comparaison ligne par ligne avec le projet Arch
+docs/RAPPORT.md               rapport final : chaque correctif, son test, ses limites
 docs/REFERENCE.md             référence technique complète
 docs/TROUBLESHOOTING.md       dépannage détaillé
 ```
