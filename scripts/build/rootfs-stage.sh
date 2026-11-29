@@ -119,15 +119,24 @@ step "Writing the package list the device will install"
 # shellcheck source=../../packages/manifest.sh
 . "$REPO_ROOT/packages/manifest.sh"
 mkdir -p "$OUT/etc/tarkin"
+# Names only, one per line. The manifest variables are multi-line; the obvious
+# spelling of this -- splitting a block that also contains the comment header on
+# spaces -- turns every word of the header into a package name, so apk is asked
+# for "no such package: expects," and the build fails much later, in CI, on a
+# line that looks unrelated. The header is therefore written separately, and
+# only the variables are split.
+{
+  printf '%s\n' "$TARKIN_PKGS_MANDATORY" "$TARKIN_PKGS_AUDIO" \
+    "$TARKIN_PKGS_NETWORK" "$TARKIN_PKGS_TOOLS" \
+    | tr -s '[:space:]' '\n' | grep -vE '^[[:space:]]*(#|$)' | sort -u
+} > "$OUT/etc/tarkin/packages.names"
 {
   echo "# Packages this image expects, in install order."
   echo "# Installed on the device by install/install-usb.sh (apk), not by CI:"
   echo "# a cross-built package set would not be the one the user's mirror serves."
-  echo "$TARKIN_PKGS_MANDATORY"
-  echo "$TARKIN_PKGS_AUDIO"
-  echo "$TARKIN_PKGS_NETWORK"
-  echo "$TARKIN_PKGS_TOOLS"
-} | tr ' ' '\n' | sed '/^$/d' | sort -u > "$OUT/etc/tarkin/packages.list"
+  cat "$OUT/etc/tarkin/packages.names"
+} > "$OUT/etc/tarkin/packages.list"
+rm -f "$OUT/etc/tarkin/packages.names"
 
 # apk repository and architecture, so the device does not have to guess.
 #

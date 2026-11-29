@@ -306,9 +306,12 @@ test_stage_records_the_package_set() {
   make_ministack "$base"
   bash "$STAGE" --out "$out" --base "$base" >/dev/null 2>&1 || { echo "staging failed"; return 1; }
   [[ -s "$out/etc/tarkin/packages.list" ]] || { echo "no package list was written"; return 1; }
+  # Count names, not lines. The file starts with three comment lines, and a
+  # threshold on total lines was, before this was written, satisfied by a list
+  # that also contained the header's words as package names.
   local n
-  n="$(grep -c . "$out/etc/tarkin/packages.list")"
-  (( n >= 50 )) || { echo "the package list has only $n entries"; return 1; }
+  n="$(grep -vcE '^[[:space:]]*(#|$)' "$out/etc/tarkin/packages.list")"
+  (( n >= 40 )) || { echo "the package list has only $n names"; return 1; }
   # The set must include what makes the machine usable, and these are the
   # real Alpine names (apk add openrc, not apk add alpine-base).
   local p
@@ -317,6 +320,30 @@ test_stage_records_the_package_set() {
   done
   grep -q 'community' "$out/etc/apk/repositories" \
     || { echo "community is not in the repository list: packages there would fail"; return 1; }
+  return 0
+}
+
+test_stage_package_list_contains_only_names() {
+  # Every non-comment line must be a package name: no spaces, no header words,
+  # nothing ending in a comma or colon. This is the defect CI hit -- the header
+  # was word-split into apk's argument list, and apk answered "no such package:
+  # expects," -- and it is invisible to a test that only asks whether the file
+  # is non-empty.
+  local base="$TMP/mini-names.tar.gz" out="$TMP/rootfs-names" bad
+  make_ministack "$base"
+  bash "$STAGE" --out "$out" --base "$base" >/dev/null 2>&1 || { echo "staging failed"; return 1; }
+  local list="$out/etc/tarkin/packages.list"
+  [[ -s "$list" ]] || { echo "no package list"; return 1; }
+  bad="$(grep -vE '^#' "$list" | grep -nE ' |\(|,\$|:$' )" || true
+  [[ -z "$bad" ]] || { echo "the list contains something that is not a package name: $bad"; return 1; }
+  # The header must survive, because it explains where the list is installed.
+  grep -q '^# Packages this image expects' "$list" \
+    || { echo "the explanatory header is gone"; return 1; }
+  # And the names must be the manifest's, not a subset with header residue.
+  local n
+  n="$(grep -vcE '^#|^$' "$list")"
+  (( n >= 40 )) || { echo "only $n package names"; return 1; }
+  grep -qx 'openrc' "$list" || { echo "openrc is missing"; return 1; }
   return 0
 }
 
@@ -583,6 +610,7 @@ t_run "validating a missing ITS fails"                     test_validate_reports
 t_run "the ITS carries no build-host paths"                test_its_uses_no_absolute_build_paths
 t_run "staging without a base is refused, not faked"       test_stage_requires_a_base
 t_run "the package set is recorded and complete"           test_stage_records_the_package_set
+t_run "the package list holds names and nothing else"      test_stage_package_list_contains_only_names
 t_run "the apk repository and architecture are written"    test_stage_writes_apk_metadata
 t_run "/lib stays a real directory"                        test_stage_keeps_lib_real
 t_run "a missing base tarball is refused"                  test_stage_refuses_a_missing_base
