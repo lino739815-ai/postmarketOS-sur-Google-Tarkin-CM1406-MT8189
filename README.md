@@ -241,7 +241,7 @@ rootfs/                       ce qui est copié sur la clé
   usr/local/bin/              tarkin-wifi, tarkin-diag, tarkin-console…
 
 tests/                        suite hors matériel (aucun droit root requis)
-  run-all.sh                  lance tout (12 suites)
+  run-all.sh                  lance tout (15 suites)
   test-structure.sh           arborescence, docs, UCM, services
   test-kernel-mainline.sh     slot p3, série, config, DTB, FIT, retours arrière
   test-sessions.sh            échelle graphique et verrou GL
@@ -274,6 +274,11 @@ docs/REPORT-PHASE4.md         rapport de phase 4
 docs/HARDWARE_TESTING.md      procédure de test matériel : inventaire, artefacts, interdits
 docs/BOOT_COMPATIBILITY.md    fichier vs noyau vs matériel : ce qui est connu, ce qui ne l'est pas
 docs/REPORT-PHASE6.md         rapport de phase 6 : scripts de validation, aucun test matériel
+docs/PHASE7-BOOT-ARCHITECTURE.md  phase 7 : deux architectures, le contrat depthcharge, la décision
+docs/PHASE7-KERNEL-COMPATIBILITY.md  phase 7 : l'ensemble noyau, chemins, cmdline, initramfs, LSM
+docs/PHASE7-USB-LAYOUT.md     phase 7 : GPT, signature, drapeaux, remplacement de la rootfs
+docs/PHASE7-IMPLEMENTATION-PLAN.md  phase 7 : travaux W1-W7, verrous, risques
+docs/REPORT-PHASE7.md         rapport de phase 7 : décision A, défaut de chemin trouvé
 docs/KERNEL.md                noyau, modules, firmware : mise à jour reproductible
 docs/NETWORK.md               Wi-Fi MT7925 et Bluetooth : pilotes, firmwares, choix de pile
 docs/AUDIO.md                 RT5650 : UCM, routage, diagnostics
@@ -298,7 +303,7 @@ sudo bash update.sh --check           # ce que « apk upgrade » changerait
 sudo bash update.sh                   # mettre à jour, noyau exclu
 
 # n'importe où, sans matériel
-bash tests/run-all.sh                 # 69 tests, aucun droit root
+bash tests/run-all.sh                 # 199 tests, aucun droit root
 ./build.sh --check                    # cohérence du dépôt
 ```
 
