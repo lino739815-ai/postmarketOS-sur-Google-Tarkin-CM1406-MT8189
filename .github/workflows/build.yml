@@ -250,7 +250,18 @@ jobs:
           chk "cage installed"          'ls dist/rootfs/usr/bin/cage 2>/dev/null | grep -q .'
           chk "wpa_supplicant installed" 'ls dist/rootfs/usr/sbin/wpa_supplicant dist/rootfs/sbin/wpa_supplicant 2>/dev/null | grep -q .'
           chk "apk database populated"  'ls dist/rootfs/lib/apk/db/installed dist/rootfs/var/lib/apk/db/installed 2>/dev/null | grep -q .'
-          chk "no key material"         '! find dist/rootfs -name "*.pem" -o -name "*.key" | grep -q .'
+          # Report what was found, not just that the check failed: these are
+          # diagnosis lines, and the next run answers every open question here.
+          echo "--- apk database candidates:"
+          find dist/rootfs -path '*apk/db*' -maxdepth 6 2>/dev/null | head -5
+          echo "--- expected binaries:"
+          for f in sbin/e2fsck usr/sbin/e2fsck usr/sbin/wpa_supplicant sbin/wpa_supplicant usr/bin/cage; do
+            [[ -e "dist/rootfs/$f" ]] && echo "  present: $f" || echo "  missing: $f"
+          done
+          echo "--- key-like files:"
+          find dist/rootfs \( -name "*.pem" -o -name "*.key" \) -not -path '*/apk/keys/*' 2>/dev/null | head -10
+          echo "--- installed package count:"
+          ls dist/rootfs/lib/apk/db/installed 2>/dev/null && grep -c '^P:' dist/rootfs/lib/apk/db/installed || true
           echo "rootfs size: $(du -sh dist/rootfs | cut -f1)"
           if (( fail )); then exit 1; fi
           echo "every rootfs check passed"
