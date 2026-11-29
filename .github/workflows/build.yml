@@ -250,18 +250,21 @@ jobs:
           chk "cage installed"          'ls dist/rootfs/usr/bin/cage 2>/dev/null | grep -q .'
           chk "wpa_supplicant installed" 'ls dist/rootfs/usr/sbin/wpa_supplicant dist/rootfs/sbin/wpa_supplicant 2>/dev/null | grep -q .'
           chk "apk database populated"  'ls dist/rootfs/lib/apk/db/installed dist/rootfs/var/lib/apk/db/installed 2>/dev/null | grep -q .'
-          # Report what was found, not just that the check failed: these are
-          # diagnosis lines, and the next run answers every open question here.
-          echo "--- apk database candidates:"
-          find dist/rootfs -path '*apk/db*' -maxdepth 6 2>/dev/null | head -5
-          echo "--- expected binaries:"
-          for f in sbin/e2fsck usr/sbin/e2fsck usr/sbin/wpa_supplicant sbin/wpa_supplicant usr/bin/cage; do
-            [[ -e "dist/rootfs/$f" ]] && echo "  present: $f" || echo "  missing: $f"
-          done
-          echo "--- key-like files:"
-          find dist/rootfs \( -name "*.pem" -o -name "*.key" \) -not -path '*/apk/keys/*' 2>/dev/null | head -10
-          echo "--- installed package count:"
-          ls dist/rootfs/lib/apk/db/installed 2>/dev/null && grep -c '^P:' dist/rootfs/lib/apk/db/installed || true
+          # A failed check must carry its evidence. Everything a failure needs
+          # to be diagnosable is put in one annotation, because the step log is
+          # not reachable from every environment.
+          diag() {
+            printf '::error::rootfs diagnostics: %s\n' "$*"
+          }
+          diag "top level: $(ls dist/rootfs | tr '\n' ' ')"
+          diag "lib: $(ls dist/rootfs/lib 2>/dev/null | tr '\n' ' ')"
+          diag "sbin: $(ls dist/rootfs/sbin 2>/dev/null | head -20 | tr '\n' ' ')"
+          diag "usr/sbin: $(ls dist/rootfs/usr/sbin 2>/dev/null | head -20 | tr '\n' ' ')"
+          diag "usr/bin: $(ls dist/rootfs/usr/bin 2>/dev/null | head -20 | tr '\n' ' ')"
+          diag "apk db paths: $(find dist/rootfs -path '*apk*db*' -maxdepth 5 2>/dev/null | head -5 | tr '\n' ' ')"
+          diag "e2fsck anywhere: $(find dist/rootfs -name 'e2fsck*' 2>/dev/null | head -3 | tr '\n' ' ')"
+          diag "wpa anywhere: $(find dist/rootfs -name 'wpa_supplicant*' 2>/dev/null | head -3 | tr '\n' ' ')"
+          diag "size: $(du -sh dist/rootfs | cut -f1)"
           echo "rootfs size: $(du -sh dist/rootfs | cut -f1)"
           if (( fail )); then exit 1; fi
           echo "every rootfs check passed"
