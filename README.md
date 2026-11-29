@@ -36,7 +36,7 @@ interne, plus les outils pour diagnostiquer et réparer.
 | Compte | utilisateur `user`, `sudo` ; le compte `root` est verrouillé |
 | Réseau | Wi-Fi MT7925 (WPA2), configuré à l'installation ou après coup |
 | Système | postmarketOS edge : `apk`, OpenRC, `postmarketos-base` |
-| Stockage | clé USB uniquement ; les partitions ChromeOS ne sont jamais formatées |
+| Stockage | clé USB par défaut ; les partitions ChromeOS ne sont jamais formatées (l'eMMC est un choix séparé, manuel, qui les remplace) |
 | Démarrage | `Ctrl+U` au firmware, ou « Boot from external disk » |
 
 Pas de bureau graphique : le projet vise un système qui **démarre**, se connecte et
@@ -129,6 +129,58 @@ Mot de passe : celui choisi à l'installation (pour `sudo`). `root` est verrouil
 ### 4. Revenir à ChromeOS
 
 Éteignez, débranchez la clé, rallumez, puis **Ctrl+D**.
+
+---
+
+## Deux modes d'installation
+
+| Mode | Ce qui est écrit | ChromeOS | Où |
+|---|---|---|---|
+| **Clé USB** (défaut) | une clé USB, rien d'autre | intact, démarre en premier | `install.sh` |
+| **eMMC** (sur demande) | le stockage interne, table de partitions comprise | **détruit** | `install/install-emmc.sh` |
+
+Le mode USB se défait en retirant la clé. Le mode eMMC ne se défait qu'avec une
+**clé de récupération ChromeOS** fabriquée pour ce modèle *avant* l'installation,
+parce qu'il efface la partition de récupération dont la machine aurait besoin.
+Lisez [docs/EMMC_RECOVERY.md](docs/EMMC_RECOVERY.md) avant, pas après.
+
+L'installateur eMMC n'est appelé par **aucun** script et par **aucun** workflow :
+un test échoue si on l'y branche. Il ne se lance que si vous tapez son nom, et il
+commence toujours par un `--dry-run` :
+
+```sh
+# 1. vérifier, sans rien écrire : cible, taille, montages, phrase demandée
+sudo bash install/install-emmc.sh --dry-run
+
+# 2. installer pour de vrai (la phrase à taper est affichée, ex. « ERASE mmcblk0 »)
+sudo bash install/install-emmc.sh --target /dev/mmcblk0
+```
+
+Ce qu'il refuse, sans exception : un disque USB, un disque dont le nom n'est pas
+`mmcblk*`, une cible absente (il ne devine jamais), plusieurs disques internes,
+un disque qui porte `/` ou `/usr`, un disque monté, un disque utilisé par
+device-mapper/RAID, un disque qui porte du swap. Il ne flashe pas le firmware :
+il affiche les deux commandes `crossystem` à lancer vous-même.
+
+Détail complet du déroulé : [docs/EMMC_INSTALLATION.md](docs/EMMC_INSTALLATION.md).
+
+---
+
+## Construire sans PC Linux
+
+Le projet n'a plus de machine Linux derrière lui. Tout ce qui peut être calculé
+l'est dans **GitHub Actions** (`.github/workflows/build.yml`) : tests, rootfs
+Alpine aarch64, description FIT, image USB, vérification de l'image, sommes de
+contrôle. Les artefacts se téléchargent depuis l'onglet *Actions* du dépôt.
+
+Ce que CI ne peut pas fabriquer : **le noyau**. Il est signé par Google et lié à
+la machine ; il s'extrait du Chromebook. Sans lui, l'image est construite avec un
+noyau de test et livrée avec un fichier `TEST-IMAGE-README.txt` qui dit qu'elle
+ne démarrera pas — et c'est volontaire : une image verte n'est pas une image
+démarrable.
+
+Voir [docs/PHASE9-BUILD.md](docs/PHASE9-BUILD.md) et, pour l'essai physique,
+[docs/PHASE9-BOOT.md](docs/PHASE9-BOOT.md).
 
 ---
 
@@ -240,8 +292,15 @@ rootfs/                       ce qui est copié sur la clé
   etc/ucm2/…                  profil audio du codec RT5650
   usr/local/bin/              tarkin-wifi, tarkin-diag, tarkin-console…
 
+scripts/build/                construction hors machine (GitHub Actions)
+  rootfs-stage.sh             extrait une minirootfs Alpine et pose rootfs/ dessus
+  fit-prepare.sh              écrit et valide la description FIT (noyau + DTB + overlays)
+  assemble-usb-image.sh       construit l'image GPT et la relit pour la vérifier
+
+install/install-emmc.sh       installation sur l'eMMC interne — manuelle, jamais automatique
+
 tests/                        suite hors matériel (aucun droit root requis)
-  run-all.sh                  lance tout (16 suites)
+  run-all.sh                  lance tout (18 suites)
   test-structure.sh           arborescence, docs, UCM, services
   test-kernel-mainline.sh     slot p3, série, config, DTB, FIT, retours arrière
   test-sessions.sh            échelle graphique et verrou GL
@@ -280,6 +339,11 @@ docs/PHASE7-USB-LAYOUT.md     phase 7 : GPT, signature, drapeaux, remplacement d
 docs/PHASE7-IMPLEMENTATION-PLAN.md  phase 7 : travaux W1-W7, verrous, risques
 docs/REPORT-PHASE7.md         rapport de phase 7 : décision A, défaut de chemin trouvé
 docs/REPORT-PHASE8.md         rapport de phase 8 : W1 corrigé, ensemble noyau vérifié
+docs/PHASE9-BUILD.md          phase 9 : construire dans GitHub Actions, artefacts, limites
+docs/PHASE9-BOOT.md           phase 9 : procédure d'essai de démarrage physique
+docs/EMMC_INSTALLATION.md     phase 9 : les deux modes d'installation, et le pas-à-pas eMMC
+docs/EMMC_RECOVERY.md         phase 9 : ce qui est récupérable, ce qui ne l'est pas
+docs/REPORT-PHASE9.md         rapport de phase 9 : audit, pipeline, ce que rien ne prouve
 docs/KERNEL.md                noyau, modules, firmware : mise à jour reproductible
 docs/NETWORK.md               Wi-Fi MT7925 et Bluetooth : pilotes, firmwares, choix de pile
 docs/AUDIO.md                 RT5650 : UCM, routage, diagnostics
@@ -304,7 +368,7 @@ sudo bash update.sh --check           # ce que « apk upgrade » changerait
 sudo bash update.sh                   # mettre à jour, noyau exclu
 
 # n'importe où, sans matériel
-bash tests/run-all.sh                 # 222 tests, aucun droit root
+bash tests/run-all.sh                 # 275 tests, aucun droit root
 ./build.sh --check                    # cohérence du dépôt
 ```
 
@@ -374,6 +438,12 @@ Le noyau stable n'est jamais remplacé, le firmware n'est jamais modifié, et
   machine de test, pas une machine de production.
 - Le noyau n'est pas géré par `apk` : il vient de ChromeOS. Après une mise à jour
   ChromeOS, relancez `scripts/repair-boot.sh`.
+- L'installateur eMMC, lui, **remplace** ChromeOS sur le stockage interne. Il ne
+  touche pas au firmware, il demande une phrase tapée à la main, et il n'est
+  appelé par aucun script ni par CI. Ce qu'il détruit ne revient qu'avec une clé
+  de récupération ChromeOS : [docs/EMMC_RECOVERY.md](docs/EMMC_RECOVERY.md).
+- **Aucun démarrage n'a encore été observé** avec postmarketOS sur un CM1406. Ce
+  dépôt décrit une architecture prête à être essayée, pas un système prouvé.
 
 ## Licence
 

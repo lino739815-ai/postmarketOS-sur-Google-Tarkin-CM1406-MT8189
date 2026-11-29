@@ -85,17 +85,10 @@ tarkin_devnum() {
   echo $(( ((ma & 0xfff) << 8) | (mi & 0xff) | ((mi & ~0xff) << 12) | ((ma & ~0xfff) << 32) ))
 }
 
-tarkin_disk_hosts_system() {
-  local nodes ids
-  nodes="$(tarkin_disk_nodes "$1")" || return 1
-  ids="$(awk '{ print $2 }' <<<"$nodes" | tr '\n' ' ')"
-  [[ -r "$TARKIN_PROC/1/mountinfo" ]] || return 1
-  awk -v ids=" $ids" '
-    index(ids, " " $3 " ") && ($5 == "/" || $5 == "/usr/local" || $5 == "/home" || $5 == "/var" || $5 == "/mnt/stateful_partition") { found = 1 }
-    END { exit !found }
-  ' "$TARKIN_PROC/1/mountinfo"
-}
-
+# tarkin_disk_hosts_system is defined in scripts/lib-target.sh, next to the rest
+# of the disk-identity rules. It used to be duplicated here with a different
+# notion of "system folder" than the eMMC installer used, which is exactly the
+# kind of disagreement that gets a disk overwritten.
 tarkin_proc_name() {
   local c
   c="$(cat "$TARKIN_PROC/$1/comm" 2>/dev/null || true)"

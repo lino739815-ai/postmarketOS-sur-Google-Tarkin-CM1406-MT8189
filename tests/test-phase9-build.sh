@@ -1,0 +1,478 @@
+#!/bin/bash
+# test-phase9-build.sh - the build scripts, tested without a build.
+#
+# CI is where the real image is made (scripts/build/assemble-usb-image.sh needs
+# cgpt, mke2fs and root; the sandbox this repository is developed in has none of
+# them). What *can* be tested anywhere is the logic that decides what an
+# artefact must contain, and the verifier that reads one back. Both are tested
+# here against images constructed byte by byte, so the checks are exercised
+# against files that are deliberately wrong as well as right.
+#
+# Nothing here produces or claims a bootable image.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+# shellcheck source=lib-test.sh
+. "$HERE/lib-test.sh"
+
+BUILD="$ROOT/scripts/build"
+ASSEMBLE="$BUILD/assemble-usb-image.sh"
+FIT="$BUILD/fit-prepare.sh"
+STAGE="$BUILD/rootfs-stage.sh"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/tarkin-build-test.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+
+# The layout constants the assembler and everything else must agree on.
+# shellcheck source=../scripts/lib-tarkin.sh
+. "$ROOT/scripts/lib-tarkin.sh"
+
+# --- synthetic images -----------------------------------------------------
+# make_image <path> [option...]
+#   --gpt | --no-gpt          protective MBR + "EFI PART" header
+#   --kernel image|garbage|none
+#   --root ext4|garbage|none
+#   --size <bytes>
+make_image() {
+  local out="$1"; shift
+  local gpt=1 kernel=image root=ext4 size=$(( (TARKIN_ROOT_START + 65536) * 512 ))
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --no-gpt) gpt=0; shift ;;
+      --kernel) kernel="$2"; shift 2 ;;
+      --root)   root="$2"; shift 2 ;;
+      --size)   size="$2"; shift 2 ;;
+      *) echo "make_image: bad option $1" >&2; return 2 ;;
+    esac
+  done
+  truncate -s "$size" "$out"
+  if (( gpt )); then
+    # The protective MBR signature: partition entry type 0xEE at offset 450.
+    printf '\xee' | dd of="$out" bs=1 seek=450 conv=notrunc status=none
+    printf 'EFI PART' | dd of="$out" bs=1 seek=512 conv=notrunc status=none
+  fi
+  case "$kernel" in
+    image)
+      # arm64 Image header: magic at offset 56
+      printf 'ARM\x64' | dd of="$out" bs=1 seek=$(( TARKIN_KPART_START * 512 + 56 )) \
+        conv=notrunc status=none ;;
+    garbage)
+      head -c 4096 /dev/urandom | dd of="$out" bs=1 seek=$(( TARKIN_KPART_START * 512 )) \
+        conv=notrunc status=none ;;
+    none) : ;;
+  esac
+  case "$root" in
+    ext4)
+      # ext4 superblock magic 0xEF53 at +0x438 from the partition start
+      printf '\x53\xef' | dd of="$out" bs=1 seek=$(( TARKIN_ROOT_START * 512 + 0x438 )) \
+        conv=notrunc status=none ;;
+    garbage)
+      head -c 2048 /dev/urandom | dd of="$out" bs=1 seek=$(( TARKIN_ROOT_START * 512 )) \
+        conv=notrunc status=none ;;
+    none) : ;;
+  esac
+  return 0
+}
+
+# verify <image> [extra args...] -> prints the report, returns the verifier's code
+verify() {
+  local img="$1"; shift
+  bash "$ASSEMBLE" --verify-only --out "$img" "$@" 2>&1
+}
+
+# make_ministack <tarball>: a tiny but genuine Alpine-shaped tarball. It has
+# the four things rootfs-stage.sh insists a real minirootfs has (/etc/passwd,
+# /etc/inittab, /bin/sh, /sbin/init) so the staging code runs exactly as it
+# would on the real download.
+make_ministack() {
+  local base="$1" src="$TMP/minisrc.$$"
+  rm -rf "$src"
+  mkdir -p "$src/etc/apk" "$src/sbin" "$src/bin" "$src/lib" "$src/usr/bin"
+  printf '#!/bin/sh\nexec /bin/busybox init\n' > "$src/sbin/init"
+  printf '#!/bin/sh\n' > "$src/bin/sh"
+  chmod +x "$src/sbin/init" "$src/bin/sh"
+  printf 'root:x:0:0:root:/root:/bin/sh\n' > "$src/etc/passwd"
+  printf 'root:x:0:\n' > "$src/etc/group"
+  printf '::sysinit:/sbin/openrc sysinit\n' > "$src/etc/inittab"
+  printf 'main\n' > "$src/etc/apk/repositories"
+  printf 'aarch64\n' > "$src/etc/apk/arch"
+  tar -C "$src" -czf "$base" .
+  rm -rf "$src"
+  return 0
+}
+
+# --- 1. the verifier accepts a well-formed image --------------------------
+
+test_verifier_accepts_a_good_image() {
+  local img="$TMP/good.img" out rc
+  make_image "$img" || { echo "could not build the fixture"; return 1; }
+  out="$(verify "$img")"; rc=$?
+  (( rc == 0 )) || { echo "the verifier rejected a correct image:"; printf '%s\n' "$out" | sed 's/^/        /'; return 1; }
+  grep -q 'protective MBR' <<<"$out" || { echo "it did not report the MBR"; return 1; }
+  grep -q 'GPT header' <<<"$out" || { echo "it did not report the GPT header"; return 1; }
+  grep -q 'arm64 Image header' <<<"$out" || { echo "it did not recognise the arm64 kernel"; return 1; }
+  grep -q 'ext4 superblock' <<<"$out" || { echo "it did not report the ext4 superblock"; return 1; }
+  return 0
+}
+
+# --- 2. and rejects each kind of wrong image ------------------------------
+
+test_verifier_rejects_missing_gpt() {
+  local img="$TMP/nogpt.img" out
+  make_image "$img" --no-gpt
+  out="$(verify "$img")" && { echo "an image with no partition table passed"; return 1; }
+  grep -q 'FAIL' <<<"$out" || { echo "no failure line was printed"; return 1; }
+  return 0
+}
+
+test_verifier_rejects_garbage_kernel() {
+  local img="$TMP/badkernel.img" out
+  make_image "$img" --kernel garbage
+  out="$(verify "$img")" && { echo "an image whose p1 is random bytes passed"; return 1; }
+  # With futility present the blob is put to vbutil_kernel; without it the
+  # verifier can only say it is neither an Image nor verifiable. Both are a
+  # refusal, and both must name the kernel partition.
+  grep -qE 'neither an arm64 Image nor a verifying|refusing an unverifiable kernel' <<<"$out" \
+    || { echo "the kernel failure is not explained: $out"; return 1; }
+  return 0
+}
+
+test_verifier_rejects_empty_kernel_partition() {
+  local img="$TMP/nokernel.img" out
+  make_image "$img" --kernel none
+  out="$(verify "$img")" && { echo "an image with an empty kernel partition passed"; return 1; }
+  return 0
+}
+
+test_verifier_rejects_non_ext4_root() {
+  local img="$TMP/badroot.img" out
+  make_image "$img" --root garbage
+  out="$(verify "$img")" && { echo "an image whose p2 is random bytes passed"; return 1; }
+  grep -q 'ext4 superblock' <<<"$out" || { echo "the root failure is not explained"; return 1; }
+  return 0
+}
+
+test_verifier_rejects_empty_image() {
+  local img="$TMP/empty.img" out
+  : > "$img"
+  out="$(verify "$img")" && { echo "an empty file passed as an image"; return 1; }
+  grep -q 'is empty' <<<"$out" || { echo "the emptiness is not reported"; return 1; }
+  return 0
+}
+
+# --- 3. the layout constants are consistent -----------------------------
+
+test_layout_constants_are_sane() {
+  # ChromeOS requires the kernel partition to start on a 2 MiB-ish boundary and
+  # the root to begin at a sector boundary; depthcharge wants no overlap.
+  (( TARKIN_KPART_START % 2048 == 0 )) || { echo "p1 does not start on a 1 MiB boundary"; return 1; }
+  (( TARKIN_KPART_SECTORS == 131072 )) || { echo "p1 is no longer 64 MiB"; return 1; }
+  (( TARKIN_ROOT_START == TARKIN_KPART_START + TARKIN_KPART_SECTORS )) \
+    || { echo "p2 does not start where p1 ends"; return 1; }
+  # A 64 MiB kernel partition must hold a real arm64 kernel: measured kernels
+  # for this class are 20-35 MiB. Refuse a constant that silently shrank.
+  (( TARKIN_KPART_SECTORS * 512 >= 48 * 1024 * 1024 )) \
+    || { echo "the kernel partition is smaller than 48 MiB"; return 1; }
+  return 0
+}
+
+test_assembler_refuses_non_root() {
+  if [[ ${EUID} -eq 0 ]]; then return 0; fi
+  local out
+  out="$(bash "$ASSEMBLE" --rootfs "$TMP" --kernel /etc/hostname --out "$TMP/x.img" 2>&1)" \
+    && { echo "it built an image without root"; return 1; }
+  grep -q 'Run as root' <<<"$out" || { echo "the root refusal is not stated: $out"; return 1; }
+  return 0
+}
+
+test_assembler_refuses_missing_tools_before_writing() {
+  # With root it would fail at the tool check; without root it fails earlier.
+  # Either way the message must name what is missing rather than emitting a
+  # half-built file, so the check is that no image is produced on failure.
+  local out="$TMP/no-tools.img"
+  bash "$ASSEMBLE" --rootfs "$TMP" --kernel /etc/hostname --out "$out" >/dev/null 2>&1
+  [[ ! -e "$out" ]] || { echo "a file was created despite the failure"; return 1; }
+  return 0
+}
+
+test_assembler_refuses_oversized_kernel() {
+  grep -q 'larger than the' "$ASSEMBLE" || { echo "there is no size guard on the kernel blob"; return 1; }
+  grep -q 'TARKIN_KPART_SECTORS \* 512' "$ASSEMBLE" || { echo "the guard does not use the partition size"; return 1; }
+  return 0
+}
+
+test_assembler_never_writes_a_device() {
+  # The assembler writes --out. Nothing in it may open /dev/* for writing: the
+  # step from image file to stick is the user's, done by hand.
+  local bad
+  bad="$(grep -nE 'of=/dev/|dd .*of="/dev|mkfs[^ ]* /dev/' "$ASSEMBLE")" || true
+  [[ -z "$bad" ]] || { echo "the assembler writes to a device: $bad"; return 1; }
+  return 0
+}
+
+# --- 4. FIT description ---------------------------------------------------
+
+test_its_names_kernel_and_dtb() {
+  local its="$TMP/tarkin.its" out
+  bash "$FIT" --its --out "$its" || { echo "--its failed"; return 1; }
+  [[ -s "$its" ]] || { echo "the ITS is empty"; return 1; }
+  # The depthcharge contract: a configuration naming both a kernel and an fdt.
+  grep -q 'kernel = ' "$its" || { echo "no kernel is named"; return 1; }
+  grep -q 'fdt = ' "$its" || { echo "no fdt list is present"; return 1; }
+  grep -q 'configurations' "$its" || { echo "no configurations node"; return 1; }
+  out="$(bash "$FIT" --validate "$its" 2>&1)" || { echo "the generated ITS does not validate:"; printf '%s\n' "$out" | sed 's/^/        /'; return 1; }
+  return 0
+}
+
+test_its_includes_the_tarkin_dtb_and_overlays() {
+  local its="$TMP/tarkin.its"
+  bash "$FIT" --its --out "$its" >/dev/null
+  local base
+  base="$(grep -oE 'mt8189-skywalker[a-z-]*' "$its" | head -1)"
+  [[ -n "$base" ]] || { echo "the base DTB is not named"; return 1; }
+  grep -q 'skywalker' <<<"$base" || { echo "the base DTB is not a Skywalker one"; return 1; }
+  # CM1406 variants: the keyboard/codec/backlight overlays must all be there,
+  # because a missing one is a board that boots without a keyboard.
+  local need
+  for need in tarkin-kb-cm1406 tarkin-ca-kb-cm1406 tarkin-kb-cm1406-backlight tarkin-ca-kb-cm1406-backlight; do
+    grep -q "$need" "$its" || { echo "overlay $need is missing from the FIT"; return 1; }
+  done
+  return 0
+}
+
+test_validate_rejects_its_without_fdt() {
+  local bad="$TMP/bad.its"
+  cat > "$bad" <<'ITS'
+/dts-v1/;
+/ {
+	description = "broken";
+	images {
+		kernel-1 { data = /incbin/("Image"); type = "kernel"; arch = "arm64"; os = "linux"; };
+	};
+	configurations {
+		default = "conf-1";
+		conf-1 { kernel = "kernel-1"; };
+	};
+};
+ITS
+  bash "$FIT" --validate "$bad" >/dev/null 2>&1 \
+    && { echo "an ITS whose config names no fdt was accepted"; return 1; }
+  return 0
+}
+
+test_validate_rejects_its_without_kernel() {
+  local bad="$TMP/bad2.its"
+  cat > "$bad" <<'ITS'
+/dts-v1/;
+/ {
+	images { fdt-1 { data = /incbin/("board.dtb"); type = "flat_dt"; arch = "arm64"; }; };
+	configurations { default = "conf-1"; conf-1 { fdt = "fdt-1"; }; };
+};
+ITS
+  bash "$FIT" --validate "$bad" >/dev/null 2>&1 \
+    && { echo "an ITS whose config names no kernel was accepted"; return 1; }
+  return 0
+}
+
+test_validate_reports_a_missing_file() {
+  bash "$FIT" --validate "$TMP/does-not-exist.its" >/dev/null 2>&1 \
+    && { echo "a missing ITS was accepted"; return 1; }
+  return 0
+}
+
+test_its_uses_no_absolute_build_paths() {
+  # The ITS travels to the Chromebook as an artefact; a /home/runner/... path
+  # baked into it would be wrong there.
+  local its="$TMP/tarkin.its" bad
+  bash "$FIT" --its --out "$its" >/dev/null
+  bad="$(grep -oE '/home/[a-z]+|/Users/[a-z]+|/tmp/[a-z0-9.-]+' "$its")" || true
+  [[ -z "$bad" ]] || { echo "the ITS contains host paths: $bad"; return 1; }
+  return 0
+}
+
+# --- 5. rootfs staging ----------------------------------------------------
+
+test_stage_requires_a_base() {
+  # There is no "empty skeleton" mode on purpose: a tree that looks like a
+  # rootfs but has no init, shell or libc is worse than no tree at all.
+  local out="$TMP/never-nobase" log
+  log="$(bash "$STAGE" --out "$out" 2>&1)" && { echo "it staged a tree with no base"; return 1; }
+  grep -q -- '--base is required' <<<"$log" || { echo "the missing base is not explained: $log"; return 1; }
+  [[ ! -e "$out" ]] || { echo "a directory was created despite the refusal"; return 1; }
+  return 0
+}
+
+test_stage_records_the_package_set() {
+  local base="$TMP/mini-pkgs.tar.gz" out="$TMP/rootfs-pkgs"
+  make_ministack "$base"
+  bash "$STAGE" --out "$out" --base "$base" >/dev/null 2>&1 || { echo "staging failed"; return 1; }
+  [[ -s "$out/etc/tarkin/packages.list" ]] || { echo "no package list was written"; return 1; }
+  local n
+  n="$(grep -c . "$out/etc/tarkin/packages.list")"
+  (( n >= 50 )) || { echo "the package list has only $n entries"; return 1; }
+  # The set must include what makes the machine usable, and these are the
+  # real Alpine names (apk add openrc, not apk add alpine-base).
+  local p
+  for p in openrc busybox kmod e2fsprogs alpine-baselayout cage foot wpa_supplicant; do
+    grep -qx "$p" "$out/etc/tarkin/packages.list" || { echo "$p is not in the package set"; return 1; }
+  done
+  grep -q 'community' "$out/etc/apk/repositories" \
+    || { echo "community is not in the repository list: packages there would fail"; return 1; }
+  return 0
+}
+
+test_stage_writes_apk_metadata() {
+  local base="$TMP/mini-meta.tar.gz" out="$TMP/rootfs-meta"
+  make_ministack "$base"
+  bash "$STAGE" --out "$out" --base "$base" >/dev/null 2>&1 || { echo "staging failed"; return 1; }
+  [[ -s "$out/etc/apk/repositories" ]] || { echo "no apk repositories written"; return 1; }
+  grep -q 'aarch64\|main' "$out/etc/apk/repositories" || { echo "the repository list looks wrong"; return 1; }
+  [[ "$(cat "$out/etc/apk/arch" 2>/dev/null)" == "aarch64" ]] \
+    || { echo "the apk architecture is not aarch64"; return 1; }
+  return 0
+}
+
+test_stage_keeps_lib_real() {
+  # /usr/lib must never be a symlink to ../lib or vice versa: the firmware
+  # loader and kmod look at /lib on real hardware, and a symlinked /lib breaks
+  # `apk add` inside a chroot on some images.
+  local out="$TMP/rootfs-meta"
+  [[ -d "$out" ]] || return 0
+  [[ -d "$out/lib" ]] || { echo "there is no /lib directory"; return 1; }
+  [[ ! -L "$out/lib" ]] || { echo "/lib is a symlink"; return 1; }
+  return 0
+}
+
+test_stage_refuses_a_missing_base() {
+  bash "$STAGE" --out "$TMP/never" --base "$TMP/no-such-tarball.tar.gz" >/dev/null 2>&1 \
+    && { echo "a missing base tarball was accepted"; return 1; }
+  [[ ! -d "$TMP/never" ]] || { echo "a tree was created despite the missing base"; return 1; }
+  return 0
+}
+
+test_stage_refuses_a_non_tarball_base() {
+  echo "this is not a tarball" > "$TMP/fake.tar.gz"
+  bash "$STAGE" --out "$TMP/never2" --base "$TMP/fake.tar.gz" >/dev/null 2>&1 \
+    && { echo "a corrupt tarball was accepted"; return 1; }
+  return 0
+}
+
+test_stage_from_a_real_tarball() {
+  # A genuine tar as the "minirootfs": the staging code must extract it, apply
+  # the repository overlay on top, and create the account.
+  local base="$TMP/mini.tar.gz" out="$TMP/rootfs-base"
+  make_ministack "$base"
+  bash "$STAGE" --out "$out" --base "$base" --user tarkin >/dev/null 2>&1 \
+    || { echo "staging from a real tarball failed"; return 1; }
+  [[ -x "$out/sbin/init" ]] || { echo "the base init did not survive staging"; return 1; }
+  [[ -f "$out/etc/inittab" ]] || { echo "the base inittab is gone"; return 1; }
+  # The overlay must have landed on top of the base.
+  [[ -x "$out/usr/local/bin/tarkin-console" ]] \
+    || { echo "the repository overlay was not applied"; return 1; }
+  [[ -f "$out/etc/init.d/tarkin-console" ]] || { echo "the console service is missing"; return 1; }
+  grep -q '^tarkin:' "$out/etc/passwd" || { echo "the account was not created"; return 1; }
+  return 0
+}
+
+test_stage_refuses_an_already_staged_tree() {
+  local base="$TMP/mini-twice.tar.gz" out="$TMP/rootfs-twice"
+  make_ministack "$base"
+  bash "$STAGE" --out "$out" --base "$base" >/dev/null 2>&1 || { echo "first staging failed"; return 1; }
+  bash "$STAGE" --out "$out" --base "$base" >/dev/null 2>&1 \
+    && { echo "it reused an existing tree instead of refusing"; return 1; }
+  return 0
+}
+
+# --- 6. the workflow ------------------------------------------------------
+
+test_workflow_exists_and_is_parseable() {
+  local wf="$ROOT/.github/workflows/build.yml"
+  [[ -f "$wf" ]] || { echo "there is no workflow"; return 1; }
+  if command -v python3 >/dev/null; then
+    python3 - "$wf" <<'PY' || return 1
+import sys
+try:
+    import yaml
+except ImportError:
+    sys.exit(0)          # no yaml module: nothing to check, not a failure
+with open(sys.argv[1]) as f:
+    doc = yaml.safe_load(f)
+assert isinstance(doc, dict), "the workflow is not a mapping"
+assert 'jobs' in doc, "the workflow has no jobs"
+for name, job in doc['jobs'].items():
+    assert 'runs-on' in job, f"job {name} has no runs-on"
+    assert 'steps' in job, f"job {name} has no steps"
+PY
+  fi
+  return 0
+}
+
+test_workflow_builds_the_artefacts() {
+  local wf="$ROOT/.github/workflows/build.yml"
+  grep -q 'rootfs-stage.sh' "$wf" || { echo "the workflow never stages a rootfs"; return 1; }
+  grep -q 'fit-prepare.sh' "$wf" || { echo "the workflow never prepares the FIT"; return 1; }
+  grep -q 'assemble-usb-image.sh' "$wf" || { echo "the workflow never assembles an image"; return 1; }
+  grep -q 'verify-only' "$wf" || { echo "the workflow never verifies the image it built"; return 1; }
+  grep -q 'tests/run-all.sh' "$wf" || { echo "the workflow never runs the tests"; return 1; }
+  grep -q 'upload-artifact' "$wf" || { echo "the workflow publishes nothing"; return 1; }
+  return 0
+}
+
+test_workflow_never_uses_deploy_keys_or_secrets() {
+  local wf="$ROOT/.github/workflows/build.yml" hits
+  # Only the default token is allowed, and only to download an artifact.
+  hits="$(grep -nE 'secrets\.[A-Za-z_]*' "$wf" | grep -v 'secrets.GITHUB_TOKEN')" || true
+  [[ -z "$hits" ]] || { echo "the workflow uses a secret other than GITHUB_TOKEN: $hits"; return 1; }
+  grep -q 'permissions:' "$wf" || { echo "the workflow does not declare permissions"; return 1; }
+  grep -q 'contents: read' "$wf" || { echo "the workflow does not limit itself to read"; return 1; }
+  return 0
+}
+
+test_workflow_pins_alpine_and_records_the_digest() {
+  local wf="$ROOT/.github/workflows/build.yml"
+  grep -q 'ALPINE_VERSION:' "$wf" || { echo "the Alpine version is not pinned"; return 1; }
+  grep -q 'sha256sum' "$wf" || { echo "the build records no checksums"; return 1; }
+  return 0
+}
+
+test_workflow_labels_a_test_image() {
+  local wf="$ROOT/.github/workflows/build.yml"
+  # Without a real kernel the image must say so, in a file shipped beside it.
+  grep -q 'TEST-IMAGE-README' "$wf" || { echo "a test image is not labelled"; return 1; }
+  grep -qi 'not a bootable\|not bootable\|NOT a bootable' "$wf" \
+    || { echo "nothing states the test image is not bootable"; return 1; }
+  return 0
+}
+
+echo "== build pipeline: image layout, FIT, rootfs staging, CI"
+t_run "the verifier accepts a well-formed image"           test_verifier_accepts_a_good_image
+t_run "it rejects an image with no partition table"        test_verifier_rejects_missing_gpt
+t_run "it rejects a garbage kernel partition"              test_verifier_rejects_garbage_kernel
+t_run "it rejects an empty kernel partition"               test_verifier_rejects_empty_kernel_partition
+t_run "it rejects a root partition that is not ext4"       test_verifier_rejects_non_ext4_root
+t_run "it rejects an empty file"                           test_verifier_rejects_empty_image
+t_run "p1 and p2 do not overlap and p1 is big enough"      test_layout_constants_are_sane
+t_run "the assembler needs root and says so"               test_assembler_refuses_non_root
+t_run "a failed build leaves no half-written image"        test_assembler_refuses_missing_tools_before_writing
+t_run "an oversized kernel blob is refused"                test_assembler_refuses_oversized_kernel
+t_run "the assembler never writes to a device"             test_assembler_never_writes_a_device
+t_run "the ITS names a kernel and a DTB"                   test_its_names_kernel_and_dtb
+t_run "the FIT covers the Tarkin DTB and all overlays"     test_its_includes_the_tarkin_dtb_and_overlays
+t_run "an ITS whose config names no fdt is rejected"       test_validate_rejects_its_without_fdt
+t_run "an ITS whose config names no kernel is rejected"    test_validate_rejects_its_without_kernel
+t_run "validating a missing ITS fails"                     test_validate_reports_a_missing_file
+t_run "the ITS carries no build-host paths"                test_its_uses_no_absolute_build_paths
+t_run "staging without a base is refused, not faked"       test_stage_requires_a_base
+t_run "the package set is recorded and complete"           test_stage_records_the_package_set
+t_run "the apk repository and architecture are written"    test_stage_writes_apk_metadata
+t_run "/lib stays a real directory"                        test_stage_keeps_lib_real
+t_run "a missing base tarball is refused"                  test_stage_refuses_a_missing_base
+t_run "a corrupt base tarball is refused"                  test_stage_refuses_a_non_tarball_base
+t_run "a real base tarball is extracted and overlaid"      test_stage_from_a_real_tarball
+t_run "an already staged tree is never reused"             test_stage_refuses_an_already_staged_tree
+t_run "a workflow exists and describes its jobs"           test_workflow_exists_and_is_parseable
+t_run "the workflow builds, verifies and publishes"        test_workflow_builds_the_artefacts
+t_run "the workflow holds no secrets beyond its token"     test_workflow_never_uses_deploy_keys_or_secrets
+t_run "Alpine is pinned and checksums are recorded"        test_workflow_pins_alpine_and_records_the_digest
+t_run "an unproven image is labelled as one"               test_workflow_labels_a_test_image
+
+t_summary

@@ -59,10 +59,6 @@ tarkin_is_tarkin_board() {
 }
 
 # tarkin_part <disk> <n> : /dev/sda + 2 -> /dev/sda2 ; /dev/mmcblk0 + 2 -> /dev/mmcblk0p2
-tarkin_part_name() {
-  local disk="$1" n="$2"
-  if [[ "$disk" =~ [0-9]$ ]]; then printf '%s%s\n' "$disk" "p$n"; else printf '%s%s\n' "$disk" "$n"; fi
-}
 
 # Size of a disk in bytes, empty if unknown.
 tarkin_disk_bytes() {
@@ -79,22 +75,21 @@ tarkin_human() {
 }
 
 # Is the device node a whole disk (not a partition)?
-tarkin_is_whole_disk() {
-  local dev="$1" name
-  name="$(basename "$dev")"
-  [[ -b "$dev" ]] || return 1
-  [[ -r "/sys/block/$name/dev" ]] || return 1
-  [[ -f "/sys/block/$name/partition" ]] && return 1
-  return 0
-}
-
-# Is this disk reached through a USB port? (internal eMMC never is)
-tarkin_is_usb_disk() {
-  local dev="$1" name link
-  name="$(basename "$dev")"
-  link="$(readlink -f "/sys/class/block/$name" 2>/dev/null)" || return 1
-  [[ "$link" == *"/usb"* ]]
-}
+# Disk identity (whole disk? which transport? partition naming?) is defined once,
+# in scripts/lib-target.sh. Both installers and every script that touches a disk
+# use that definition, so the USB installer and the eMMC installer cannot drift
+# into disagreeing about what "internal" means.
+# lib-target.sh includes this file in turn, so the include is guarded in both
+# directions. Without the guard, sourcing one from the other recurses until bash
+# gives up ("too many open files" or a stack overflow), which is a hard failure
+# that only shows up on the machine that has the disks.
+if [[ -z "${TARKIN_LIB_TARKIN_LOADED:-}" ]]; then
+  TARKIN_LIB_TARKIN_LOADED=1
+  if ! declare -F tarkin_is_whole_disk >/dev/null 2>&1; then
+    # shellcheck source=lib-target.sh
+    . "$(dirname "${BASH_SOURCE[0]}")/lib-target.sh"
+  fi
+fi
 
 # Refuses anything that is not a safe, whole, USB disk.
 tarkin_assert_safe_usb_disk() {

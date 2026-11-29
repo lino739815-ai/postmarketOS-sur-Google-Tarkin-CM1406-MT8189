@@ -45,6 +45,8 @@ SUITES=(
   "phase6:test-phase6.sh"
   "phase7:test-phase7.sh"
   "phase8:test-phase8.sh"
+  "phase9-emmc:test-phase9-emmc.sh"
+  "phase9-build:test-phase9-build.sh"
 )
 
 selected() {
