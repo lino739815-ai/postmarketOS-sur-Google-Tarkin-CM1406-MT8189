@@ -485,6 +485,25 @@ test_every_workflow_step_body_is_valid_shell() {
   return $bad
 }
 
+test_workflow_filters_the_package_list() {
+  # The list is a documented list, with a header and comments. It must not be
+  # word-split straight into apk, which reads each comment word as a package
+  # name ("no such package: expects,"). That is a real CI failure this test
+  # pins: a build that passes the raw file is refused.
+  local wf; wf="$(workflow_file)"
+  grep -q 'grep -vE .*packages.list' "$wf" \
+    || { echo "the workflow passes the package list without filtering comments"; return 1; }
+  # And the filter must actually remove the comments from a list like the one
+  # rootfs-stage.sh writes.
+  local list out
+  list="$TMP/pkgs-with-comments"
+  printf '# Packages this image expects, in install order.\n# Installed on the device by install/install-usb.sh (apk), not by CI:\nopenrc\nbusybox\n\n' > "$list"
+  out="$(grep -vE '^[[:space:]]*(#|$)' "$list" | xargs)"
+  [[ "$out" == "openrc busybox" ]] \
+    || { echo "the filter leaves '${out}' instead of the two package names"; return 1; }
+  return 0
+}
+
 test_workflow_builds_the_artefacts() {
   local wf; wf="$(workflow_file)"
   grep -q 'rootfs-stage.sh' "$wf" || { echo "the workflow never stages a rootfs"; return 1; }
@@ -573,6 +592,7 @@ t_run "an already staged tree is never reused"             test_stage_refuses_an
 t_run "the workflow has three stages, each waiting"        test_the_workflow_has_the_three_stages_in_order
 t_run "every workflow step body is valid shell"            test_every_workflow_step_body_is_valid_shell
 t_run "the workflow builds, verifies and publishes"        test_workflow_builds_the_artefacts
+t_run "the package list is filtered before apk"            test_workflow_filters_the_package_list
 t_run "the workflow holds no secrets beyond its token"     test_workflow_never_uses_deploy_keys_or_secrets
 t_run "Alpine is pinned and checksums are recorded"        test_workflow_pins_alpine_and_records_the_digest
 t_run "an unproven image is labelled as one"               test_workflow_labels_a_test_image

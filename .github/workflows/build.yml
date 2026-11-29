@@ -184,14 +184,20 @@ jobs:
           if [[ "$(head -c 4 /tmp/sbin/apk.static | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]]; then
             echo "::error::apk.static is not an ELF binary (mirror returned an error page?)"; exit 1
           fi
-          sudo /tmp/sbin/apk.static --root dist/rootfs --arch "$ALPINE_ARCH" \
+          # The package list is a documented list: it has a header and comments.
+          # Passing it through $(cat ...) turns every comment word into a package
+          # name, which apk reports as "no such package: expects," -- so the
+          # names are filtered first, and xargs passes each one as its own word.
+          grep -vE '^[[:space:]]*(#|$)' dist/rootfs/etc/tarkin/packages.list > /tmp/pkgs
+          echo "package names: $(wc -l < /tmp/pkgs)"
+          xargs -a /tmp/pkgs sudo /tmp/sbin/apk.static \
+            --root dist/rootfs --arch "$ALPINE_ARCH" \
             --repository "https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/main" \
             --repository "https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/community" \
             --keys-dir /etc/apk/keys --initdb --no-scripts --no-cache \
-            --allow-untrusted \
-            add $(cat dist/rootfs/etc/tarkin/packages.list)
+            --allow-untrusted add
           sudo chown -R "$(id -u):$(id -g)" dist/rootfs
-          echo "installed $(wc -l < dist/rootfs/etc/tarkin/packages.list) package names"
+          echo "installed $(du -sh dist/rootfs | cut -f1) of rootfs"
 
       - name: show the log on failure
         if: failure()
