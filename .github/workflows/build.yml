@@ -152,8 +152,21 @@ jobs:
           # changes with every apk-tools release.
           base="https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/main/x86_64"
           curl -fsSLo /tmp/APKINDEX.tar.gz "$base/APKINDEX.tar.gz"
-          tar -xzOf /tmp/APKINDEX.tar.gz APKINDEX | awk -v RS='' '/^P:apk-tools-static$/ { for (i=1;i<=NF;i++) if ($i ~ /^V:/) { sub(/^V:/,"",$i); print $i; exit } }' > /tmp/apkver
-          [[ -s /tmp/apkver ]] || { echo "::error::cannot resolve apk-tools-static from APKINDEX"; exit 1; }
+          # An APKINDEX record is a block of lines starting with C:, P:, V:, ...
+          # in that order, blocks separated by blank lines. The version is the
+          # line after the P: line, so the parse is line-oriented: find P:, then
+          # take the next V:. (Anchoring a paragraph regex on ^P: matches
+          # nothing, because the paragraph starts with C: -- which is how the
+          # first attempt failed.)
+          tar -xzOf /tmp/APKINDEX.tar.gz APKINDEX \
+            | awk '/^P:apk-tools-static$/ { want = 1; next } want && /^V:/ { sub(/^V:/, ""); print; exit }' \
+            > /tmp/apkver
+          if [[ ! -s /tmp/apkver ]]; then
+            echo "::error::cannot resolve apk-tools-static from APKINDEX"
+            echo "--- what the index actually contains near apk-tools:"
+            tar -xzOf /tmp/APKINDEX.tar.gz APKINDEX | grep -A2 -m3 '^P:apk-tools' || true
+            exit 1
+          fi
           echo "apk-tools-static $(cat /tmp/apkver)"
           curl -fsSLo /tmp/apk-tools-static.apk \
             "$base/apk-tools-static-$(cat /tmp/apkver).apk"
