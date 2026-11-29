@@ -17,13 +17,17 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/tarkin-kernel-test.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 SYNC="$ROOT/scripts/kernel-sync.sh"
 
-# A fake stick root with a module tree and firmware, so the helpers can run.
+# A stick root with the kernel set where the booted system reads it.
+#
+# This fixture used to be built at usr/lib/modules, i.e. derived from the
+# installer rather than from Alpine, so it could only ever agree with the bug.
+# It now follows alpinelinux/aports: /lib is a real directory.
 make_root() {
   local r="$1" ver="$2"
-  mkdir -p "$r/usr/lib/modules/$ver/kernel/drivers/net/wireless/mediatek" \
-           "$r/usr/lib/firmware/updates/mediatek/mt7925" "$r/etc/tarkin"
-  printf 'ko' > "$r/usr/lib/modules/$ver/kernel/drivers/net/wireless/mediatek/mt7925e.ko"
-  printf 'fw' > "$r/usr/lib/firmware/updates/mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin"
+  mkdir -p "$r/lib/modules/$ver/kernel/drivers/net/wireless/mediatek" \
+           "$r/lib/firmware/updates/mediatek/mt7925" "$r/etc/tarkin"
+  printf 'ko' > "$r/lib/modules/$ver/kernel/drivers/net/wireless/mediatek/mt7925e.ko"
+  printf 'fw' > "$r/lib/firmware/updates/mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin"
   printf '%s\n' "$ver" > "$r/etc/tarkin/kernel-release"
 }
 
@@ -33,7 +37,7 @@ test_manifest_is_deterministic() {
   tarkin_kernel_parts 6.6.147 "$TMP/m1" "$r"
   tarkin_kernel_parts 6.6.147 "$TMP/m2" "$r"
   cmp -s "$TMP/m1" "$TMP/m2" || { echo "two runs produced different manifests"; return 1; }
-  grep -q 'usr/lib/modules/6.6.147/kernel/drivers/net/wireless/mediatek/mt7925e.ko' "$TMP/m1" \
+  grep -q 'lib/modules/6.6.147/kernel/drivers/net/wireless/mediatek/mt7925e.ko' "$TMP/m1" \
     || { echo "the module is not in the manifest"; return 1; }
   # the format is fixed: sha256, size, path
   awk 'length($1) != 64 || $1 !~ /^[0-9a-f]+$/ || $3 == "" { exit 1 }' "$TMP/m1" \
@@ -44,7 +48,7 @@ test_manifest_detects_change() {
   local r="$TMP/r2"
   make_root "$r" 6.6.147
   tarkin_kernel_parts 6.6.147 "$TMP/base" "$r"
-  printf 'different' > "$r/usr/lib/firmware/updates/mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin"
+  printf 'different' > "$r/lib/firmware/updates/mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin"
   tarkin_kernel_parts 6.6.147 "$TMP/changed" "$r"
   if cmp -s "$TMP/base" "$TMP/changed"; then
     echo "a modified firmware file did not change the manifest"; return 1
@@ -76,8 +80,8 @@ test_firmware_helper() {
   local r="$TMP/r4"
   make_root "$r" 6.6.147
   tarkin_kernel_firmware_present "$r" >/dev/null 2>&1 && { echo "helper accepted missing firmware"; return 1; }
-  printf 'x' > "$r/usr/lib/firmware/updates/mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin"
-  printf 'x' > "$r/usr/lib/firmware/updates/mediatek/mt7925/BT_RAM_CODE_MT7925_1_1_hdr.bin"
+  printf 'x' > "$r/lib/firmware/updates/mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin"
+  printf 'x' > "$r/lib/firmware/updates/mediatek/mt7925/BT_RAM_CODE_MT7925_1_1_hdr.bin"
   tarkin_kernel_firmware_present "$r" >/dev/null 2>&1 || { echo "helper rejected a complete firmware set"; return 1; }
 }
 

@@ -53,8 +53,14 @@ mediatek/mt7925/BT_RAM_CODE_MT7925_1_1_hdr.bin
 "
 
 # Where the kernel pieces live once installed on the stick.
-TARKIN_MODULES_DIR="/usr/lib/modules"
-TARKIN_FIRMWARE_DIR="/usr/lib/firmware/updates"
+#
+# These two paths are defined ONCE, in lib-modules.sh, because they are not a
+# matter of taste: the kernel's firmware loader and Alpine's modprobe read
+# /lib/..., and Alpine is not usr-merged. See the header of that file for the
+# three sources (v6.6 firmware_loader/main.c, kmod meson.build,
+# alpine-baselayout) that fix them.
+# shellcheck source=lib-modules.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib-modules.sh"
 TARKIN_KERNEL_MANIFEST="/etc/tarkin/kernel-manifest"
 
 # tarkin_kernel_version: the kernel version of the running ChromeOS.
@@ -88,7 +94,7 @@ tarkin_kernel_summary() {
   [[ -f "$m" ]] || { echo "no manifest: $m"; return 1; }
   printf 'files: %s\n' "$(grep -c . "$m")"
   printf 'bytes: %s\n' "$(awk '{s += $2} END {print s + 0}' "$m")"
-  printf 'modules: %s\n' "$(grep -c "/lib/modules/\|/usr/lib/modules/" "$m" || true)"
+  printf 'modules: %s\n' "$(grep -c "/lib/modules/" "$m" || true)"
   printf 'firmware: %s\n' "$(grep -c "/firmware/" "$m" || true)"
 }
 

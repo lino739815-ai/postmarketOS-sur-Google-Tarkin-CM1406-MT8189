@@ -19,8 +19,8 @@ réinstallation.
 
 | Élément | Emplacement sur la clé | Pourquoi il doit être identique |
 |---|---|---|
-| Modules | `/usr/lib/modules/<version>/` | Un module d'une autre version ne se charge pas (`Unknown symbol`, ou pire : chargement silencieux d'un module incompatible). La version doit correspondre **exactement** à `uname -r`. |
-| Micrologiciels | `/usr/lib/firmware/updates/` | Le noyau cherche d'abord dans `updates/`, puis dans le dossier du paquet `linux-firmware`. Écrire dans `updates/` garantit que les blobs ChromeOS l'emportent sur ceux d'Alpine. |
+| Modules | `/lib/modules/<version>/` | Un module d'une autre version ne se charge pas (`Unknown symbol`, ou pire : chargement silencieux d'un module incompatible). La version doit correspondre **exactement** à `uname -r`. |
+| Micrologiciels | `/lib/firmware/updates/` | Le noyau cherche d'abord dans `updates/`, puis dans le dossier du paquet `linux-firmware`. Écrire dans `updates/` garantit que les blobs ChromeOS l'emportent sur ceux d'Alpine. |
 | Image FIT | partition 1 de la clé | Contient le noyau **et** le DTB de la carte **et** les DTBO. Changer le noyau sans re-signer cette image ne change rien au démarrage. |
 | Version | `/etc/tarkin/kernel-release` | Permet de refuser un démarrage sur des modules qui ne correspondent pas. |
 | Manifeste | `/etc/tarkin/kernel-manifest` | La liste `<sha256>  <taille>  <chemin>` qui rend la comparaison possible entre deux machines. |
@@ -84,11 +84,11 @@ sudo bash scripts/kernel-sync.sh --update    # copie modules + firmware, re-sign
 
 `--update` :
 
-1. supprime les arbres `/usr/lib/modules/*` dont la version n'est pas celle qui
+1. supprime les arbres `/lib/modules/*` dont la version n'est pas celle qui
    tourne — un arbre périmé fait croire à `depmod` qu'il existe des modules
    qu'aucun noyau ne sait charger ;
 2. copie `/lib/modules/<version>` **tel quel** ;
-3. copie `/lib/firmware/` dans `/usr/lib/firmware/updates/` ;
+3. copie `/lib/firmware/` dans `/lib/firmware/updates/` ;
 4. écrit `/etc/tarkin/kernel-release` et régénère le manifeste **depuis la clé**,
    pas depuis la machine hôte : le manifeste décrit donc ce qui est réellement
    parti sur la clé ;

@@ -241,7 +241,7 @@ rootfs/                       ce qui est copié sur la clé
   usr/local/bin/              tarkin-wifi, tarkin-diag, tarkin-console…
 
 tests/                        suite hors matériel (aucun droit root requis)
-  run-all.sh                  lance tout (15 suites)
+  run-all.sh                  lance tout (16 suites)
   test-structure.sh           arborescence, docs, UCM, services
   test-kernel-mainline.sh     slot p3, série, config, DTB, FIT, retours arrière
   test-sessions.sh            échelle graphique et verrou GL
@@ -279,6 +279,7 @@ docs/PHASE7-KERNEL-COMPATIBILITY.md  phase 7 : l'ensemble noyau, chemins, cmdlin
 docs/PHASE7-USB-LAYOUT.md     phase 7 : GPT, signature, drapeaux, remplacement de la rootfs
 docs/PHASE7-IMPLEMENTATION-PLAN.md  phase 7 : travaux W1-W7, verrous, risques
 docs/REPORT-PHASE7.md         rapport de phase 7 : décision A, défaut de chemin trouvé
+docs/REPORT-PHASE8.md         rapport de phase 8 : W1 corrigé, ensemble noyau vérifié
 docs/KERNEL.md                noyau, modules, firmware : mise à jour reproductible
 docs/NETWORK.md               Wi-Fi MT7925 et Bluetooth : pilotes, firmwares, choix de pile
 docs/AUDIO.md                 RT5650 : UCM, routage, diagnostics
@@ -303,7 +304,7 @@ sudo bash update.sh --check           # ce que « apk upgrade » changerait
 sudo bash update.sh                   # mettre à jour, noyau exclu
 
 # n'importe où, sans matériel
-bash tests/run-all.sh                 # 199 tests, aucun droit root
+bash tests/run-all.sh                 # 222 tests, aucun droit root
 ./build.sh --check                    # cohérence du dépôt
 ```
 

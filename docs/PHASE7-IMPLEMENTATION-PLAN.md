@@ -37,7 +37,14 @@ while `install/install-usb.sh:914-916` writes `$MNT/usr/lib/modules` and
 Ordered by dependency. Each item names its **gate** — the thing that must be
 true before the next one starts — and its **evidence** — how we know.
 
-### W1 — Fix the kernel-set path contract *(phase 8, blocking)*
+### W1 — Fix the kernel-set path contract *(DONE in phase 8)*
+
+> **Completed.** `scripts/lib-modules.sh` defines the paths once and installs
+> the set under `/lib`; the installer, `kernel-sync.sh`, the mainline module
+> installer and the checker all use it. `tests/test-phase8.sh` covers the
+> layout, the vermagic, the architecture, the depmod indexes, the dependency
+> closure and the firmware references against fixtures built from Alpine's real
+> layout. Kept below as the original specification.
 
 | | |
 | --- | --- |

@@ -7,6 +7,8 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib-chromeos.sh
 . "$HERE/lib-chromeos.sh"
+# shellcheck source=lib-modules.sh
+. "$HERE/lib-modules.sh"
 
 DEV=""
 FULL=0
@@ -72,11 +74,24 @@ if [[ -b "$part2" ]]; then
     echo "  usage: $(df -h "$MNT" | awk 'NR==2 {print $3 " of " $2 " (" $5 ")"}')"
     [[ -f "$MNT/etc/tarkin/version" ]] && echo "  built by: v$(cat "$MNT/etc/tarkin/version")"
     [[ -f "$MNT/etc/tarkin/console.env" ]] && echo "  console: $(tr '\n' ' ' < "$MNT/etc/tarkin/console.env")"
-    kver="$(cat "$MNT/etc/tarkin/kernel-release" 2>/dev/null || true)"
+    kver="$(tr -d ' \n' < "$MNT/etc/tarkin/kernel-release" 2>/dev/null || true)"
     [[ -n "$kver" ]] && echo "  kernel modules: $kver"
-    echo "  modules dirs  : $(ls "$MNT/lib/modules" 2>/dev/null | tr '\n' ' ')"
-    echo "  firmware      : $([[ -d "$MNT/lib/firmware/mediatek" ]] && echo present || echo MISSING)"
-    echo "  mt7925 fw     : $([[ -d "$MNT/lib/firmware/mediatek/mt7925" ]] && echo present || echo missing)"
+    echo "  modules dirs  : $(ls "$MNT$TARKIN_MODULES_DIR" 2>/dev/null | tr '\n' ' ')"
+    echo "  firmware      : $([[ -d "$MNT$TARKIN_FIRMWARE_DISTRO_DIR/mediatek" ]] && echo present || echo MISSING)"
+    echo "  mt7925 fw     : $([[ -d "$MNT$TARKIN_FIRMWARE_DIR/mediatek/mt7925" || -d "$MNT$TARKIN_FIRMWARE_DISTRO_DIR/mediatek/mt7925" ]] && echo present || echo missing)"
+    # The kernel set, checked the way the booted system will use it: layout
+    # (are the files where the loaders look?) then identity (is it the right
+    # build?) then firmware references. Read-only throughout.
+    if [[ -n "$kver" ]]; then
+      echo
+      echo "-- Kernel set (layout, identity, firmware references)"
+      TARKIN_VERIFY_RC=0
+      tarkin_verify_kernel_set "$MNT" "$kver" | sed 's/^/    /' || TARKIN_VERIFY_RC=1
+      if (( TARKIN_VERIFY_RC )); then
+        echo "    [PROBLEM] the kernel set is not usable as installed; see the lines above."
+      fi
+    fi
+    echo
     if [[ -x "$MNT/usr/bin/cage" && -x "$MNT/usr/bin/foot" ]]; then
       echo "  terminal      : present"
     else

@@ -3,6 +3,9 @@
 #
 # Usage:
 #   bash scripts/validate/boot-architecture.sh --fit  <its-or-json>
+#   bash scripts/validate/boot-architecture.sh --image <arm64-Image>
+#   bash scripts/validate/boot-architecture.sh --tools <none|lzma|lz4>
+#   bash scripts/validate/boot-architecture.sh --tree-modules <root> <release>
 #   bash scripts/validate/boot-architecture.sh --tree <directory>
 #   bash scripts/validate/boot-architecture.sh --docs [<repo-root>]
 #   bash scripts/validate/boot-architecture.sh --self-test
@@ -89,9 +92,11 @@ fit_check() {
           else printf "FAIL config %s has no fdt (depthcharge: \"config has no FDT, skipping\")\n", cname
           if ((p, "ramdisk") in prop) printf "INFO config %s declares a ramdisk (must be stored uncompressed)\n", cname
         }
-        if (p ~ /\/images\/[^\/]+$/ && ((p, "compression") in prop)) {
+        if (p ~ /\/images\/[^\/]+$/) {
           iname = p; sub(/.*\//, "", iname)
-          printf "COMP %s %s\n", iname, prop[p, "compression"]
+          if ((p, "compression") in prop) printf "COMP %s %s\n", iname, prop[p, "compression"]
+          if ((p, "type") in prop)        printf "TYPE %s %s\n", iname, prop[p, "type"]
+          if ((p, "data") in prop)        printf "DATALEN %s %d\n", iname, length(prop[p, "data"])
         }
       }
       if (!seen_cfg) printf "FAIL no configurations node: depthcharge ranks configs by compatible\n"
@@ -115,6 +120,17 @@ fit_check() {
           none|lzma|lz4) ok "image '$a' compression '$b' is supported by depthcharge" ;;
           *) bad "image '$a' compression '$b' is NOT supported by depthcharge (only none, lzma, lz4; gzip in particular is invalid)" ;;
         esac
+        ;;
+      TYPE)
+        case "$b" in
+          kernel|flat_dt|flat_dt_1|ramdisk) ok "image '$a' declares type '$b'" ;;
+          *) info "image '$a' declares type '$b' (depthcharge reads flat_dt only for the fdt)" ;;
+        esac
+        ;;
+      DATALEN)
+        # An empty data property is a FIT that names an image it does not carry:
+        # depthcharge would relocate zero bytes and jump into nothing.
+        if (( b > 0 )); then ok "image '$a' carries $b byte(s) of data"; else bad "image '$a' has an EMPTY data property"; fi
         ;;
     esac
   done <<<"$report"
@@ -197,6 +213,117 @@ tree_check() {
   fi
 
   return $(( FAILED > 0 ? 1 : 0 ))
+}
+
+# ---------------------------------------------------------------------------
+# 2b. kernel image contract
+#
+# The payload inside a FIT config is an arm64 Image, not a vmlinux: depthcharge
+# relocates it and jumps to the entry point. The header (arch/arm64/include/
+# asm/image.h) is enough to prove a file is one, without unpacking it:
+#   offset 0x38: magic "ARM\x64" (little endian 0x644d5241)
+#   offset 0x08: text_offset   (must be 0 for the arm64 Image format)
+#   offset 0x10: image_size
+#   offset 0x18: flags         (bit 3 = PE header present; bits 0-2 = endianness;
+#                               0x0a means "little endian, page size 4K")
+# A file that is not an Image cannot be put in a FIT config, whatever else is
+# right about it.
+# ---------------------------------------------------------------------------
+image_check() {
+  local f="$1"
+  [[ -f "$f" ]] || { echo "not a file: $f" >&2; return 3; }
+  local size
+  size="$(stat -c %s "$f")"
+  if (( size < 64 )); then
+    bad "file is $size byte(s): too small to hold an arm64 Image header"
+    return 1
+  fi
+
+  local magic
+  magic="$(dd if="$f" bs=1 skip=56 count=4 status=none 2>/dev/null | od -An -tx1 | tr -s ' ' | sed 's/^ //')"
+  if [[ "$magic" == "41 52 4d 64" ]]; then
+    ok "arm64 Image magic ARM\\x64 at offset 56"
+  else
+    bad "no arm64 Image magic at offset 56 (found '$magic'): this is not a bootable arm64 Image"
+    return 1
+  fi
+
+  local text_off
+  text_off="$(dd if="$f" bs=1 skip=8 count=8 status=none 2>/dev/null | od -An -tu8 | tr -d ' ')"
+  if [[ "$text_off" == "0" ]]; then
+    ok "text_offset = 0 (arm64 Image format)"
+  else
+    bad "text_offset = $text_off, expected 0 for the arm64 Image format"
+  fi
+
+  local img_size flags
+  img_size="$(dd if="$f" bs=1 skip=16 count=8 status=none 2>/dev/null | od -An -tu8 | tr -d ' ')"
+  flags="$(dd if="$f" bs=1 skip=24 count=8 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+  if [[ -n "$img_size" ]] && (( img_size <= size )); then
+    ok "image_size = $img_size <= file size $size"
+  else
+    bad "image_size ($img_size) exceeds the file size ($size)"
+  fi
+  if [[ "$flags" == "0a00000000000000" ]]; then
+    ok "header flags 0x0a (little endian, 4K pages)"
+  else
+    info "header flags 0x$flags (expected 0x0a for little endian / 4K pages)"
+  fi
+  return $(( FAILED > 0 ? 1 : 0 ))
+}
+
+# ---------------------------------------------------------------------------
+# 2c. what the boot needs besides the files
+#
+# depthcharge decodes exactly two compressed formats. If a FIT we are about to
+# build uses one of them, the tool that produces it must exist, or the build
+# fails halfway and looks like a kernel problem.
+# ---------------------------------------------------------------------------
+tools_check() {
+  local need="$1"
+  case "$need" in
+    lzma)
+      if command -v xz >/dev/null 2>&1; then ok "lzma payloads: xz is available"
+      else bad "lzma payloads requested but xz is missing: the FIT cannot be built"; fi ;;
+    lz4)
+      if command -v lz4 >/dev/null 2>&1; then ok "lz4 payloads: lz4 is available"
+      else bad "lz4 payloads requested but lz4 is missing: the FIT cannot be built"; fi ;;
+    none)
+      ok "uncompressed payloads need no extra tool" ;;
+    *)
+      bad "unknown compression '$need'" ;;
+  esac
+  return $(( FAILED > 0 ? 1 : 0 ))
+}
+
+# ---------------------------------------------------------------------------
+# 2d. module identity inside a tree (delegates to scripts/lib-modules.sh)
+#
+# The layout check above answers "are the files where the loaders look?".
+# This answers "is it the right build?" — vermagic, architecture, depmod
+# indexes, dependency closure and the firmware each module declares.
+# ---------------------------------------------------------------------------
+tree_modules_check() {
+  local root="${1:-}" rel="${2:-}"
+  if [[ -z "$root" || -z "$rel" ]]; then
+    echo "usage: --tree-modules <root> <release>" >&2
+    return 2
+  fi
+  [[ -d "$root" ]] || { echo "not a directory: $root" >&2; return 3; }
+  # shellcheck source=../lib-modules.sh
+  . "$HERE/../lib-modules.sh"
+  local line rc=0
+  while IFS= read -r line; do
+    case "$line" in
+      ok\ *)   ok "${line#ok   }" ;;
+      info\ *) info "${line#info }" ;;
+      fail\ *) bad "${line#fail }" ;;
+      *)        info "$line" ;;
+    esac
+  done < <(tarkin_verify_kernel_set "$root" "$rel" 2>&1) || true
+  # the helper's own exit status is what matters, not the loop's
+  tarkin_verify_kernel_set "$root" "$rel" >/dev/null 2>&1 || rc=1
+  return $rc
 }
 
 # ---------------------------------------------------------------------------
@@ -356,6 +483,9 @@ main() {
   case "$mode" in
     --fit)        fit_check "${1:-}" ;;
     --tree)       tree_check "${1:-}" ;;
+    --image)      image_check "${1:-}" ;;
+    --tools)      tools_check "${1:-none}" ;;
+    --tree-modules) tree_modules_check "${1:-}" "${2:-}" ;;
     --docs)       docs_check "${1:-$ROOT}" ;;
     --self-test)  self_test ;;
     -h|--help)    usage; exit 0 ;;

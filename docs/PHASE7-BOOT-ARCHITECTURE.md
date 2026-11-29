@@ -285,7 +285,14 @@ only when the pending usr-merge is run, which the package describes as future
 (`usr_merge_nag.sh`: *"The current system is not /usr-merged. In the future, the
 /usr-merge will be compulsory"*).
 
-**What our installer does today** (`install/install-usb.sh:914-916`):
+> **Status after phase 8: fixed.** The audit below is kept as written, because
+> it is the evidence that justified the change. The installer now installs the
+> set under `/lib` through `tarkin_install_kernel_set` in
+> `scripts/lib-modules.sh`, and `tests/test-phase8.sh` holds it there. See
+> `docs/REPORT-PHASE8.md`. The paragraph "Correction, and what it is not" at the
+> end of this section was the plan; phase 8 chose the first option it lists.
+
+**What our installer did before phase 8** (`install/install-usb.sh:914-916`):
 
 ```bash
 mkdir -p "$MNT/usr/lib/modules" "$MNT/usr/lib/firmware/updates"

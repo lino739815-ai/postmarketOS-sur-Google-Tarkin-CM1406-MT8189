@@ -113,7 +113,9 @@ h_firmware() {
   for f in mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin \
            mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin \
            mediatek/mt7925/BT_RAM_CODE_MT7925_1_1_hdr.bin; do
-    if [[ ! -s "/usr/lib/firmware/updates/$f" && ! -s "/lib/firmware/$f" ]]; then missing+=" $f"; fi
+    # /lib/firmware/updates first (searched first by the kernel), then the
+    # plain /lib/firmware copy. /usr/lib is NOT a search path in v6.6.
+    if [[ ! -s "/lib/firmware/updates/$f" && ! -s "/lib/firmware/$f" ]]; then missing+=" $f"; fi
   done
   [[ -z "$missing" ]] || { evidence "missing firmware:$missing"; return 1; }
   evidence "MT7925 blobs present"

@@ -17,7 +17,7 @@
 ┌──────────────────────────────▼────────────────────────────────────────┐
 │ ext4 root (label PMOS) — Alpine + postmarketOS                         │
 │   OpenRC → udev → seatd → tarkin-console (cage + foot)                 │
-│   modules and firmware copied from ChromeOS: /usr/lib/modules, /lib/…  │
+│   modules and firmware copied from ChromeOS: /lib/modules, /lib/firmware│
 └───────────────────────────────────────────────────────────────────────┘
 ```
 

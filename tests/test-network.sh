@@ -41,9 +41,11 @@ test_installer_writes_valid_config() {
 }
 
 test_firmware_path_precedence() {
-  # /usr/lib/firmware/updates is searched before the distro copy: that is why the
-  # ChromeOS blobs work even when the Alpine linux-firmware package also ships them.
-  assert_grep 'usr/lib/firmware/updates' "$INSTALLER" "the installer does not use the update path"
+  # /lib/firmware/updates is searched before the plain /lib/firmware copy: that is
+  # why the ChromeOS blobs win over the Alpine linux-firmware package's copies.
+  # The path is /lib, not /usr/lib: the kernel's firmware loader (v6.6
+  # drivers/base/firmware_loader/main.c, fw_path[]) does not read /usr/lib.
+  assert_grep '\$TARKIN_FIRMWARE_DIR' "$INSTALLER" "the installer does not use the update path"
   assert_grep 'WIFI_MT7925_PATCH_MCU_1_1_hdr.bin' "$INSTALLER" "the Wi-Fi MCU patch is not copied"
   assert_grep 'WIFI_RAM_CODE_MT7925_1_1.bin' "$INSTALLER" "the Wi-Fi RAM code is not copied"
   assert_grep 'BT_RAM_CODE_MT7925_1_1_hdr.bin' "$INSTALLER" "the Bluetooth firmware is not copied"

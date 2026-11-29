@@ -39,6 +39,8 @@ CMDLINE='console= loglevel=7 init=/sbin/init root=PARTUUID=%U/PARTNROFF=1 rootwa
 . "$REPO_ROOT/scripts/lib-chromeos.sh"
 # shellcheck source=../scripts/lib-tarkin.sh
 . "$REPO_ROOT/scripts/lib-tarkin.sh"
+# shellcheck source=../scripts/lib-modules.sh
+. "$REPO_ROOT/scripts/lib-modules.sh"
 # shellcheck source=../packages/manifest.sh
 . "$REPO_ROOT/packages/manifest.sh"
 
@@ -911,14 +913,17 @@ if [[ "$(state_get MODULES_KVER)" == "$KVER" ]]; then
   echo "== [resume] ChromeOS kernel modules ($KVER) and firmware already copied."
 else
   echo "== Copying ChromeOS kernel modules ($KVER) and firmware..."
-  mkdir -p "$MNT/usr/lib/modules" "$MNT/usr/lib/firmware/updates"
-  cp -a "/lib/modules/$KVER" "$MNT/usr/lib/modules/"
-  cp -a /lib/firmware/. "$MNT/usr/lib/firmware/updates/"
+  # /lib, not /usr/lib. The kernel's firmware loader (v6.6
+  # drivers/base/firmware_loader/main.c) searches /lib/firmware/... and nothing
+  # under /usr/lib, and Alpine's modprobe reads /lib/modules only because
+  # alpine-baselayout installs /lib as a real directory (Alpine is not
+  # usr-merged). lib-modules.sh holds the single definition of both paths.
+  tarkin_install_kernel_set "$MNT" "$KVER" || die "The kernel set could not be installed under /lib."
   sync
   state_set MODULES_KVER "$KVER"
 fi
 
-FW_DIR="$MNT/usr/lib/firmware/updates/mediatek/mt7925"
+FW_DIR="$MNT$TARKIN_FIRMWARE_DIR/mediatek/mt7925"
 mkdir -p "$FW_DIR"
 FW_URL="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mediatek/mt7925"
 for blob in WIFI_MT7925_PATCH_MCU_1_1_hdr.bin WIFI_RAM_CODE_MT7925_1_1.bin BT_RAM_CODE_MT7925_1_1_hdr.bin; do
