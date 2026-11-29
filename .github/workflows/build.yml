@@ -159,13 +159,16 @@ jobs:
           # take the next V:. (Anchoring a paragraph regex on ^P: matches
           # nothing, because the paragraph starts with C: -- which is how the
           # first attempt failed.)
-          tar -xzOf /tmp/APKINDEX.tar.gz APKINDEX \
-            | awk '/^P:apk-tools-static$/ { want = 1; next } want && /^V:/ { sub(/^V:/, ""); print; exit }' \
-            > /tmp/apkver
+          # Extracted to a file first: `awk ... exit` closes the pipe, and with
+          # `set -o pipefail` tar's SIGPIPE then fails the whole step even though
+          # the version was found.
+          tar -xzf /tmp/APKINDEX.tar.gz -C /tmp APKINDEX
+          awk '/^P:apk-tools-static$/ { want = 1; next } want && /^V:/ { sub(/^V:/, ""); print; exit }' \
+            /tmp/APKINDEX > /tmp/apkver
           if [[ ! -s /tmp/apkver ]]; then
             echo "::error::cannot resolve apk-tools-static from APKINDEX"
             echo "--- what the index actually contains near apk-tools:"
-            tar -xzOf /tmp/APKINDEX.tar.gz APKINDEX | grep -A2 -m3 '^P:apk-tools' || true
+            grep -A2 -m3 '^P:apk-tools' /tmp/APKINDEX || true
             exit 1
           fi
           echo "apk-tools-static $(cat /tmp/apkver)"
