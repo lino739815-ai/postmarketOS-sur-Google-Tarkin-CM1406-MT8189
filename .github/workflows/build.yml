@@ -218,6 +218,7 @@ jobs:
       - name: validate the rootfs
         run: |
           set -euo pipefail
+          exec > >(tee -a /tmp/step.log) 2>&1
           fail=0
           chk() { if eval "$2"; then echo "  [ok]   $1"; else echo "  [FAIL] $1"; fail=1; fi; }
           chk "init exists"              '[[ -x dist/rootfs/sbin/init || -x dist/rootfs/usr/sbin/init || -x dist/rootfs/init ]]'
