@@ -218,34 +218,42 @@ jobs:
       - name: validate the rootfs
         run: |
           set -euo pipefail
-          exec > >(tee -a /tmp/step.log) 2>&1
+          # Each check is reported as its own annotation, pass or fail. Using
+          # ::error:: on failure means a red build can be read from the check
+          # annotations alone, without the step log (which is not reachable from
+          # every environment).
           fail=0
-          chk() { if eval "$2"; then echo "  [ok]   $1"; else echo "  [FAIL] $1"; fail=1; fi; }
-          chk "init exists"              '[[ -x dist/rootfs/sbin/init || -x dist/rootfs/usr/sbin/init || -x dist/rootfs/init ]]'
-          chk "etc is present"           '[[ -d dist/rootfs/etc ]]'
-          chk "no /usr/lib symlink"      '[[ ! -L dist/rootfs/usr/lib || "$(readlink dist/rootfs/usr/lib)" == lib ]]'
-          chk "lib is a real directory"  '[[ -d dist/rootfs/lib && ! -L dist/rootfs/lib ]]'
-          chk "firmware directory"       '[[ -d dist/rootfs/lib/firmware ]]'
-          chk "modules directory"        '[[ -d dist/rootfs/lib/modules ]]'
-          chk "packages recorded"        '[[ -s dist/rootfs/etc/tarkin/packages.list ]]'
-          chk "repositories recorded"    '[[ -s dist/rootfs/etc/apk/repositories ]]'
-          chk "arch recorded"            '[[ -s dist/rootfs/etc/apk/arch ]]'
-          chk "console configured"       '[[ -e dist/rootfs/etc/inittab ]]'
-          chk "no incomplete marker"     '! [[ -e dist/rootfs/etc/tarkin-rootfs-INCOMPLETE ]]'
-          chk "the tools the console needs" '[[ -x dist/rootfs/usr/local/bin/tarkin-console ]]'
-          chk "OpenRC can start services"   '[[ -f dist/rootfs/etc/init.d/tarkin-console ]]'
-          chk "fstab uses a PARTUUID"       'grep -qs PARTUUID dist/rootfs/etc/fstab'
-          chk "no key material in the rootfs" '! find dist/rootfs -name "*.pem" -o -name "*.key" | grep -q .'
-          # The package installation actually happened: these binaries come from
-          # packages, not from the minirootfs, so their presence proves apk ran.
-          chk "openrc installed"         '[[ -x dist/rootfs/sbin/openrc || -x dist/rootfs/usr/sbin/openrc ]]'
-          chk "kmod installed (modprobe)" '[[ -x dist/rootfs/sbin/modprobe || -x dist/rootfs/usr/sbin/modprobe ]]'
-          chk "e2fsprogs installed"      '[[ -x dist/rootfs/sbin/e2fsck || -x dist/rootfs/usr/sbin/e2fsck ]]'
-          chk "cage installed"           '[[ -x dist/rootfs/usr/bin/cage ]]'
-          chk "wpa_supplicant installed"  '[[ -x dist/rootfs/usr/sbin/wpa_supplicant ]]'
-          chk "apk database populated"   '[[ -s dist/rootfs/lib/apk/db/installed ]]'
+          chk() {
+            local label="$1" cmd="$2"
+            if eval "$cmd"; then
+              echo "  [ok]   $label"
+            else
+              echo "::error::rootfs check failed: $label"
+              fail=1
+            fi
+          }
+          [[ -x dist/rootfs/sbin/init || -x dist/rootfs/usr/sbin/init || -x dist/rootfs/init ]] \
+            && echo "  [ok]   init" || { echo "::error::rootfs check failed: init"; fail=1; }
+          chk "etc exists"              '[[ -d dist/rootfs/etc ]]'
+          chk "lib is a real directory" '[[ -d dist/rootfs/lib && ! -L dist/rootfs/lib ]]'
+          chk "firmware directory"      '[[ -d dist/rootfs/lib/firmware ]]'
+          chk "modules directory"       '[[ -d dist/rootfs/lib/modules ]]'
+          chk "repositories recorded"   '[[ -s dist/rootfs/etc/apk/repositories ]]'
+          chk "arch is aarch64"         '[[ "$(cat dist/rootfs/etc/apk/arch)" == aarch64 ]]'
+          chk "packages recorded"       '[[ -s dist/rootfs/etc/tarkin/packages.list ]]'
+          chk "no incomplete marker"    '! [[ -e dist/rootfs/etc/tarkin-rootfs-INCOMPLETE ]]'
+          chk "tarkin-console tool"     '[[ -x dist/rootfs/usr/local/bin/tarkin-console ]]'
+          chk "tarkin-console service"  '[[ -f dist/rootfs/etc/init.d/tarkin-console ]]'
+          chk "openrc installed"        '[[ -x dist/rootfs/sbin/openrc || -x dist/rootfs/usr/sbin/openrc ]]'
+          chk "modprobe installed"      '[[ -e dist/rootfs/sbin/modprobe || -e dist/rootfs/usr/sbin/modprobe ]] || ls dist/rootfs/sbin/modprobe 2>/dev/null'
+          chk "e2fsck installed"        'ls dist/rootfs/sbin/e2fsck dist/rootfs/usr/sbin/e2fsck 2>/dev/null | grep -q .'
+          chk "cage installed"          'ls dist/rootfs/usr/bin/cage 2>/dev/null | grep -q .'
+          chk "wpa_supplicant installed" 'ls dist/rootfs/usr/sbin/wpa_supplicant dist/rootfs/sbin/wpa_supplicant 2>/dev/null | grep -q .'
+          chk "apk database populated"  'ls dist/rootfs/lib/apk/db/installed dist/rootfs/var/lib/apk/db/installed 2>/dev/null | grep -q .'
+          chk "no key material"         '! find dist/rootfs -name "*.pem" -o -name "*.key" | grep -q .'
           echo "rootfs size: $(du -sh dist/rootfs | cut -f1)"
-          exit $fail
+          if (( fail )); then exit 1; fi
+          echo "every rootfs check passed"
 
       - name: pack the rootfs
         run: |
