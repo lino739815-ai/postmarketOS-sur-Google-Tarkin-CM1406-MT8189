@@ -113,7 +113,7 @@ Nouveau, `scripts/lib-kernel.sh` + `scripts/kernel-sync.sh` :
 |---|---|---|
 | `--manifest` | ChromeOS | enregistre `<sha256> <taille> <chemin>` trié en `LC_ALL=C`, chemins relatifs : deux machines produisent des manifestes comparables octet pour octet |
 | `--diff` | ChromeOS | ce que `--update` changerait : fichiers nouveaux, tailles différentes, version de modules périmée |
-| `--update` | ChromeOS | supprime les arbres `/usr/lib/modules/*` périmés, copie la version courante, copie les firmwares dans `usr/lib/firmware/updates/` (prioritaire), écrit `/etc/tarkin/kernel-release`, régénère le manifeste **depuis la clé**, puis re-signe via `repair-boot.sh --kernel-only` |
+| `--update` | ChromeOS | supprime les arbres `/lib/modules/*` périmés, copie la version courante, copie les firmwares dans `/lib/firmware/updates/` (prioritaire), écrit `/etc/tarkin/kernel-release`, régénère le manifeste **depuis la clé**, puis re-signe via `repair-boot.sh --kernel-only` |
 | `--verify` | clé ou ChromeOS | version, modules et firmwares indispensables, puis SHA-256 fichier par fichier ; `--stick /dev/sdX` monte la partition 2 **en lecture seule** |
 
 Modules indispensables (liste partagée avec les tests) : `mt7925e`, `mtk_drm`,
@@ -143,7 +143,7 @@ Comparaison avec le projet Arch, puis corrections de ce qui était réellement f
 | Élément | Phase 1 | Phase 2 |
 |---|---|---|
 | Chipset | MT7925 (PCIe) | confirmé : `mt7925e`, MediaTek MT7925, Wi-Fi 6E |
-| Firmware | copié « quelque part dans `/lib/firmware` » | copié dans `usr/lib/firmware/updates/mediatek/mt7925/`, chemin **prioritaire** sur le paquet Alpine |
+| Firmware | copié « quelque part dans `/lib/firmware` » | copié dans `/lib/firmware/updates/mediatek/mt7925/`, chemin **prioritaire** sur le paquet Alpine |
 | Interface | `wlan0` supposé | `net.ifnames=0` vérifié dans la ligne de commande noyau, `wlan0` partout (test) |
 | Secret Wi-Fi | clair possible | `wpa_passphrase` + `umask 077` + `chmod 600`, test qui refuse un `psk=` en clair |
 | Pile réseau | `wpa_supplicant` + `dhcpcd` | idem **par défaut** ; `--network nm` installe NetworkManager et **retire** les deux autres du runlevel (jamais les deux) |

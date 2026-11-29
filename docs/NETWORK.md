@@ -15,7 +15,7 @@ ChromeOS kernel configuration, not from a model name.
 | Antenna kill switches | `WIFI_KILL_1V8_L` (GPIO 146), `BT_KILL_1V8_L` (GPIO 145) | Tarkin DTS |
 
 The installer copies `/lib/firmware` from the running ChromeOS into
-`/usr/lib/firmware/updates/` (the search path that takes precedence over the
+`/lib/firmware/updates/` (the search path that takes precedence over the
 distribution's firmware), so the blobs always match the kernel in use. Any
 missing `mt7925` blob is then fetched from `linux-firmware` on kernel.org; a
 failure there is reported and does not abort the install.
@@ -99,7 +99,7 @@ bluetoothctl scan on           # then: pair <MAC>, connect <MAC>
 
 If `bluetoothctl show` prints no controller, the usual causes are, in order: the
 `BT_KILL_1V8_L` GPIO still asserted by the EC, `BT_RAM_CODE_MT7925_1_1_hdr.bin`
-missing from `/usr/lib/firmware/updates/mediatek/mt7925/`, or `btusb` not loaded.
+missing from `/lib/firmware/updates/mediatek/mt7925/`, or `btusb` not loaded.
 All three are visible in `sudo tarkin-diag`.
 
 ## 5. What this project does not do

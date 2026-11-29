@@ -85,7 +85,7 @@ sudo bash scripts/set-cmdline.sh --reset
 - ext4, label `PMOS`, no separate `/boot`, no LVM, no encryption.
 - `/etc/fstab` has one line: `PARTUUID=<p2> / ext4 defaults,noatime 0 1`.
 - Kernel modules and firmware come from ChromeOS and land in
-  `/usr/lib/modules/<uname -r>` and `/usr/lib/firmware/updates/`. **They must
+  `/lib/modules/<uname -r>` and `/lib/firmware/updates/`. **They must
   match the kernel exactly**: the kernel is not rebuilt, so its modules cannot be
   replaced by an `apk` upgrade. `apk` is told to leave the kernel alone.
 

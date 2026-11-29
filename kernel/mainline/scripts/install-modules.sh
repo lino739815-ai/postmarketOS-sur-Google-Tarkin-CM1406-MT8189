@@ -4,8 +4,10 @@
 #   sudo bash install-modules.sh --stick /dev/sdX --moddir /path/to/modroot
 #   sudo bash install-modules.sh --mount /mnt/tarkin   --moddir /path/to/modroot
 #
-# The modules of the mainline kernel land in /usr/lib/modules/<release>/ next to
-# the ChromeOS ones. That is safe because the releases differ
+# The modules of the mainline kernel land in /lib/modules/<release>/ next to
+# the ChromeOS ones. /lib, not /usr/lib: Alpine is not usr-merged, and modprobe
+# reads /lib/modules only (see scripts/lib-modules.sh). That is safe because the
+# releases differ
 # (e.g. 7.3.0-rc6 vs 6.6.147), but it is only safe as long as nothing removes
 # the ChromeOS tree: kernel-sync.sh does exactly that (it prunes every release
 # that is not the running one), so the two tools must not be used blind.
@@ -78,20 +80,20 @@ say "Installing modules for $REL"
 if [[ "$REL" == "$CHROMEOS_REL" ]]; then
   die "release $REL is the ChromeOS kernel's own release: this would overwrite it."
 fi
-if [[ -d "$MNT/usr/lib/modules/$REL" ]]; then
+if [[ -d "$MNT/lib/modules/$REL" ]]; then
   info "replacing the existing $REL tree (same release, newer build)"
   if (( ! YES )); then
-    printf '   Overwrite /usr/lib/modules/%s on the stick? [y/N] ' "$REL"
+    printf '   Overwrite /lib/modules/%s on the stick? [y/N] ' "$REL"
     read -r a
     [[ "$a" == y || "$a" == Y ]] || die "aborted."
   fi
-  rm -rf "$MNT/usr/lib/modules/$REL"
+  rm -rf "$MNT/lib/modules/$REL"
 fi
-mkdir -p "$MNT/usr/lib/modules"
-cp -a "$MODDIR/lib/modules/$REL" "$MNT/usr/lib/modules/"
+mkdir -p "$MNT/lib/modules"
+cp -a "$MODDIR/lib/modules/$REL" "$MNT/lib/modules/"
 # The symlinks point into a build tree that does not exist on the stick.
-rm -f "$MNT/usr/lib/modules/$REL/build" "$MNT/usr/lib/modules/$REL/source"
-chown -R 0:0 "$MNT/usr/lib/modules/$REL"
+rm -f "$MNT/lib/modules/$REL/build" "$MNT/lib/modules/$REL/source"
+chown -R 0:0 "$MNT/lib/modules/$REL"
 
 say "Running depmod inside the stick"
 if command -v chroot >/dev/null 2>&1 && [[ -x "$MNT/sbin/depmod" || -x "$MNT/usr/sbin/depmod" ]]; then

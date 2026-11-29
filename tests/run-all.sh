@@ -43,6 +43,8 @@ SUITES=(
   "mainline-phase4:test-mainline-phase4.sh"
   "sessions:test-sessions.sh"
   "phase6:test-phase6.sh"
+  "phase7:test-phase7.sh"
+  "phase8:test-phase8.sh"
 )
 
 selected() {

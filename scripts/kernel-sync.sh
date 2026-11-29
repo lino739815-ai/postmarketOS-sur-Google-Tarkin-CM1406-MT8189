@@ -55,7 +55,7 @@ die()  { printf '[-] %s\n' "$*" >&2; exit 1; }
 
 # When verifying on the stick itself, 'uname -r' is the version to look for.
 ON_STICK=0
-if [[ -f /etc/tarkin/kernel-release && -d /usr/lib/modules ]]; then
+if [[ -f /etc/tarkin/kernel-release && -d "$TARKIN_MODULES_DIR" ]]; then
   [[ "$(tr -d ' \n' < /etc/tarkin/kernel-release 2>/dev/null)" == "$(uname -r)" ]] && ON_STICK=1
 fi
 
@@ -126,7 +126,7 @@ do_verify() {
   local path_on_disk=""
   [[ -n "$ROOT" ]] && path_on_disk="$ROOT"
   # 1) the modules directory must exist for that version
-  if [[ -d "${path_on_disk}/usr/lib/modules/$ver" || -d "${path_on_disk}/lib/modules/$ver" ]]; then
+  if [[ -d "${path_on_disk}$TARKIN_MODULES_DIR/$ver" ]]; then
     log "   [ok]   modules for $ver are present"
   else
     warn "   [FAIL] modules for $ver are missing"
@@ -234,7 +234,7 @@ do_update() {
   # is stale (an older ChromeOS release) and is pruned.
   local old base keep=""
   [[ -f "$target/etc/tarkin/mainline-releases" ]] && keep=" $(tr '\n' ' ' < "$target/etc/tarkin/mainline-releases") "
-  for old in "$target/usr/lib/modules"/* "$target/lib/modules"/*; do
+  for old in "$target$TARKIN_MODULES_DIR"/*; do
     [[ -d "$old" ]] || continue
     base="$(basename "$old")"
     [[ "$base" == "$ver" ]] && continue
@@ -245,13 +245,13 @@ do_update() {
     log "   removing stale module tree: ${old#"$target"}"
     rm -rf "$old"
   done
-  mkdir -p "$target/usr/lib/modules" "$target$TARKIN_FIRMWARE_DIR"
-  # 2) modules, exactly as ChromeOS has them
-  rm -rf "$target/usr/lib/modules/$ver"
-  cp -a "/lib/modules/$ver" "$target/usr/lib/modules/"
-  # 3) firmware into the update path (it takes precedence over the distro's copy)
-  rm -rf "$target$TARKIN_FIRMWARE_DIR/mediatek"
-  cp -a /lib/firmware/. "$target$TARKIN_FIRMWARE_DIR/"
+  # 2) modules and firmware, through the one function that knows where they
+  #    belong (/lib, never /usr/lib) and verifies vermagic while copying.
+  #    Other release trees were pruned above or belong to the experimental
+  #    mainline kernel, which TARKIN_INSTALL_KEEP_OLD preserves.
+  TARKIN_INSTALL_KEEP_OLD=1 \
+    tarkin_install_kernel_set "$target" "$ver" /lib/modules /lib/firmware \
+    || die "the kernel set could not be installed under $TARKIN_MODULES_DIR"
   # 4) version and manifest, written from what is now actually on the stick
   printf '%s\n' "$ver" > "$target/etc/tarkin/kernel-release"
   chmod 644 "$target/etc/tarkin/kernel-release"
