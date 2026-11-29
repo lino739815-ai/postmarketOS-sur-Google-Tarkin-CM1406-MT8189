@@ -1,0 +1,1121 @@
+#!/bin/bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TARKIN_VERSION="$(cat "$REPO_ROOT/VERSION" 2>/dev/null || echo unknown)"
+
+DEV=""
+PMOS_SOURCE="${PMOS_ARCHIVE:-}"
+PMOS_CUSTOM=0
+KEYMAP_ARG=""
+[[ -n "${KEYMAP:-}" ]] && KEYMAP_ARG="$KEYMAP"
+KEYMAP=""
+USER_PASS=""
+WIFI_SSID="${WIFI_SSID:-}"
+WIFI_PASS="${WIFI_PASS:-}"
+MNT="/usr/local/tarkin_pmos_root"
+WORK="/var/tmp"
+STATE_DIR="${TARKIN_STATE_DIR:-/var/tmp/tarkin-install}"
+STATE="$STATE_DIR/state"
+DL_DIR="$STATE_DIR/download"
+LOG="$WORK/tarkin-install.log"
+KERNEL_TMP_DIR=""
+RESUME=0
+RESUMING=0
+DRY_RUN=0
+RESUMABLE=0
+PASS_MIN=8
+
+CMDLINE='console= loglevel=7 init=/sbin/init root=PARTUUID=%U/PARTNROFF=1 rootwait rw noinitrd net.ifnames=0 lsm=capability,landlock,yama,bpf cpuidle.governor=teo irqchip.gicv3_pseudo_nmi=1'
+
+# shellcheck source=../scripts/lib-chromeos.sh
+. "$REPO_ROOT/scripts/lib-chromeos.sh"
+
+SAVED_SYSCTL=()
+save_sysctl() {
+  local f
+  for f in kernel/panic kernel/panic_on_oops kernel/panic_on_warn kernel/softlockup_panic \
+           kernel/hung_task_panic kernel/watchdog vm/dirty_bytes vm/dirty_background_bytes \
+           vm/dirty_ratio vm/dirty_background_ratio vm/swappiness vm/overcommit_memory; do
+    [[ -r /proc/sys/$f ]] && SAVED_SYSCTL+=("$f=$(cat /proc/sys/$f)")
+  done
+}
+restore_sysctl() {
+  local kv f v
+  for kv in "${SAVED_SYSCTL[@]:-}"; do
+    [[ -n "$kv" ]] || continue
+    f="${kv%%=*}"; v="${kv#*=}"
+    [[ "$(cat /proc/sys/$f 2>/dev/null)" == "$v" ]] || { echo "[i] restoring $f=$v" >&2; echo "$v" > /proc/sys/$f 2>/dev/null || true; }
+  done
+}
+throttle_writeback() {
+  echo 0 > /proc/sys/vm/dirty_bytes 2>/dev/null || true
+  echo 8388608  > /proc/sys/vm/dirty_background_bytes 2>/dev/null || true
+  echo 33554432 > /proc/sys/vm/dirty_bytes 2>/dev/null || true
+}
+in_chroot() {
+  unshare --mount --pid --fork --propagation private bash -c '
+    set -e
+    M="$1"; shift
+    mkdir -p "$M/proc" "$M/sys" "$M/dev" "$M/tmp"
+    mount -t proc proc "$M/proc"
+    for x in sys sysrq-trigger; do
+      mount --bind "$M/proc/$x" "$M/proc/$x"
+      mount -o remount,bind,ro "$M/proc/$x"
+    done
+    mount --rbind /sys "$M/sys"
+    mount -o remount,bind,ro "$M/sys" 2>/dev/null || true
+    mount --rbind /dev "$M/dev"
+    mount -t tmpfs tmpfs "$M/tmp"
+    exec chroot "$M" /usr/bin/env -i \
+      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+      HOME=/root TERM=dumb LANG=C "$@"
+  ' _ "$MNT" "$@"
+}
+
+# in_chroot_stdin <here-string> command... : same, with stdin forwarded
+in_chroot_stdin() {
+  local data="$1"; shift
+  printf '%s' "$data" | in_chroot "$@"
+}
+
+state_get() {
+  [[ -f "$STATE" ]] || return 0
+  awk -v k="$1" 'index($0, k "=") == 1 { v = substr($0, length(k) + 2) } END { if (v != "") print v }' "$STATE"
+}
+state_set() {
+  mkdir -p "$STATE_DIR"
+  local tmp="$STATE.tmp"
+  if [[ -f "$STATE" ]]; then
+    awk -v k="$1" 'index($0, k "=") != 1' "$STATE" > "$tmp"
+  else
+    : > "$tmp"
+  fi
+  printf '%s=%s\n' "$1" "$2" >> "$tmp"
+  mv -f "$tmp" "$STATE"
+  sync "$STATE" 2>/dev/null || sync
+}
+state_del() {
+  [[ -f "$STATE" ]] || return 0
+  local k tmp="$STATE.tmp"
+  cp "$STATE" "$tmp"
+  for k in "$@"; do
+    awk -v k="$k" 'index($0, k "=") != 1' "$tmp" > "$tmp.2" && mv -f "$tmp.2" "$tmp"
+  done
+  mv -f "$tmp" "$STATE"
+}
+step_done() { [[ "$(state_get "STEP_$1")" == "done" ]]; }
+mark_done() { state_set "STEP_$1" "done"; echo "   [step '$1' recorded as done]"; }
+STICK_STEPS=(STEP_partition STEP_extract STEP_packages STEP_password STEP_wifi STEP_complete MODULES_KVER STICK_PARTUUID KEYMAP)
+FS_STEPS=(STEP_extract STEP_packages STEP_password STEP_wifi STEP_complete MODULES_KVER)
+
+cleanup() {
+  local rc=$?
+  restore_sysctl
+  for d in tmp dev sys proc; do
+    mountpoint -q "$MNT/$d" 2>/dev/null && umount "$MNT/$d" 2>/dev/null || true
+  done
+  if mountpoint -q "$MNT" 2>/dev/null; then
+    umount "$MNT" || true
+  fi
+  rmdir "$MNT" 2>/dev/null || true
+  [[ -z "$KERNEL_TMP_DIR" ]] || rm -rf "$KERNEL_TMP_DIR"
+  if (( rc != 0 && RESUMABLE )); then
+    cat >&2 <<EOF
+
+[-] The install stopped before the end (exit code $rc). What is already done is kept.
+    Fix the problem shown above, keep the same stick plugged in, then run the same command again:
+        sudo bash install.sh
+    It offers to resume where it stopped. Full log: $LOG
+EOF
+  fi
+}
+trap cleanup EXIT
+trap 'echo "[-] Error on line $LINENO (exit $?): $BASH_COMMAND" >&2' ERR
+
+die() { echo "[-] $*" >&2; exit 1; }
+CURL_OPTS=(--fail --location --show-error --connect-timeout 20 --retry 3 --retry-delay 3 --speed-time 45 --speed-limit 2000)
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --pmos|-p)     PMOS_SOURCE="${2:?missing value for $1}"; PMOS_CUSTOM=1; shift 2 ;;
+    --keymap|-k)    KEYMAP_ARG="${2:?missing value for $1}"; shift 2 ;;
+    --wifi-ssid|-s) WIFI_SSID="${2:?missing value for $1}"; shift 2 ;;
+    --wifi-pass|-w) die "Do not pass Wi-Fi passwords on the command line; the installer prompts for it." ;;
+    --resume)       RESUME=1; shift ;;
+    --dry-run)      DRY_RUN=1; shift ;;
+    -h|--help)
+      cat <<'USAGE'
+Usage: sudo env CONFIRM_ERASE=/dev/sdX bash install/install-usb.sh [options] /dev/sdX
+       (normally started by:  sudo bash install.sh)
+Options:
+  --pmos,    -p <file|http(s)-url>  root filesystem tarball to use instead of the automatic download
+                                  (postmarketOS/Alpine aarch64 rootfs; a matching .sha256 is used when present)
+  --wifi-ssid, -s <ssid>          Wi-Fi network (WPA2-PSK); the passphrase is prompted. Default: the network
+                                  saved in ChromeOS, if any.
+  --keymap,  -k <layout>          Keyboard layout of the on-screen terminal (xkb name: fr, us, de, ...). Default: fr
+  --resume                        Continue an interrupted install on the same stick (finished steps are skipped).
+  --dry-run                       Run the checks and show the plan; download, write and change nothing.
+Environment:
+  CONFIRM_ERASE=/dev/sdX  required, must equal the target device
+  TARKIN_PASSWORD_FILE=F  non-interactive runs: the password for user is the first line of this root-only file
+  ALLOW_NO_WIFI=1         allow an install without any Wi-Fi configuration
+  WIFI_COUNTRY=FR         optional two-letter regulatory domain written to wpa_supplicant
+  ALLOW_NO_PKGS=1         skip the network check and the Wi-Fi tools (the stick then has no on-screen terminal)
+  ALLOW_INSECURE_HTTP=1   accept a rootfs downloaded over plain http
+  FORCE_BOARD=1           skip the "this is a google,tarkin board" check
+  TARKIN_STATE_DIR=D      where progress and the download are kept (default /var/tmp/tarkin-install)
+USAGE
+      exit 0 ;;
+    -*) die "Unknown option: $1" ;;
+    *)  [[ -z "$DEV" ]] || die "Unknown argument: $1"; DEV="$1"; shift ;;
+  esac
+done
+
+[[ -n "$DEV" ]]       || die "Usage: sudo $0 [options] /dev/sdX"
+[[ "$EUID" -eq 0 ]]   || die "Run this script as root."
+[[ -b "$DEV" ]]       || die "Target is not a block device: $DEV"
+
+echo "=== postmarketOS-sur-Google-Tarkin-CM1406 v$TARKIN_VERSION - target: ASUS Chromebook CM1406 (Google Tarkin, MT8189) ==="
+(( DRY_RUN )) && echo "=== DRY RUN: nothing is downloaded, written or changed ==="
+
+command -v rootdev >/dev/null 2>&1 || die "rootdev not found: run this on the Chromebook, in ChromeOS Developer Mode."
+
+if [[ "${FORCE_BOARD:-0}" != 1 ]]; then
+  compat="$(tr '\0' ' ' 2>/dev/null < /proc/device-tree/compatible || true)"
+  [[ "$compat" == *google,tarkin* ]] \
+    || die "This is not a google,tarkin board (compatible: ${compat:-unreadable}). Set FORCE_BOARD=1 to override."
+fi
+
+name="$(basename "$DEV")"
+[[ "$DEV" =~ mmcblk ]] && die "$DEV looks like internal eMMC. This installer only targets USB drives."
+[[ -d "/sys/block/$name" ]] || die "$DEV is not a whole disk. Pass the device (e.g. /dev/sda), not a partition."
+[[ "$(readlink -f "/sys/class/block/$name")" == *"/usb"* ]] \
+  || die "$DEV is not identified as a USB device by sysfs (USB sticks and USB-connected SSDs are accepted; internal disks are not)."
+[[ "$(rootdev -s -d 2>/dev/null || true)" != "$DEV" ]] \
+  || die "$DEV is the disk ChromeOS is running from."
+safe_why="$(tarkin_is_safe_usb_disk "$DEV" 2>&1)" || die "Refusing $DEV: $safe_why"
+
+for c in cgpt futility blockdev mkfs.ext4 bsdtar sha256sum blkid dd findmnt mountpoint chroot crossystem curl unshare awk od; do
+  command -v "$c" >/dev/null 2>&1 || die "Required command is missing: $c"
+done
+KB=/usr/share/vboot/devkeys/kernel.keyblock
+SK=/usr/share/vboot/devkeys/kernel_data_key.vbprivk
+[[ -f "$KB" && -f "$SK" ]] || die "ChromeOS developer signing keys are missing ($KB, $SK)."
+
+running_disk="$(rootdev -s -d)"
+running_root="$(rootdev -s)"
+root_num="${running_root##*[!0-9]}"
+[[ "$root_num" == 3 || "$root_num" == 5 ]] || die "Unexpected ChromeOS root partition: $running_root (expected p3 or p5)."
+kern_num=$((root_num - 1))
+part_kern="$(tarkin_part "$running_disk" "$kern_num")"
+[[ -b "$part_kern" ]] || die "Active ChromeOS kernel partition not found: $part_kern"
+
+KVER="$(uname -r)"
+[[ -d "/lib/modules/$KVER" ]] || die "ChromeOS kernel modules not found in /lib/modules/$KVER."
+[[ -d /lib/firmware ]]        || die "ChromeOS firmware directory /lib/firmware not found."
+
+part1="$(tarkin_part "$DEV" 1)"; part2="$(tarkin_part "$DEV" 2)"
+
+saved_uuid="$(state_get STICK_PARTUUID | tr '[:upper:]' '[:lower:]')"
+cur_uuid="$(cgpt show -i 2 -u "$DEV" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+if (( RESUME )); then
+  [[ -n "$saved_uuid" ]] || die "--resume: there is no interrupted install to resume ($STATE has no stick). Run without --resume."
+  [[ "$(state_get STEP_complete)" != "done" ]] || die "--resume: the last install finished. Run without --resume to make a new stick."
+  [[ "$cur_uuid" == "$saved_uuid" ]] && tarkin_is_tarkin_stick "$DEV" \
+    || die "--resume: $DEV is not the stick of the interrupted install (its partition 2 does not match). Plug that stick in, or run without --resume to start over (this erases $DEV)."
+  RESUMING=1
+fi
+
+if (( RESUMING )); then
+  saved_keymap="$(state_get KEYMAP)"
+  if [[ -n "$KEYMAP_ARG" && -n "$saved_keymap" && "$KEYMAP_ARG" != "$saved_keymap" ]]; then
+    echo "[i] Keyboard layout changed from $saved_keymap to $KEYMAP_ARG for this run."
+  fi
+  KEYMAP="${KEYMAP_ARG:-${saved_keymap:-fr}}"
+else
+  KEYMAP="${KEYMAP_ARG:-fr}"
+fi
+[[ "$KEYMAP" =~ ^[a-z0-9_+-]{2,20}$ ]] || die "--keymap must be an xkb layout name such as fr or us."
+
+if (( RESUMING )); then
+  echo "== Resuming the interrupted install on $DEV. Already done:"
+  for s in partition extract packages password wifi; do
+    if step_done "$s"; then echo "     - $s"; fi
+  done
+  [[ "$(state_get MODULES_KVER)" == "$KVER" ]] && echo "     - kernel modules and firmware ($KVER)"
+fi
+
+sha_expected() { awk 'NR == 1 { print tolower($1) }' "$1" 2>/dev/null; }
+sha_of()       { sha256sum "$1" | awk '{ print $1 }'; }
+
+fetch_resumable() {
+  local url="$1" out="$2" try before after rc
+  for try in 1 2 3 4; do
+    before="$(stat -c %s "$out" 2>/dev/null || echo 0)"
+    rc=0
+    if (( before > 0 )); then
+      echo "   continuing at $((before / 1048576)) MiB (attempt $try)..."
+      curl "${CURL_OPTS[@]}" -C - "$url" -o "$out" || rc=$?
+    else
+      curl "${CURL_OPTS[@]}" "$url" -o "$out" || rc=$?
+    fi
+    (( rc == 0 )) && return 0
+    after="$(stat -c %s "$out" 2>/dev/null || echo 0)"
+    if (( rc == 33 || rc == 36 || (rc == 22 && before > 0 && after == before) )); then
+      echo "   [!] the server cannot continue this partial download (curl $rc); starting this file again."
+      rm -f "$out"
+      continue
+    fi
+    (( after > before )) || return "$rc"
+  done
+  return 1
+}
+
+# postmarketOS is Alpine based: the stick is built from the official Alpine aarch64
+# minirootfs, then the postmarketOS package set is installed into it with apk.
+# The file name carries the Alpine version, so it is resolved from the directory listing.
+ALPINE_BRANCH="${ALPINE_BRANCH:-latest-stable}"
+ALPINE_MIRRORS=(
+  "https://dl-cdn.alpinelinux.org/alpine/$ALPINE_BRANCH/releases/aarch64"
+  "https://mirror.math.princeton.edu/pub/alpinelinux/alpine/$ALPINE_BRANCH/releases/aarch64"
+  "https://ftp.halifax.rwth-aachen.de/alpine/$ALPINE_BRANCH/releases/aarch64"
+)
+PMOS_REPO_MIRRORS=(
+  "https://mirror.postmarketos.org/postmarketos"
+  "https://mirror.postmarketos.org/postmarketos"
+)
+PMOS_ROOTFS_NAME="alpine-minirootfs-aarch64.tar.gz"
+
+ARCHIVE=""
+ARCHIVE_URL=""
+ROOTFS_READY=0
+# Alpine publishes the minirootfs as alpine-minirootfs-<version>-aarch64.tar.gz;
+# the version changes, so it is read from the directory listing of a mirror.
+resolve_latest_alpine() {
+  local base="$1" html name
+  html="$(curl -sS --fail --location --max-time 60 "$base/" 2>/dev/null)" || return 1
+  name="$(printf '%s' "$html" \
+    | grep -o 'alpine-minirootfs-[0-9][0-9.]*-aarch64\.tar\.gz' \
+    | sort -u | sort -V | tail -n 1)"
+  [[ -n "$name" ]] || return 1
+  printf '%s/%s\n' "${base%/}" "$name"
+}
+
+pmos_repo_url() {
+  local m
+  for m in "${PMOS_REPO_MIRRORS[@]}"; do
+    if curl -sSI --fail --connect-timeout 10 --max-time 25 "$m/master/aarch64/APKINDEX.tar.gz" >/dev/null 2>&1; then
+      printf '%s/master\n' "${m%/}"
+      return 0
+    fi
+    if curl -sSI --fail --connect-timeout 10 --max-time 25 "$m/edge/aarch64/APKINDEX.tar.gz" >/dev/null 2>&1; then
+      printf '%s/edge\n' "${m%/}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+ARCHIVE=""
+ARCHIVE_URL=""
+ROOTFS_READY=0
+get_rootfs() {
+  local u saved_url want got tried=" " base
+  if [[ -n "$PMOS_SOURCE" && "$PMOS_SOURCE" != http* ]]; then
+    [[ -f "$PMOS_SOURCE" ]] || die "Root filesystem archive not found: $PMOS_SOURCE"
+    ARCHIVE="$PMOS_SOURCE"
+    ARCHIVE_URL="file://$PMOS_SOURCE"
+    if [[ -f "$PMOS_SOURCE.sha256" ]]; then
+      want="$(sha_expected "$PMOS_SOURCE.sha256")"
+      got="$(sha_of "$PMOS_SOURCE")"
+      [[ "$want" =~ ^[0-9a-f]{64}$ && "$got" == "$want" ]] \
+        || die "SHA256 of $PMOS_SOURCE does not match $PMOS_SOURCE.sha256"
+    else
+      echo "[i] No $PMOS_SOURCE.sha256 next to the archive: using it unverified."
+    fi
+    ROOTFS_READY=1
+    return 0
+  fi
+  ARCHIVE="$DL_DIR/$PMOS_ROOTFS_NAME"
+  saved_url="$(state_get ROOTFS_URL)"
+  if [[ "$PMOS_CUSTOM" == 1 ]]; then
+    PMOS_URLS=("$PMOS_SOURCE")
+  elif [[ ${#PMOS_URLS[@]} -eq 0 ]]; then
+    PMOS_URLS=()
+    for base in "${ALPINE_MIRRORS[@]}"; do
+      u="$(resolve_latest_alpine "$base")" || continue
+      PMOS_URLS=("$u")
+      break
+    done
+    (( ${#PMOS_URLS[@]} )) || die "Could not list the Alpine mirrors to find the current aarch64 minirootfs. Check the internet connection, or pass --pmos <file|url>."
+  fi
+  if [[ -n "$saved_url" ]] && ! printf '%s\n' "${PMOS_URLS[@]}" | grep -qxF -- "$saved_url"; then
+    if (( DRY_RUN )); then
+      echo "   [dry-run] would delete the earlier download from $saved_url (not in this run's mirror list)"
+    else
+      rm -f "$ARCHIVE" "$ARCHIVE.sha256"
+      state_del ROOTFS_URL ROOTFS_SHA256
+    fi
+    saved_url=""
+  fi
+  if [[ -n "$saved_url" && -s "$ARCHIVE" && -s "$ARCHIVE.sha256" ]]; then
+    echo "== Checking the root filesystem downloaded by an earlier run ($ARCHIVE)..."
+    if [[ "$(sha_of "$ARCHIVE")" == "$(sha_expected "$ARCHIVE.sha256")" ]] \
+       && [[ "$(state_get ROOTFS_SHA256)" == "$(sha_expected "$ARCHIVE.sha256")" ]]; then
+      ARCHIVE_URL="$saved_url"
+      ROOTFS_READY=1
+      echo "== Root filesystem already downloaded from $saved_url (checksum OK); not downloading it again."
+      return 0
+    fi
+    if (( DRY_RUN )); then
+      echo "   [dry-run] the earlier download is damaged; it would be downloaded again."
+      return 0
+    fi
+    echo "[!] The earlier download is damaged; downloading it again."
+    rm -f "$ARCHIVE" "$ARCHIVE.sha256"
+    state_del ROOTFS_SHA256
+  fi
+  if (( DRY_RUN )); then
+    if [[ -s "$ARCHIVE" && -n "$saved_url" ]]; then
+      echo "   [dry-run] would continue the partial download ($(( $(stat -c %s "$ARCHIVE") / 1048576 )) MiB) from $saved_url"
+    else
+      echo "   [dry-run] would download the Alpine aarch64 minirootfs (about 4 MB, the postmarketOS packages are installed on the stick afterwards):"
+      printf '               %s\n' "${PMOS_URLS[@]}"
+      echo "               then the postmarketOS repository of the first reachable mirror among: ${PMOS_REPO_MIRRORS[*]}"
+    fi
+    return 0
+  fi
+  mkdir -p "$DL_DIR"
+  local avail_kb
+  avail_kb="$(df -Pk "$DL_DIR" | awk 'NR==2 {print $4}')"
+  (( avail_kb >= 524288 )) || [[ -s "$ARCHIVE" ]] \
+    || die "Only $((avail_kb / 1024)) MiB free in $DL_DIR; the download and the temporary files need about 500 MiB."
+  if [[ -n "$saved_url" ]]; then
+    PMOS_URLS=("$saved_url" "${PMOS_URLS[@]}")
+  fi
+  echo "== Getting the Alpine aarch64 minirootfs (an interrupted download continues where it stopped)..."
+  for u in "${PMOS_URLS[@]}"; do
+    [[ "$tried" != *" $u "* ]] || continue
+    tried+="$u "
+    echo "== Trying $u ..."
+    rm -f "$ARCHIVE.sha256.new"
+    if ! curl "${CURL_OPTS[@]}" --max-time 60 "${u}.sha256" -o "$ARCHIVE.sha256.new"; then
+      rm -f "$ARCHIVE.sha256.new"
+      echo "   [!] no checksum file at this mirror (or no network); next one."
+      continue
+    fi
+    want="$(sha_expected "$ARCHIVE.sha256.new")"
+    [[ "$want" =~ ^[0-9a-f]{64}$ ]] || { rm -f "$ARCHIVE.sha256.new"; echo "   [!] invalid .sha256 file; next mirror."; continue; }
+    if [[ "$u" != "$(state_get ROOTFS_URL)" ]]; then
+      rm -f "$ARCHIVE" "$ARCHIVE.sha256"
+      state_del ROOTFS_SHA256
+      state_set ROOTFS_URL "$u"
+    fi
+    mv -f "$ARCHIVE.sha256.new" "$ARCHIVE.sha256"
+    if [[ -s "$ARCHIVE" && "$(sha_of "$ARCHIVE")" == "$want" ]]; then
+      echo "   the file downloaded earlier is already complete."
+    elif ! fetch_resumable "$u" "$ARCHIVE"; then
+      echo "   [!] download from $u did not complete; trying the next mirror. Rerunning the installer later continues the partial download of the last mirror that answered."
+      continue
+    fi
+    got="$(sha_of "$ARCHIVE")"
+    if [[ "$got" != "$want" ]]; then
+      echo "   [!] checksum mismatch; downloading this file again from the start."
+      rm -f "$ARCHIVE"
+      if ! fetch_resumable "$u" "$ARCHIVE" || [[ "$(sha_of "$ARCHIVE")" != "$want" ]]; then
+        rm -f "$ARCHIVE"
+        echo "   [!] still no matching checksum from $u; next mirror."
+        continue
+      fi
+    fi
+    state_set ROOTFS_SHA256 "$want"
+    ARCHIVE_URL="$u"
+    ROOTFS_READY=1
+    echo "== Minirootfs downloaded from $u"
+    return 0
+  done
+  die "Could not download the Alpine minirootfs from any mirror. Run the same command again to continue, or download alpine-minirootfs-*-aarch64.tar.gz and its .sha256 with the ChromeOS browser into /var/tmp, then re-run with --pmos /var/tmp/<file>."
+}
+
+drain_tty() {
+  local junk
+  [[ -t 0 ]] || return 0
+  while IFS= read -r -s -t 0.2 -n 4096 junk; do :; done 2>/dev/null || true
+}
+read_hidden() {
+  local c rest LC_ALL=C
+  HIDDEN_REPLY=""
+  drain_tty
+  printf '%s' "$1" >&2
+  while :; do
+    c=""
+    IFS= read -r -s -n 1 c || break
+    case "$c" in
+      ""|$'\r'|$'\n') break ;;
+      $'\x7f'|$'\b')
+        if [[ -n "$HIDDEN_REPLY" ]]; then HIDDEN_REPLY="${HIDDEN_REPLY%?}"; printf '\b \b' >&2; fi ;;
+      $'\x15')
+        while [[ -n "$HIDDEN_REPLY" ]]; do HIDDEN_REPLY="${HIDDEN_REPLY%?}"; printf '\b \b' >&2; done ;;
+      $'\e')
+        rest=""; IFS= read -r -s -t 0.05 -n 1 rest || true
+        if [[ "$rest" == "[" || "$rest" == "O" ]]; then
+          while IFS= read -r -s -t 0.05 -n 1 rest; do [[ -z "$rest" || "$rest" == [@-~] ]] && break; done || true
+        fi ;;
+      *) HIDDEN_REPLY+="$c"; printf '*' >&2 ;;
+    esac
+  done
+  printf '\n' >&2
+}
+
+password_problem() {
+  local p="$1" lower LC_ALL=C
+  if (( ${#p} < PASS_MIN )); then echo "Too short: use at least $PASS_MIN characters."; return 0; fi
+  lower="${p,,}"
+  case "$lower" in
+    *user*|root*|password*|motdepasse*|12345678*|azerty*|qwerty*|postmarket*)
+      echo "This password is (or contains) the default one, or is too common."; return 0 ;;
+  esac
+  if [[ ! "$p" =~ ^[\ -~]+$ ]]; then echo "Use plain ASCII characters only (no accents, no Tab)."; return 0; fi
+  if [[ "$p" == *:* ]]; then echo "The password must not contain a colon (:)."; return 0; fi
+  if [[ "$KEYMAP" != us && "${TARKIN_PASSWORD_ANY_CHARS:-0}" != 1 && ! "$p" =~ ^[bcdefghijklnoprstuvxBCDEFGHIJKLNOPRSTUVX]+$ ]]; then
+    echo "Only the letters b c d e f g h i j k l n o p r s t u v x (lower or upper case) are allowed, see above."
+    return 0
+  fi
+  return 1
+}
+read_password() {
+  local p1 p2 why tries
+  if [[ -n "${TARKIN_PASSWORD_FILE:-}" ]]; then
+    [[ -f "$TARKIN_PASSWORD_FILE" && -r "$TARKIN_PASSWORD_FILE" ]] || die "TARKIN_PASSWORD_FILE: cannot read $TARKIN_PASSWORD_FILE"
+    p1=""
+    IFS= read -r p1 < "$TARKIN_PASSWORD_FILE" || true
+    p1="${p1%$'\r'}"
+    if why="$(password_problem "$p1")"; then die "TARKIN_PASSWORD_FILE: $why"; fi
+    USER_PASS="$p1"
+    echo "== Password for user read from TARKIN_PASSWORD_FILE (delete that file after the install)."
+    return 0
+  fi
+  [[ -t 0 ]] || die "A password for the user 'user' is required and this run is not interactive. Put it on the first line of a root-only file and set TARKIN_PASSWORD_FILE=/path/to/file (the default is never kept)."
+  echo
+  echo "== Choose the password of the user 'user' (used for sudo on the stick). It is required:"
+  echo "   the root account will be locked (sudo is used instead)."
+  echo "   At least $PASS_MIN characters, not 'user'."
+  if [[ "$KEYMAP" != us && "${TARKIN_PASSWORD_ANY_CHARS:-0}" != 1 ]]; then
+    echo "   IMPORTANT: this VT2 console types as a US (QWERTY) keyboard, but the stick will use the"
+    echo "   '$KEYMAP' layout. To get the same password on both, use ONLY these letters, whose keys are the"
+    echo "   same on QWERTY, AZERTY and QWERTZ:  b c d e f g h i j k l n o p r s t u v x  (upper or lower case)."
+    echo "   No digits, no symbols, no a q w z y m. Set TARKIN_PASSWORD_ANY_CHARS=1 to lift this rule."
+  fi
+  for tries in 1 2 3 4 5; do
+    read_hidden "Password for user (each key shows as *): "; p1="$HIDDEN_REPLY"
+    if why="$(password_problem "$p1")"; then echo "[!] $why"; continue; fi
+    read_hidden "Same password again: "; p2="$HIDDEN_REPLY"
+    if [[ "$p1" != "$p2" ]]; then
+      echo "[!] The two entries differ (${#p1} then ${#p2} characters). Try again: watch the number of * on each line."
+      continue
+    fi
+    USER_PASS="$p1"
+    HIDDEN_REPLY=""
+    return 0
+  done
+  die "No valid password after $tries tries. Nothing was written to the stick."
+}
+
+get_rootfs
+
+(( ROOTFS_READY || DRY_RUN )) || die "Root filesystem archive missing: $ARCHIVE"
+if (( ROOTFS_READY )); then
+  if [[ -f "$ARCHIVE.sha256" ]]; then
+    expected_sha="$(sha_expected "$ARCHIVE.sha256")"
+    [[ "$expected_sha" =~ ^[0-9a-f]{64}$ ]] || die "Invalid SHA256 checksum format in $ARCHIVE.sha256"
+    actual_sha="$(sha_of "$ARCHIVE")"
+    [[ "$actual_sha" == "$expected_sha" ]] || die "Root filesystem checksum mismatch; refusing to erase the USB drive."
+  fi
+  if [[ "$ARCHIVE_URL" == http://* && "${ALLOW_INSECURE_HTTP:-0}" != 1 ]]; then
+    die "The root filesystem came over plain http. Download it and its .sha256 with the ChromeOS browser over https into /var/tmp and run again, or set ALLOW_INSECURE_HTTP=1 to accept the risk."
+  fi
+fi
+
+SKIP_WIFI=0
+if (( RESUMING )) && step_done wifi; then
+  SKIP_WIFI=1
+  echo "== Wi-Fi: configured by the interrupted run, kept."
+fi
+if (( ! SKIP_WIFI )); then
+  if [[ -z "$WIFI_SSID" && "${ALLOW_NO_WIFI:-0}" != 1 && -f /var/cache/shill/default.profile ]]; then
+    echo "== Reading the saved Wi-Fi network from ChromeOS..."
+    prof=/var/cache/shill/default.profile
+    shill_field() {
+      awk -v want="$1" '
+        /^\[/ { if (found) exit; sec = ($0 ~ /^\[wifi_/); name = ""; pass = ""; next }
+        sec && /^Name=/ { name = substr($0, 6); found = 1 }
+        sec && /^WiFi\.Passphrase=/ { pass = substr($0, 17) }
+        END { if (found) print (want == "name" ? name : pass) }' "$prof"
+    }
+    WIFI_SSID="$(shill_field name)"
+    psk="$(shill_field pass)"
+    case "$psk" in rot47:*) psk="$(printf '%s' "${psk#rot47:}" | tr '!-~' 'P-~!-O')";; esac
+    WIFI_PASS="$psk"
+  fi
+  if [[ -n "$WIFI_SSID" && -z "$WIFI_PASS" ]] && (( ! DRY_RUN )); then
+    if [[ -t 0 ]]; then
+      read_hidden "Wi-Fi passphrase for '$WIFI_SSID' (each key shows as *): "; WIFI_PASS="$HIDDEN_REPLY"; HIDDEN_REPLY=""
+    fi
+    [[ -n "$WIFI_PASS" ]] || die "No Wi-Fi passphrase provided; omit --wifi-ssid or rerun interactively."
+  fi
+  if [[ -z "$WIFI_SSID" ]]; then
+    echo "[i] No Wi-Fi network configured. After booting, use  sudo tarkin-wifi \"NetworkName\"  in the terminal."
+  fi
+  if [[ -n "$WIFI_SSID" ]] && (( ! DRY_RUN )); then
+    [[ "$WIFI_SSID" != *$'\n'* && "$WIFI_SSID" != *$'\r'* ]] || die "SSIDs containing line breaks are not supported."
+    (( ${#WIFI_PASS} >= 8 && ${#WIFI_PASS} <= 63 )) || die "Only WPA2-PSK passphrases (8-63 characters) are supported."
+    [[ -z "${WIFI_COUNTRY:-}" || "$WIFI_COUNTRY" =~ ^[A-Z]{2}$ ]] || die "WIFI_COUNTRY must be two capital letters, e.g. FR."
+  fi
+fi
+
+if [[ "${ALLOW_NO_PKGS:-0}" != 1 ]] && ! { (( RESUMING )) && step_done packages; }; then
+  echo "== Checking network access to the postmarketOS package repository..."
+  PMOS_REPO="$(pmos_repo_url)" \
+    || die "Cannot reach the postmarketOS package repository (mirror.postmarketos.org) from this shell. Check that ChromeOS has internet (Wi-Fi connected), try another network (a phone hotspot), or set ALLOW_NO_PKGS=1 to install without the postmarketOS packages (the stick then has only the plain Alpine base and no terminal)."
+  echo "   repository: $PMOS_REPO"
+fi
+
+NEED_PASSWORD=1
+if (( RESUMING )) && step_done password; then
+  NEED_PASSWORD=0
+  echo "== Password for user: set by the interrupted run, kept."
+fi
+
+busy_list() { tarkin_stick_blockers "$DEV" 2>/dev/null || true; }
+show_busy() { printf '%s\n' "$1" | cut -f2- | sed 's/^/      - /'; }
+stop_busy() {
+  {
+    echo "[-] $DEV is in use, so it was not $2. What uses it:"
+    show_busy "$1"
+    echo "    Close the programs listed, eject the stick in the Files app (or unplug it and plug it in again"
+    echo "    without opening the Files app), then run the same command again."
+    echo "    $3"
+  } >&2
+  exit 1
+}
+
+settle() {
+  udevadm settle --timeout=15 2>/dev/null || sleep 2
+}
+
+echo "== Checking that nothing uses $DEV..."
+for _ in 1 2 3; do
+  busy="$(busy_list)"
+  hard="$(printf '%s\n' "$busy" | grep -v -e '^mount-here' -e '^mount-other' -e '^$' || true)"
+  [[ -n "$hard" ]] || break
+  settle
+  sleep 2
+done
+mounted="$(printf '%s\n' "$busy" | grep -e '^mount-here' -e '^mount-other' || true)"
+if [[ -n "$hard" ]]; then
+  stop_busy "$hard" "touched" "Nothing was changed."
+fi
+if [[ -n "$mounted" ]]; then
+  echo "   Mounted now; unmounted before anything is written:"
+  show_busy "$mounted"
+else
+  echo "   Not mounted, not open, no swap, no device-mapper or RAID on it."
+fi
+
+if (( DRY_RUN )); then
+  echo
+  echo "== Plan for $DEV (dry run):"
+  plan() { if (( RESUMING )) && step_done "$1"; then echo "   skip  $2 (done earlier)"; else echo "   do    $2"; fi; }
+  echo "   do    re-sign the running ChromeOS kernel ($part_kern, $KVER) with the developer keys"
+  echo "   do    turn USB boot on: $(tarkin_usb_boot_flags | head -n 1 || true)=1 dev_boot_signed_only=0 (now: $(tarkin_usb_boot_state 2>/dev/null || echo unknown))"
+  [[ -z "$mounted" ]] || echo "   do    unmount the partitions of $DEV listed above, and stop if one stays in use"
+  plan partition "partition $DEV (ChromeOS GPT: p1 kernel, p2 root) - ERASES the stick"
+  plan extract "format $part2 and extract the Alpine aarch64 minirootfs (the postmarketOS base)"
+  echo "   do    copy the Tarkin files (rootfs/), fstab, keyboard layout $KEYMAP"
+  if [[ "$(state_get MODULES_KVER)" == "$KVER" ]] && (( RESUMING )); then
+    echo "   skip  ChromeOS kernel modules and firmware ($KVER, done earlier)"
+  else
+    echo "   do    copy the ChromeOS kernel modules and firmware ($KVER)"
+  fi
+  [[ "${ALLOW_NO_PKGS:-0}" == 1 ]] && echo "   skip  packages (ALLOW_NO_PKGS=1)" || plan packages "install the terminal, Wi-Fi tools and sudo (apk in a chroot)"
+  plan password "set the password of user (asked before writing), lock root"
+  if (( SKIP_WIFI )); then echo "   skip  Wi-Fi (done earlier)"; elif [[ -n "$WIFI_SSID" ]]; then echo "   do    Wi-Fi for the network '$WIFI_SSID'"; else echo "   skip  Wi-Fi (none configured)"; fi
+  echo "   do    write and verify the signed kernel on $part1"
+  echo "== Dry run finished; nothing was changed."
+  RESUMABLE=0
+  exit 0
+fi
+
+if (( NEED_PASSWORD )); then
+  read_password
+fi
+
+echo "Target USB device : $DEV"
+echo "Stock kernel      : $part_kern ($KVER)"
+if (( RESUMING )); then
+  echo "Resuming          : finished steps are skipped; unfinished ones are redone on $DEV."
+else
+  echo "WARNING: all data on $DEV will be erased."
+fi
+if [[ "${CONFIRM_ERASE:-}" != "$DEV" ]]; then
+  [[ -t 0 ]] || die "Non-interactive run refused. Set CONFIRM_ERASE='$DEV' to confirm."
+  read -r -p "Type '$DEV' to continue: " confirmation
+  [[ "$confirmation" == "$DEV" ]] || die "Confirmation did not match; aborting."
+fi
+
+exec > >(tee -a "$LOG") 2>&1
+echo "[i] $(date -u +%FT%TZ) v$TARKIN_VERSION $( (( RESUMING )) && echo resume || echo fresh) install on $DEV. Full log: $LOG (survives a reboot; send it if the machine restarts again)"
+RESUMABLE=1
+if (( ! RESUMING )); then
+  state_del "${STICK_STEPS[@]}"
+fi
+state_set KEYMAP "$KEYMAP"
+save_sysctl
+throttle_writeback
+
+echo "== Repacking the stock kernel with the developer keys..."
+KERNEL_TMP_DIR="$(mktemp -d "$WORK/tarkin-kernel.XXXXXX")"
+dd if="$part_kern" of="$KERNEL_TMP_DIR/stock.bin" bs=1M status=none
+printf '%s\n' "$CMDLINE" > "$KERNEL_TMP_DIR/cmdline"
+futility vbutil_kernel --repack "$KERNEL_TMP_DIR/kernel.bin" --oldblob "$KERNEL_TMP_DIR/stock.bin" \
+  --keyblock "$KB" --signprivate "$SK" --config "$KERNEL_TMP_DIR/cmdline" --flags 0
+futility vbutil_kernel --verify "$KERNEL_TMP_DIR/kernel.bin"
+(( $(stat -c %s "$KERNEL_TMP_DIR/kernel.bin") <= 64 * 1024 * 1024 )) || die "Signed kernel exceeds the 64 MiB kernel partition."
+
+echo "== Enabling developer-mode USB boot..."
+tarkin_enable_usb_boot || die "crossystem did not enable USB boot of developer-signed kernels (see the line above)."
+echo "   $(tarkin_usb_boot_state) dev_boot_signed_only=$(crossystem dev_boot_signed_only)"
+
+unmount_all() {
+  local p _
+  for p in "$DEV"?*; do
+    [[ -b "$p" ]] || continue
+    for _ in 1 2 3; do
+      findmnt -rn -S "$p" >/dev/null 2>&1 || break
+      umount "$p" 2>/dev/null \
+        || { command -v udisksctl >/dev/null 2>&1 && udisksctl unmount -b "$p" >/dev/null 2>&1; } \
+        || sleep 1
+    done
+  done
+  return 0
+}
+release_stick() {
+  local b="" _
+  for _ in 1 2 3 4 5; do
+    unmount_all
+    settle
+    b="$(busy_list)"
+    [[ -n "$b" ]] || return 0
+    sleep 2
+  done
+  stop_busy "$b" "$1" "$2"
+}
+reread_table() {
+  sync
+  blockdev --flushbufs "$DEV" 2>/dev/null || true
+  if command -v partx >/dev/null 2>&1 && partx -u "$DEV" 2>/dev/null; then
+    :
+  elif command -v partprobe >/dev/null 2>&1 && partprobe "$DEV" 2>/dev/null; then
+    :
+  else
+    blockdev --rereadpt "$DEV" 2>/dev/null || true
+  fi
+  settle
+}
+wipe_old_signatures() {
+  local name start p
+  name="$(basename "$DEV")"
+  for p in "$TARKIN_SYS/block/$name/$name"*; do
+    start="$(cat "$p/start" 2>/dev/null || true)"
+    [[ "$start" =~ ^[0-9]+$ ]] || continue
+    dd if=/dev/zero of="$DEV" bs=512 seek="$start" count=8192 conv=notrunc,fsync status=none 2>/dev/null || true
+  done
+  dd if=/dev/zero of="$DEV" bs=512 seek=139264 count=8192 conv=notrunc,fsync status=none
+}
+echo "== Unmounting existing partitions on $DEV..."
+release_stick "partitioned or formatted" "Nothing was written to it."
+
+if (( RESUMING )) && step_done partition; then
+  echo "== [resume] Partition table of $DEV already written; kept."
+  cgpt show "$DEV"
+else
+  echo "== Partitioning $DEV (ChromeOS GPT: p1 kernel, p2 root)..."
+  state_del "${FS_STEPS[@]}" STEP_partition STICK_PARTUUID
+  total_sectors="$(blockdev --getsz "$DEV")"
+  (( total_sectors > 139264 + 4 * 2097152 )) || die "USB device is too small (the system needs about 4 GiB on the stick; 8 GiB or more is recommended, 16 GiB comfortable)."
+  wipe_old_signatures
+  cgpt create "$DEV"
+  cgpt boot -p "$DEV"
+  cgpt add -i 1 -t kernel -b 8192 -s 131072 -l KERN-A -S 1 -T 1 -P 15 "$DEV"
+  cgpt add -i 2 -t data -b 139264 -s $((total_sectors - 139264 - 2048)) -l PMOS "$DEV"
+  expected2=$((total_sectors - 139264 - 2048))
+  size2=0
+  for _ in 1 2 3 4 5; do
+    reread_table
+    size2="$(blockdev --getsz "$part2" 2>/dev/null || echo 0)"
+    (( size2 >= expected2 - 4096 )) && break
+    unmount_all
+    sleep 2
+  done
+  cgpt show "$DEV"
+  [[ -b "$part1" && -b "$part2" ]] || die "Partition device nodes did not appear for $DEV."
+  if (( size2 < expected2 - 4096 )); then
+    busy="$(busy_list)"
+    [[ -z "$busy" ]] || stop_busy "$busy" "formatted" "The kernel still sees the OLD partition table because of this."
+  fi
+  (( size2 >= expected2 - 4096 )) \
+    || die "The kernel still sees the OLD partition table ($part2 is $size2 sectors, expected about $expected2). Nothing was written to it. Unplug the stick, plug it in again WITHOUT opening the Files app, then run the installer again."
+  state_set STICK_PARTUUID "$(cgpt show -i 2 -u "$DEV" | tr '[:upper:]' '[:lower:]')"
+  mark_done partition
+fi
+[[ -b "$part1" && -b "$part2" ]] || die "Partition device nodes $part1 / $part2 are missing. Unplug and replug the stick, then run again."
+
+STICK_MARK_DIR="$MNT/var/lib/tarkin"
+STICK_MARK="$STICK_MARK_DIR/install-extracted"
+if (( RESUMING )) && step_done extract; then
+  echo "== [resume] Root filesystem already extracted; mounting it."
+  release_stick "mounted" "The extracted files on it are kept."
+  mkdir -p "$MNT"
+  mount "$part2" "$MNT"
+  [[ -f "$STICK_MARK" ]] \
+    || die "The progress file says the rootfs was extracted, but $part2 does not carry the marker. Start over without resuming (answer n when asked), which erases the stick again."
+else
+  echo "== Formatting $part2 as ext4 (label PMOS)..."
+  state_del "${FS_STEPS[@]}"
+  release_stick "formatted" "The partition table is written; run the same command again to resume."
+  if ! mkfs.ext4 -F -L PMOS "$part2"; then
+    echo "[!] mkfs.ext4 refused $part2; checking again what holds it..." >&2
+    release_stick "formatted" "The partition table is written; run the same command again to resume."
+    mkfs.ext4 -F -L PMOS "$part2" \
+      || die "mkfs.ext4 still refuses $part2 and no program, mount, swap or device-mapper was found on it. Unplug the stick, plug it in again without opening the Files app, then run the same command again."
+  fi
+  mkdir -p "$MNT"
+  mount "$part2" "$MNT"
+  avail_kb="$(df -Pk "$MNT" | awk 'NR==2 {print $4}')"
+  (( avail_kb >= 3 * 1048576 )) || die "Only $((avail_kb / 1024)) MiB free on the new root filesystem (need 3 GiB). Unplug and replug the stick, then run the installer again."
+  echo "== Extracting the root filesystem..."
+  bsdtar -xpf "$ARCHIVE" -C "$MNT"
+  sync
+  mkdir -p "$STICK_MARK_DIR"
+  date -u +%FT%TZ > "$STICK_MARK"
+  sync
+  mark_done extract
+fi
+ROOT_PARTUUID="$(blkid -s PARTUUID -o value "$part2")"
+[[ -n "$ROOT_PARTUUID" ]] || die "Could not read PARTUUID for $part2."
+
+echo "== Installing Tarkin configuration..."
+printf 'PARTUUID=%s / ext4 defaults,noatime 0 1\n' "$ROOT_PARTUUID" > "$MNT/etc/fstab"
+echo "google-tarkin" > "$MNT/etc/hostname"
+cp -R --no-preserve=ownership "$REPO_ROOT/rootfs/." "$MNT/"
+( cd "$REPO_ROOT/rootfs" && find . -type f ) | while read -r f; do
+  chown 0:0 "$MNT/$f"
+  case "$f" in
+    ./usr/local/bin/*|./usr/local/sbin/*|./usr/local/libexec/*|./etc/init.d/*|./etc/local.d/*.start) chmod 755 "$MNT/$f" ;;
+    *) chmod 644 "$MNT/$f" ;;
+  esac
+done
+( cd "$REPO_ROOT/rootfs" && find . -type l ) | while read -r f; do
+  chown -h 0:0 "$MNT/$f"
+done
+
+# postmarketOS user: create 'user' if the rootfs does not have it
+USER_UID="$(awk -F: '$1 == "user" { print $3 }' "$MNT/etc/passwd" 2>/dev/null || true)"
+USER_GID="$(awk -F: '$1 == "user" { print $4 }' "$MNT/etc/passwd" 2>/dev/null || true)"
+if [[ -z "$USER_UID" ]]; then
+  echo "== Creating the 'user' account..."
+  in_chroot adduser -D -u 1000 -G users -s /bin/sh user 2>/dev/null || \
+  in_chroot adduser -D -s /bin/sh user 2>/dev/null || \
+  echo "[!] Could not create user 'user' with adduser; creating it manually."
+  if ! grep -q '^user:' "$MNT/etc/passwd"; then
+    echo 'user:x:1000:1000::/home/user:/bin/sh' >> "$MNT/etc/passwd"
+    echo 'user:x:1000:' >> "$MNT/etc/group"
+    mkdir -p "$MNT/home/user"
+    chown 1000:1000 "$MNT/home/user"
+    chmod 755 "$MNT/home/user"
+  fi
+  USER_UID=1000; USER_GID=1000
+fi
+USER_UID="${USER_UID:-1000}"; USER_GID="${USER_GID:-1000}"
+[[ -d "$MNT/home/user" ]] || { mkdir -p "$MNT/home/user"; chown "$USER_UID:$USER_GID" "$MNT/home/user"; }
+
+# sudo for the user (wheel group)
+[[ -d "$MNT/etc/sudoers.d" ]] || install -d -m 750 "$MNT/etc/sudoers.d"
+echo '%wheel ALL=(ALL:ALL) ALL' > "$MNT/etc/sudoers.d/10-wheel"; chmod 440 "$MNT/etc/sudoers.d/10-wheel"
+
+mkdir -p "$MNT/etc/tarkin"
+printf 'XKB_DEFAULT_LAYOUT=%s\nTARKIN_SESSION=terminal\n' "$KEYMAP" > "$MNT/etc/tarkin/console.env"
+chmod 644 "$MNT/etc/tarkin/console.env"
+printf '%s\n' "$TARKIN_VERSION" > "$MNT/etc/tarkin/version"
+chmod 644 "$MNT/etc/tarkin/version"
+printf '%s\n' "$KVER" > "$MNT/etc/tarkin/kernel-release"
+chmod 644 "$MNT/etc/tarkin/kernel-release"
+mkdir -p "$MNT/var/log"
+
+if [[ "$(state_get MODULES_KVER)" == "$KVER" ]]; then
+  echo "== [resume] ChromeOS kernel modules ($KVER) and firmware already copied."
+else
+  echo "== Copying ChromeOS kernel modules ($KVER) and firmware..."
+  mkdir -p "$MNT/usr/lib/modules" "$MNT/usr/lib/firmware/updates"
+  cp -a "/lib/modules/$KVER" "$MNT/usr/lib/modules/"
+  cp -a /lib/firmware/. "$MNT/usr/lib/firmware/updates/"
+  sync
+  state_set MODULES_KVER "$KVER"
+fi
+
+FW_DIR="$MNT/usr/lib/firmware/updates/mediatek/mt7925"
+mkdir -p "$FW_DIR"
+FW_URL="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mediatek/mt7925"
+for blob in WIFI_MT7925_PATCH_MCU_1_1_hdr.bin WIFI_RAM_CODE_MT7925_1_1.bin BT_RAM_CODE_MT7925_1_1_hdr.bin; do
+  if [[ ! -s "$FW_DIR/$blob" ]]; then
+    echo "   [!] $blob missing from ChromeOS, downloading..."
+    curl "${CURL_OPTS[@]}" --max-time 90 "$FW_URL/$blob" -o "$FW_DIR/$blob" \
+      || { rm -f "$FW_DIR/$blob"; echo "   [!] $blob unavailable: Wi-Fi may not come up." >&2; }
+  fi
+done
+
+mkdir -p "$MNT/etc/wpa_supplicant"
+WPA_CONF="$MNT/etc/wpa_supplicant/wpa_supplicant-wlan0.conf"
+if (( ! SKIP_WIFI )) && [[ -n "$WIFI_SSID" ]]; then
+  echo "== Configuring Wi-Fi for '$WIFI_SSID'..."
+  ( umask 077
+    {
+      echo "ctrl_interface=/run/wpa_supplicant"
+      echo "update_config=1"
+      [[ -z "${WIFI_COUNTRY:-}" ]] || echo "country=$WIFI_COUNTRY"
+      echo "network={"
+      echo "  ssid=$(printf '%s' "$WIFI_SSID" | od -An -tx1 -v | tr -d ' \n')"
+      echo "  psk=\"$WIFI_PASS\""
+      echo "  key_mgmt=WPA-PSK"
+      echo "}"
+    } > "$WPA_CONF" )
+  chmod 600 "$WPA_CONF"
+fi
+
+# Everything the stick needs on top of the minirootfs (isolated chroot, needs network).
+# The first list is mandatory: without it the stick has no terminal.
+ESSENTIAL_PKGS="openrc eudev cage foot foot-terminfo seatd wpa_supplicant dhcpcd sudo nano
+  mesa-dri-gallium mesa-egl mesa-gbm xkeyboard-config alsa-utils util-linux pciutils iw"
+# postmarketOS packages (best effort: they turn the Alpine base into a postmarketOS userland)
+PMOS_PKGS="postmarketos-base postmarketos-base-openrc postmarketos-artwork-icons"
+
+PKG_OK=1
+if [[ "${ALLOW_NO_PKGS:-0}" == 1 ]]; then
+  echo "[i] ALLOW_NO_PKGS=1: skipping the package install entirely (no terminal, no Wi-Fi tools on the stick)."
+elif step_done packages && [[ -x "$MNT/usr/bin/cage" && -x "$MNT/usr/bin/sudo" ]]; then
+  echo "== [resume] Packages already installed on the stick."
+else
+  echo "== Installing postmarketOS + the terminal (cage, foot, seatd) in the new rootfs (isolated chroot, needs network)..."
+  if [[ -z "${PMOS_REPO:-}" ]]; then
+    PMOS_REPO="$(pmos_repo_url)" || PMOS_REPO=""
+  fi
+  [[ -n "$PMOS_REPO" ]] || echo "   [!] postmarketOS repository unreachable; only the Alpine packages will be installed." >&2
+  # Alpine branch of the very same mirror the minirootfs came from (fallback: latest-stable on the CDN)
+  ALPINE_BRANCH="${ALPINE_BRANCH:-latest-stable}"
+  ALPINE_REPO="https://dl-cdn.alpinelinux.org/alpine/$ALPINE_BRANCH"
+  if [[ "$ARCHIVE_URL" =~ ^(https?://[^/]+/.*)/releases/aarch64/[^/]+$ ]]; then
+    ALPINE_REPO="${BASH_REMATCH[1]}/$ALPINE_BRANCH"
+  fi
+  sync
+  rm -f "$MNT/lib/apk/db/lock" "$MNT/var/lib/apk/db/lock" 2>/dev/null || true
+  resolv_saved=0
+  if [[ -e "$MNT/etc/resolv.conf" || -L "$MNT/etc/resolv.conf" ]]; then
+    mv -f "$MNT/etc/resolv.conf" "$MNT/etc/resolv.conf.orig"; resolv_saved=1
+  fi
+  cp /etc/resolv.conf "$MNT/etc/resolv.conf" 2>/dev/null || true
+  printf 'nameserver 1.1.1.1\nnameserver 9.9.9.9\n' >> "$MNT/etc/resolv.conf"
+  mkdir -p "$MNT/etc/apk"
+  {
+    printf '%s/main\n%s/community\n' "$ALPINE_REPO" "$ALPINE_REPO"
+    [[ -z "$PMOS_REPO" ]] || printf '%s/aarch64\n' "$PMOS_REPO"
+  } > "$MNT/etc/apk/repositories"
+  echo "   Alpine : $ALPINE_REPO"
+  echo "   pmOS   : ${PMOS_REPO:-unavailable}"
+  in_chroot apk update \
+    || { PKG_OK=0; echo "[!] apk update failed (no network from this shell, or no route to the mirrors?)." >&2; }
+  if (( PKG_OK )); then
+    # shellcheck disable=SC2086
+    if ! in_chroot apk add --no-cache $ESSENTIAL_PKGS; then
+      PKG_OK=0
+      echo "[!] The essential packages (terminal, seatd, Wi-Fi, sudo) could not be installed." >&2
+    fi
+  fi
+  if (( PKG_OK )); then
+    # Installed one by one: a failure in the OpenRC glue must not lose the base.
+    for pkg in $PMOS_PKGS; do
+      if in_chroot apk add --no-cache "$pkg"; then
+        echo "   postmarketOS package installed: $pkg"
+      else
+        echo "[!] Could not install $pkg (missing dependency in the repository?). The stick keeps the Alpine base; it still boots, but it is not a full postmarketOS userland." >&2
+      fi
+    done
+  fi
+  sync
+  [[ -x "$MNT/usr/bin/wpa_supplicant" && -x "$MNT/usr/bin/cage" && -x "$MNT/usr/bin/foot" && -x "$MNT/usr/bin/seatd" && -x "$MNT/usr/bin/sudo" && -x "$MNT/sbin/openrc" ]] || PKG_OK=0
+  rm -f "$MNT/etc/resolv.conf"
+  if (( resolv_saved )); then mv -f "$MNT/etc/resolv.conf.orig" "$MNT/etc/resolv.conf"; fi
+  restore_sysctl
+  throttle_writeback
+  if (( PKG_OK )); then mark_done packages; fi
+fi
+
+[[ -x "$MNT/usr/bin/usermod" || -x "$MNT/sbin/adduser" || -x "$MNT/usr/sbin/adduser" ]] \
+  || echo "[!] usermod/adduser not found in the rootfs; user creation may have failed."
+
+# Add user to the groups needed for the console and for sudo.
+add_user_to_group() {
+  local g="$1"
+  if in_chroot addgroup "$g" 2>/dev/null; then :; fi          # create it if missing
+  grep -q "^$g:" "$MNT/etc/group" || return 0                  # group does not exist here
+  if ! in_chroot addgroup user "$g" 2>/dev/null; then
+    # addgroup refuses when the user is already a member; only report real failures
+    awk -F: -v g="$g" -v u="user" '$1 == g { n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == u) ok = 1 } END { exit !ok }' \
+      "$MNT/etc/group" || echo "[!] Could not add user to group $g." >&2
+  fi
+}
+for g in video input render audio seat wheel; do add_user_to_group "$g"; done
+
+SUDO_OK=0
+user_groups=" $(in_chroot id -nG user 2>/dev/null || true) "
+visudo_path=""
+for v in /usr/bin/visudo /usr/sbin/visudo /sbin/visudo; do
+  [[ -x "$MNT$v" ]] && { visudo_path="$v"; break; }
+done
+if [[ -x "$MNT/usr/bin/sudo" && -n "$visudo_path" && "$user_groups" == *" wheel "* ]] \
+   && in_chroot "$visudo_path" -c >/dev/null 2>&1; then
+  SUDO_OK=1
+fi
+
+if (( NEED_PASSWORD )); then
+  in_chroot_stdin "$(printf 'user:%s\n' "$USER_PASS")" chpasswd \
+    || die "Could not set the password of user on the stick."
+  if (( ! SUDO_OK )); then
+    in_chroot_stdin "$(printf 'root:%s\n' "$USER_PASS")" chpasswd || die "Could not set the root password on the stick."
+    echo "   [!] sudo is not usable on the stick, so root is NOT locked: root now has the same password as user."
+  fi
+  USER_PASS=""
+  mark_done password
+  echo "   Password set for user."
+fi
+if (( SUDO_OK )); then
+  in_chroot passwd -l root >/dev/null 2>&1 || true
+  echo "   sudo works for user (wheel group, sudoers checked); root login locked."
+fi
+
+if (( ! SKIP_WIFI )) && [[ -f "$WPA_CONF" ]]; then
+  mark_done wifi
+fi
+if [[ -f "$WPA_CONF" && -x "$MNT/usr/bin/wpa_passphrase" ]] && grep -q '^  psk="' "$WPA_CONF"; then
+  conf_pass="$(sed -n 's/^  psk="\(.*\)"$/\1/p' "$WPA_CONF" | head -n 1)"
+  conf_ssid_hex="$(sed -n 's/^  ssid=\([0-9a-f]*\)$/\1/p' "$WPA_CONF" | head -n 1)"
+  hashed=""
+  if [[ -n "$conf_pass" && -n "$conf_ssid_hex" ]]; then
+    conf_ssid="$(printf '%b' "$(sed 's/\(..\)/\\x\1/g' <<<"$conf_ssid_hex")")"
+    hashed="$(in_chroot_stdin "$(printf '%s\n' "$conf_pass")" /usr/bin/wpa_passphrase "$conf_ssid" 2>/dev/null | sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p')" || hashed=""
+  fi
+  if [[ "$hashed" =~ ^[0-9a-f]{64}$ ]]; then
+    sed -i "s/^  psk=.*/  psk=$hashed/" "$WPA_CONF"
+    echo "   Wi-Fi passphrase stored as a hashed PSK."
+  else
+    echo "   [!] Could not hash the Wi-Fi passphrase; it stays in the root-only (0600) config file."
+  fi
+  conf_pass=""
+fi
+sync
+
+# OpenRC services: enable the Tarkin services and networking
+echo "== Enabling OpenRC services..."
+# rc-update can fail inside a chroot (it needs /run and /proc); the symlink
+# fallback does the same thing and is what OpenRC reads anyway.
+enable_svc() {
+  local svc="$1" level="$2"
+  [[ -x "$MNT/etc/init.d/$svc" ]] || { echo "[!] OpenRC service not found: $svc" >&2; return 0; }
+  mkdir -p "$MNT/etc/runlevels/$level"
+  in_chroot rc-update add "$svc" "$level" 2>/dev/null \
+    || ln -sfn "/etc/init.d/$svc" "$MNT/etc/runlevels/$level/$svc"
+}
+# Base runlevels, in the order postmarketOS/Alpine expect them (this is what
+# postmarketos-base-openrc does on an installed system).
+# eudev replaces Alpine's mdev: drop the mdev link the minirootfs ships with,
+# otherwise two device managers fight over /dev.
+if [[ -e "$MNT/lib/udev/udevd" || -e "$MNT/usr/lib/udev/udevd" || -x "$MNT/usr/bin/udevadm" ]]; then
+  rm -f "$MNT"/etc/runlevels/*/mdev
+fi
+for svc in devfs dmesg hwdrivers; do enable_svc "$svc" sysinit; done
+for svc in udev udev-trigger udev-settle; do enable_svc "$svc" sysinit; done
+for svc in modules sysctl hostname bootmisc swap; do enable_svc "$svc" boot; done
+for svc in networking wpa_supplicant dhcpcd; do enable_svc "$svc" default; done
+for svc in seatd tarkin-touchpad tarkin-bootcheck tarkin-firstboot tarkin-console; do
+  enable_svc "$svc" default
+done
+for svc in local; do enable_svc "$svc" default; done
+for svc in killprocs mount-ro savecache; do enable_svc "$svc" shutdown; done
+
+# The local service runs /etc/local.d/*.start; keep it enabled only if present.
+if [[ ! -x "$MNT/etc/init.d/local" ]]; then
+  rm -f "$MNT/etc/runlevels/default/local"
+fi
+
+# No getty on tty1: the actual screen owner is cage+foot (tarkin-console).
+# Spare virtual terminals stay available on tty2-tty6 for a rescue shell.
+if [[ -f "$MNT/etc/inittab" ]]; then
+  grep -q '^tty2::' "$MNT/etc/inittab" || cat >> "$MNT/etc/inittab" <<'INITTAB'
+
+# Rescue terminals (Ctrl+Alt+F2 ... F6). tty1 belongs to tarkin-console.
+tty2::respawn:/sbin/getty 38400 tty2 linux
+tty3::respawn:/sbin/getty 38400 tty3 linux
+INITTAB
+fi
+sync
+if [[ -x "$MNT/etc/local.d/tarkin-startup.start" ]]; then
+  chmod 755 "$MNT/etc/local.d/tarkin-startup.start"
+fi
+
+echo "== Writing the signed kernel to $part1..."
+dd if="$KERNEL_TMP_DIR/kernel.bin" of="$part1" bs=1M conv=fsync status=progress
+sync
+
+echo "== Verifying what was written to $part1..."
+ksize="$(stat -c %s "$KERNEL_TMP_DIR/kernel.bin")"
+dd if="$part1" of="$KERNEL_TMP_DIR/readback.bin" bs=1M count=$(( (ksize + 1048575) / 1048576 )) status=none
+head -c "$ksize" "$KERNEL_TMP_DIR/readback.bin" > "$KERNEL_TMP_DIR/readback.trim"
+[[ "$(sha256sum < "$KERNEL_TMP_DIR/readback.trim" | awk '{print $1}')" == "$(sha256sum < "$KERNEL_TMP_DIR/kernel.bin" | awk '{print $1}')" ]] \
+  || die "The kernel read back from $part1 differs from what was written. Try another USB port or stick."
+futility vbutil_kernel --verify "$KERNEL_TMP_DIR/readback.trim" >/dev/null || die "The kernel on $part1 does not verify."
+cgpt add -i 1 -S 1 -T 1 -P 15 "$DEV"
+cgpt show "$DEV"
+echo "   Kernel on $part1: written and verified."
+
+if [[ "$PKG_OK" != 1 && "${ALLOW_NO_PKGS:-0}" != 1 ]]; then
+  cat <<'WARN'
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+[!] WARNING: the packages (wpa_supplicant, cage, foot, seatd, sudo, ...) could NOT all
+    be installed on the stick. The system will probably boot but may have no
+    on-screen terminal and no Wi-Fi tools.
+    Fix the network (see README, "Troubleshooting") and run the same command again:
+        sudo bash install.sh     (it resumes and retries only the package step)
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+WARN
+  RESUMABLE=0
+  exit 1
+fi
+mark_done complete
+RESUMABLE=0
+cat <<EOF
+==========================================================
+[+] USB written: $DEV   (postmarketOS-sur-Google-Tarkin-CM1406 v$TARKIN_VERSION)
+
+Boot it:
+ 1. Leave the stick plugged in and power the Chromebook off, then on.
+ 2. At the 'OS verification is OFF' screen press Ctrl+U (or pick "Boot from external disk").
+ 3. Wait 1-2 minutes: a terminal appears on the screen (the firmware logo may stay up for a while).
+    Password (sudo): the one you chose. Root login is locked. Wi-Fi: sudo tarkin-wifi "Network".
+    If the screen stays black or frozen on the logo for 3 minutes, power off, then see README, "Troubleshooting".
+
+If nothing works: hold the power button, unplug the stick, then press Ctrl+D to boot ChromeOS.
+To see what happened: run  sudo bash scripts/check-usb.sh  in ChromeOS (see README, "Troubleshooting").
+After a ChromeOS update, if the stick no longer boots:  sudo bash scripts/repair-boot.sh
+The downloaded rootfs stays in $DL_DIR for the next stick (remove it with: sudo rm -rf $DL_DIR).
+==========================================================
+EOF

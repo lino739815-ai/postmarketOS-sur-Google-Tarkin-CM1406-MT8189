@@ -1,0 +1,2 @@
+# Settings read by /etc/init.d/tarkin-console.
+# The keyboard layout comes from /etc/tarkin/console.env.

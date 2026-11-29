@@ -1,0 +1,22 @@
+# Images, archives and downloads
+*.zip
+*.tar
+*.tar.*
+*.img
+*.img.xz
+*.img.gz
+*.bin
+report.txt
+running.dts
+stock-fit-layout.txt
+tarkin-report/
+pf/
+*.log
+
+# Root filesystem downloads (fetched by the installer, never committed)
+alpine-minirootfs-*.tar.gz
+alpine-minirootfs-*.tar.gz.sha256
+postmarketos-*.tar.gz*
+
+# The postmarketOS repository key IS tracked (rootfs/etc/apk/keys/*.pub)
+!rootfs/etc/apk/keys/*.pub

@@ -1,0 +1,50 @@
+#!/bin/bash
+# Starts the on-screen terminal on the built-in panel.
+# Runs as the 'user' account, started by the tarkin-console OpenRC service.
+set -u
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null || true
+chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
+
+# seatd does not wait for a virtual terminal: the ChromeOS kernel has no VT
+# support that Wayland clients could use (verified on the CM1406).
+export LIBSEAT_BACKEND=seatd
+export SEATD_VTBOUND=0
+export LANG=C.UTF-8
+unset WAYLAND_DISPLAY DISPLAY
+
+[[ -f /etc/tarkin/console.env ]] && . /etc/tarkin/console.env
+
+# Pick the Mali/MediaTek DRM node when the kernel exposes several cards.
+card=""
+n=0
+while (( n < 30 )); do
+  for c in /sys/class/drm/card[0-9]; do
+    [[ -e "$c" ]] || continue
+    dev="/dev/dri/$(basename "$c")"
+    [[ -e "$dev" ]] || continue
+    if [[ "$(readlink -f "$c/device/driver" 2>/dev/null)" == *mediatek* ]]; then
+      card="$dev"; break
+    fi
+    [[ -n "$card" ]] || card="$dev"
+  done
+  [[ -n "$card" ]] && break
+  sleep 1; n=$((n + 1))
+done
+if [[ -z "$card" ]]; then
+  echo "tarkin-console: no /dev/dri/card* after ${n}s; is the GPU driver bound?" >&2
+  exit 1
+fi
+
+export AQ_DRM_DEVICES="$card"
+export WLR_DRM_DEVICES="$card"
+export WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1
+export XKB_DEFAULT_LAYOUT="${XKB_DEFAULT_LAYOUT:-fr}"
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=foot
+echo "tarkin-console: display $card, keyboard layout $XKB_DEFAULT_LAYOUT"
+
+cd "$HOME" 2>/dev/null || cd /
+# cage puts the terminal full screen; software rendering works without the
+# proprietary Mali userspace, which the ChromeOS kernel does not provide here.
+exec cage -- foot

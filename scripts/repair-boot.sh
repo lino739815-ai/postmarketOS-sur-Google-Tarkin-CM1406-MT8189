@@ -1,0 +1,112 @@
+#!/bin/bash
+# repair-boot.sh - make a Tarkin stick bootable again, from ChromeOS, without erasing it.
+# Usage: sudo bash scripts/repair-boot.sh [/dev/sdX] [--cmdline "..."]
+#
+# What it repairs:
+#   1. re-signs the RUNNING ChromeOS kernel with the developer keys and writes it
+#      back to partition 1 of the stick (after a ChromeOS update the kernel changed
+#      and the stick still carries the old modules);
+#   2. copies the modules and firmware of the running kernel onto the stick;
+#   3. re-marks partition 1 successful with priority 15;
+#   4. re-enables developer-mode USB boot.
+# The root filesystem is never formatted; installed packages and files are kept.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib-chromeos.sh
+. "$HERE/lib-chromeos.sh"
+
+CMDLINE='console= loglevel=7 init=/sbin/init root=PARTUUID=%U/PARTNROFF=1 rootwait rw noinitrd net.ifnames=0 lsm=capability,landlock,yama,bpf cpuidle.governor=teo irqchip.gicv3_pseudo_nmi=1'
+KB=/usr/share/vboot/devkeys/kernel.keyblock
+SK=/usr/share/vboot/devkeys/kernel_data_key.vbprivk
+KVER="$(uname -r)"
+
+die() { echo "[-] $*" >&2; exit 1; }
+[[ $EUID -eq 0 ]] || die "Run as root:  sudo bash scripts/repair-boot.sh"
+
+DEV=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --cmdline) CMDLINE="${2:?missing value for --cmdline}"; shift 2 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -*) die "Unknown option: $1" ;;
+    *) DEV="$1"; shift ;;
+  esac
+done
+
+if [[ -z "$DEV" ]]; then
+  for d in $(tarkin_usb_disks); do
+    if tarkin_is_tarkin_stick "$d"; then DEV="$d"; break; fi
+  done
+fi
+[[ -n "$DEV" ]] || die "No Tarkin stick found. Plug it in, or pass the device (e.g. /dev/sda)."
+[[ -b "$DEV" ]] || die "$DEV is not a block device."
+why="$(tarkin_is_safe_usb_disk "$DEV" 2>&1)" || die "Refusing $DEV: $why"
+[[ -f "$KB" && -f "$SK" ]] || die "ChromeOS developer signing keys are missing."
+
+part1="$(tarkin_part "$DEV" 1)"
+part2="$(tarkin_part "$DEV" 2)"
+[[ -b "$part1" ]] || die "$part1 does not exist: is this really a Tarkin stick? (cgpt show $DEV)"
+[[ -b "$part2" ]] || die "$part2 does not exist."
+tarkin_is_tarkin_stick "$DEV" || echo "[i] This stick does not look like a Tarkin stick (kernel GUID / PMOS label); continuing anyway."
+
+blockers="$(tarkin_stick_blockers "$DEV")"
+if [[ -n "$blockers" ]]; then
+  echo "[-] $DEV is in use:" >&2
+  printf '%s\n' "$blockers" | cut -f2- | sed 's/^/      - /' >&2
+  die "Close the programs above (or eject it in the Files app), then run this again."
+fi
+
+echo "== Repairing $DEV with the running kernel $KVER"
+tmp="$(mktemp -d /var/tmp/tarkin-repair.XXXXXX)"
+trap 'rm -rf "$tmp"' EXIT
+
+echo "-- Reading the running ChromeOS kernel"
+running_disk="$(rootdev -s -d)"
+running_root="$(rootdev -s)"
+root_num="${running_root##*[!0-9]}"
+kern_num=$((root_num - 1))
+running_kern="$(tarkin_part "$running_disk" "$kern_num")"
+[[ -b "$running_kern" ]] || die "Cannot find the running kernel partition ($running_kern)."
+dd if="$running_kern" of="$tmp/stock.bin" bs=1M status=none
+printf '%s\n' "$CMDLINE" > "$tmp/cmdline"
+
+echo "-- Re-signing it with the developer keys (flags 0)"
+futility vbutil_kernel --repack "$tmp/kernel.bin" --oldblob "$tmp/stock.bin" \
+  --keyblock "$KB" --signprivate "$SK" --config "$tmp/cmdline" --flags 0
+futility vbutil_kernel --verify "$tmp/kernel.bin" >/dev/null || die "The re-signed kernel does not verify."
+
+echo "-- Writing it to $part1"
+dd if="$tmp/kernel.bin" of="$part1" bs=1M conv=fsync status=none
+sync
+dd if="$part1" of="$tmp/readback.bin" bs=1M count=$(( ($(stat -c %s "$tmp/kernel.bin") + 1048575) / 1048576 )) status=none
+head -c "$(stat -c %s "$tmp/kernel.bin")" "$tmp/readback.bin" > "$tmp/readback.trim"
+cmp -s "$tmp/readback.trim" "$tmp/kernel.bin" || die "Read-back differs: try another USB port or stick."
+futility vbutil_kernel --verify "$tmp/readback.trim" >/dev/null || die "The kernel on $part1 does not verify."
+cgpt add -i 1 -S 1 -T 1 -P 15 "$DEV"
+echo "   kernel written, verified and marked successful."
+
+echo "-- Copying the modules and firmware of $KVER onto the stick"
+mnt="$(mktemp -d /var/tmp/tarkin-repair-mnt.XXXXXX)"
+mount "$part2" "$mnt"
+cleanup_mnt() { umount "$mnt" 2>/dev/null || true; rmdir "$mnt" 2>/dev/null || true; }
+trap 'cleanup_mnt; rm -rf "$tmp"' EXIT
+if [[ ! -d "/lib/modules/$KVER" ]]; then
+  echo "[!] /lib/modules/$KVER is missing on this machine; the kernel modules on the stick were left as they are." >&2
+else
+  mkdir -p "$mnt/lib/modules" "$mnt/lib/firmware"
+  # Keep the previous copy as a fallback, then replace it.
+  rm -rf "$mnt/lib/modules/$KVER"
+  cp -a "/lib/modules/$KVER" "$mnt/lib/modules/"
+  cp -a /lib/firmware/. "$mnt/lib/firmware/" 2>/dev/null || true
+  printf '%s\n' "$KVER" > "$mnt/etc/tarkin/kernel-release"
+fi
+sync
+cleanup_mnt
+trap 'rm -rf "$tmp"' EXIT
+
+echo "-- Enabling developer-mode USB boot"
+tarkin_enable_usb_boot || echo "[!] crossystem did not confirm the USB boot flags (see above)." >&2
+
+echo
+echo "== Done. Unplug the stick, power off, power on, press Ctrl+U at the boot screen."
+echo "   If it still does not boot:  sudo bash scripts/check-usb.sh $DEV --full"

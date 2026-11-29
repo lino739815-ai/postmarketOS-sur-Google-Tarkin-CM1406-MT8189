@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+# Applies the touchpad settings that make the CM1406 trackpad usable on a
+# generic Linux userspace (tap-to-click, natural scrolling, sane speed).
+# Uses udev + libinput only; does nothing when libinput is absent.
+description="Tarkin touchpad settings"
+
+depend() {
+	need udev
+	after udev-settle
+	before tarkin-console
+}
+
+start() {
+	ebegin "Applying touchpad settings"
+	/usr/local/bin/tarkin-touchpad
+	eend $?
+}

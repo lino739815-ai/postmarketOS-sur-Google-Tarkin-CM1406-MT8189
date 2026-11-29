@@ -1,0 +1,7 @@
+#!/bin/sh
+# Runs at every boot after the local service: keeps the console log from
+# growing without bound on a small stick.
+[ -f /var/log/tarkin-console.log ] || exit 0
+size=$(wc -c < /var/log/tarkin-console.log 2>/dev/null || echo 0)
+[ "$size" -gt 1048576 ] && : > /var/log/tarkin-console.log
+exit 0

@@ -1,0 +1,35 @@
+#!/bin/sh
+# tarkin-touchpad - write a libinput configuration for the CM1406 trackpad.
+# Most of the time the defaults are fine; these settings only make tapping and
+# scrolling match what people expect on this Chromebook.
+set -eu
+
+DIR=/etc/X11/xorg.conf.d
+CONF="$DIR/40-tarkin-touchpad.conf"
+
+# Only useful with X11; Wayland reads the udev property below instead.
+mkdir -p "$DIR"
+cat > "$CONF" <<'EOF'
+Section "InputClass"
+    Identifier "Tarkin trackpad"
+    MatchIsTouchpad "on"
+    Driver "libinput"
+    Option "Tapping" "on"
+    Option "TappingButtonMap" "lrm"
+    Option "NaturalScrolling" "true"
+    Option "ScrollMethod" "twofinger"
+    Option "DisableWhileTyping" "true"
+EndSection
+EOF
+
+# Wayland (cage/foot, Hyprland, sway) uses libinput defaults; nothing to write.
+if [ -d /etc/udev/rules.d ]; then
+	cat > /etc/udev/rules.d/90-tarkin-touchpad.rules <<'EOF'
+# CM1406: the trackpad is an I2C HID device; make sure libinput claims it.
+ACTION=="add|change", KERNEL=="event*", SUBSYSTEM=="input", \
+  ATTRS{name}=="*[Tt]ouchpad*", ENV{ID_INPUT_TOUCHPAD}="1"
+EOF
+fi
+
+echo "touchpad: settings written (X11: $CONF, udev: /etc/udev/rules.d/90-tarkin-touchpad.rules)"
+exit 0
