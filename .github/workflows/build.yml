@@ -362,8 +362,26 @@ jobs:
 
       - name: unpack the rootfs
         run: |
+          set -uo pipefail
+          # download-artifact puts the files under the path given, but the
+          # layout of an artefact is not something to assume: find the tarball.
+          tarball="$(find dist -maxdepth 3 -name 'tarkin-rootfs.tar.gz' | head -1)"
+          if [[ -z "$tarball" ]]; then
+            echo "::error::no tarkin-rootfs.tar.gz in the downloaded artefact"
+            echo "::error::dist contains: $(find dist -maxdepth 2 | head -20 | tr '\n' ' ')"
+            exit 1
+          fi
+          echo "using $tarball ($(du -h "$tarball" | cut -f1))"
           mkdir -p dist/rootfs
-          sudo tar -C dist/rootfs -xzf dist/tarkin-rootfs.tar.gz
+          if ! sudo tar --numeric-owner -C dist/rootfs -xzf "$tarball"; then
+            echo "::error::extracting $tarball failed"
+            exit 1
+          fi
+          sudo chown -R "$(id -u):$(id -g)" dist/rootfs
+          for f in sbin/init etc/inittab bin/sh; do
+            [[ -e "dist/rootfs/$f" ]] || { echo "::error::unpacked rootfs has no $f"; exit 1; }
+          done
+          echo "unpacked $(du -sh dist/rootfs | cut -f1)"
 
       - name: write the FIT description and validate it
         run: |
@@ -406,6 +424,7 @@ jobs:
       - name: make a test kernel when none was supplied
         run: |
           set -euo pipefail
+          mkdir -p dist
           # A 4 MiB file whose bytes 56..60 are the arm64 Image magic, so the
           # assembler's layout checks run for real. It is NOT a kernel and the
           # resulting image is explicitly labelled a test image below.
