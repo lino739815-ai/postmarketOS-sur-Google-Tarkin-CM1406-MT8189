@@ -344,6 +344,7 @@ docs/PHASE9-BOOT.md           phase 9 : procédure d'essai de démarrage physiqu
 docs/EMMC_INSTALLATION.md     phase 9 : les deux modes d'installation, et le pas-à-pas eMMC
 docs/EMMC_RECOVERY.md         phase 9 : ce qui est récupérable, ce qui ne l'est pas
 docs/REPORT-PHASE9.md         rapport de phase 9 : audit, pipeline, ce que rien ne prouve
+docs/REPORT-PHASE10.md        rapport de phase 10 : le défaut qui effaçait la table, tests
 docs/KERNEL.md                noyau, modules, firmware : mise à jour reproductible
 docs/NETWORK.md               Wi-Fi MT7925 et Bluetooth : pilotes, firmwares, choix de pile
 docs/AUDIO.md                 RT5650 : UCM, routage, diagnostics
