@@ -21,6 +21,8 @@
 #                        then asks you to type an exact confirmation phrase
 #   --dry-run            reports everything it would do, writes nothing
 #   --yes '<phrase>'     non-interactive confirmation; the phrase must match
+#   --source <dev>       copy the payload from this disk instead of the running one
+#   --compatible <str>   override the board compatible string (tests only)
 #                        exactly ("ERASE <diskname>"), otherwise nothing happens
 #
 # Safety gates, all of which abort before anything is written:
@@ -50,6 +52,7 @@ TARGET=""
 YES_PHRASE=""
 KEEP_STOCK_KERNEL=0
 ASSUME_SOURCE=""
+ASSUME_COMPAT=""
 
 die()  { printf '[-] %s\n' "$*" >&2; exit 1; }
 warn() { printf '[!] %s\n' "$*" >&2; }
@@ -65,6 +68,11 @@ while [[ $# -gt 0 ]]; do
     --yes)         YES_PHRASE="${2:?--yes needs the confirmation phrase}"; shift 2 ;;
     --keep-stock-kernel) KEEP_STOCK_KERNEL=1; shift ;;
     --source)      ASSUME_SOURCE="${2:?--source needs a device}"; shift 2 ;;
+    # Testing hook, documented in --help: the board compatible string, for
+    # running the installer against a disposable disk on a machine that is not
+    # a Chromebook. It cannot make the installer do anything it would not do on
+    # the board; it only answers the question "is this a Tarkin".
+    --compatible)  ASSUME_COMPAT="${2:?--compatible needs a string}"; shift 2 ;;
     -h|--help)     usage; exit 0 ;;
     *)             die "unknown option: $1 (see --help)" ;;
   esac
@@ -84,7 +92,7 @@ done
 # ---------------------------------------------------------------------------
 step "Checking the running system"
 BOARD_OK=0
-tarkin_is_tarkin_board && BOARD_OK=1
+tarkin_is_tarkin_board "${ASSUME_COMPAT:-}" && BOARD_OK=1
 if (( BOARD_OK )); then
   say "   board       : google,tarkin (MT8189)"
 else
@@ -247,6 +255,41 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Tools. Checked HERE, not where they are used: the partition table is built
+# after the start of the disk has already been zeroed, so discovering that the
+# tool is missing at that point would leave the machine with no table at all
+# and no way back except external recovery media.
+# ---------------------------------------------------------------------------
+step "Checking the tools this install needs"
+MISSING_TOOLS=0
+need_tool() {
+  if command -v "$1" >/dev/null 2>&1; then
+    say "   [ok]   $1"
+  else
+    warn "   [missing] $1: $2"
+    MISSING_TOOLS=$((MISSING_TOOLS + 1))
+  fi
+}
+# The partition table backend. cgpt is the ChromeOS tool and is what a
+# postmarketOS image does not necessarily ship; sgdisk writes the same table.
+GPT_TOOL=""
+if command -v cgpt >/dev/null 2>&1; then
+  GPT_TOOL=cgpt; say "   [ok]   cgpt (partition table)"
+elif command -v sgdisk >/dev/null 2>&1; then
+  GPT_TOOL=sgdisk; warn "   cgpt is missing, using sgdisk (same table, different tool)"
+else
+  GPT_TOOL=none; warn "   [missing] cgpt or sgdisk: cannot create the partition table"
+  MISSING_TOOLS=$((MISSING_TOOLS + 1))
+fi
+need_tool mkfs.ext4 "formatting the root filesystem (e2fsprogs)"
+need_tool tar       "unpacking the root filesystem"
+need_tool mount     "mounting the new root (util-linux)"
+need_tool blockdev  "sizes and flushing (util-linux)"
+if (( MISSING_TOOLS )); then
+  die "$MISSING_TOOLS required tool(s) are missing. Nothing was written. Install them (apk add e2fsprogs tar util-linux e2fsprogs-extra or gdisk) and run again."
+fi
+
+# ---------------------------------------------------------------------------
 # The plan, shown before anything is written.
 # ---------------------------------------------------------------------------
 step "Plan for $TARGET"
@@ -320,8 +363,14 @@ if command -v cgpt >/dev/null 2>&1; then
   else
     warn "   could not save the previous partition table (continuing)"
   fi
+elif command -v sgdisk >/dev/null 2>&1; then
+  if sgdisk -p "$TARGET" > "$STATEDIR/chromeos-gpt-before.txt" 2>/dev/null; then
+    say "   [ok]   previous partition table saved: $STATEDIR/chromeos-gpt-before.txt"
+  else
+    warn "   could not save the previous partition table (continuing)"
+  fi
 else
-  warn "   cgpt is not available to read the previous partition table (continuing)"
+  warn "   no GPT tool to read the previous partition table (continuing)"
 fi
 # The first 34 sectors are the protective MBR and the primary GPT header/array.
 if dd if="$TARGET" of="$STATEDIR/chromeos-gpt-before.bin" bs=512 count=34 status=none 2>/dev/null; then
@@ -342,26 +391,50 @@ cannot restore it. To bring ChromeOS back, use a ChromeOS recovery image for
 this model (see docs/EMMC_RECOVERY.md).
 BEFORE
 
+WRITE_STARTED=1   # from here on, an interruption leaves a describable mess
+
 # Zero the first and last megabyte so no old signature survives, then build a
 # fresh GPT with cgpt (the ChromeOS tool, so the layout is the one the firmware
 # and our other scripts already understand).
-dd if=/dev/zero of="$TARGET" bs=1M count=1 conv=fsync status=none || die "cannot clear the start of $TARGET"
 total_sectors="$(blockdev --getsz "$TARGET")"
-dd if=/dev/zero of="$TARGET" bs=512 seek=$(( total_sectors - 2048 )) count=2048 conv=fsync status=none \
-  || warn "could not clear the end of $TARGET (not fatal)"
-cgpt create "$TARGET" || die "cgpt create failed on $TARGET"
-cgpt boot -p "$TARGET" || die "cgpt boot failed on $TARGET"
-cgpt add -i 1 -t kernel -b "$TARKIN_KPART_START" -s "$TARKIN_KPART_SECTORS" \
-         -l KERN-A -S 1 -T 1 -P 15 "$TARGET" || die "cannot create p1"
-cgpt add -i 2 -t data -b "$TARKIN_ROOT_START" \
-         -s $(( total_sectors - TARKIN_ROOT_START - TARKIN_GP_TAIL )) \
-         -l "$TARKIN_ROOT_LABEL" "$TARGET" || die "cannot create p2"
+ROOT_SECTORS=$(( total_sectors - TARKIN_ROOT_START - TARKIN_GP_TAIL ))
+if [[ "$GPT_TOOL" == cgpt ]]; then
+  dd if=/dev/zero of="$TARGET" bs=1M count=1 conv=fsync status=none || die "cannot clear the start of $TARGET"
+  dd if=/dev/zero of="$TARGET" bs=512 seek=$(( total_sectors - 2048 )) count=2048 conv=fsync status=none \
+    || warn "could not clear the end of $TARGET (not fatal)"
+  cgpt create "$TARGET" || die "cgpt create failed on $TARGET"
+  cgpt boot -p "$TARGET" || die "cgpt boot failed on $TARGET"
+  cgpt add -i 1 -t kernel -b "$TARKIN_KPART_START" -s "$TARKIN_KPART_SECTORS" \
+           -l KERN-A -S 1 -T 1 -P 15 "$TARGET" || die "cannot create p1"
+  cgpt add -i 2 -t data -b "$TARKIN_ROOT_START" -s "$ROOT_SECTORS" \
+           -l "$TARKIN_ROOT_LABEL" "$TARGET" || die "cannot create p2"
+else
+  # sgdisk: -Z zeroes the table and the signatures, -o starts a fresh GPT.
+  # The attribute bits are set one per call: sgdisk ignores all but the first
+  # bit in "1:set:48 49 50 51", which is a silently wrong table.
+  sgdisk -Z "$TARGET" >/dev/null 2>&1 || die "sgdisk -Z failed on $TARGET"
+  sgdisk -o "$TARGET" >/dev/null 2>&1 || die "sgdisk -o failed on $TARGET"
+  sgdisk -n "1:${TARKIN_KPART_START}:$(( TARKIN_KPART_START + TARKIN_KPART_SECTORS - 1 ))" \
+         -t "1:${TARKIN_KERNEL_TYPE_GUID}" -c "1:KERN-A" "$TARGET" >/dev/null \
+    || die "cannot create p1"
+  local b
+  for b in "${KERNEL_ATTR_PRIORITY_BITS[@]}" "$KERNEL_ATTR_TRIES_BIT" "$KERNEL_ATTR_SUCCESSFUL_BIT"; do
+    sgdisk -A "1:set:$b" "$TARGET" >/dev/null || die "cannot set kernel attribute bit $b"
+  done
+  sgdisk -n "2:${TARKIN_ROOT_START}:$(( total_sectors - TARKIN_GP_TAIL - 1 ))" \
+         -t "2:${TARKIN_ROOT_TYPE_GUID}" -c "2:${TARKIN_ROOT_LABEL}" "$TARGET" >/dev/null \
+    || die "cannot create p2"
+fi
 sync
 blockdev --flushbufs "$TARGET" 2>/dev/null || true
 partx -u "$TARGET" 2>/dev/null || partprobe "$TARGET" 2>/dev/null || true
 sleep 1
 [[ -b "$part1" && -b "$part2" ]] || die "partition nodes did not appear for $TARGET (p1=$part1 p2=$part2)"
-cgpt show "$TARGET"
+if [[ "$GPT_TOOL" == cgpt ]]; then
+  cgpt show "$TARGET"
+else
+  sgdisk -p "$TARGET" | sed -n '1,12p'
+fi
 
 step "Installing the boot components"
 # The blob: read back from the running system's kernel partition, so what we
@@ -387,8 +460,33 @@ cgpt add -i 1 -S 1 -T 1 -P 15 "$TARGET" || warn "could not re-arm the kernel att
 step "Installing the root filesystem"
 mkfs.ext4 -F -L "$TARKIN_ROOT_LABEL" "$part2" || die "mkfs.ext4 failed on $part2"
 MNT="$(mktemp -d /var/tmp/tarkin-emmc-mnt.XXXXXX)"
-cleanup() { mountpoint -q "$MNT" 2>/dev/null && umount "$MNT" 2>/dev/null; rmdir "$MNT" 2>/dev/null; }
+
+# Interruption. From the first write onwards the disk is in a state that has to
+# be described, not tidied away: a half-written kernel partition or an unmounted
+# rootfs is not something a cleanup routine can undo, and pretending otherwise
+# would be the dangerous kind of helpful. So the trap unmounts what the script
+# mounted, removes nothing else, and says exactly where things stand.
+WRITE_STARTED=0
+cleanup() {
+  local rc=$?
+  if mountpoint -q "$MNT" 2>/dev/null; then
+    umount "$MNT" 2>/dev/null || umount -l "$MNT" 2>/dev/null || true
+  fi
+  rmdir "$MNT" 2>/dev/null || true
+  if (( WRITE_STARTED )); then
+    sync 2>/dev/null || true
+    printf '\n' >&2
+    printf '*** STOPPED AFTER THE POINT OF NO RETURN (exit %d)\n' "$rc" >&2
+    printf '    %s has a postmarketOS partition table; ChromeOS on it is gone.\n' "$TARGET" >&2
+    printf '    The install is incomplete and will NOT boot in this state.\n' >&2
+    printf '    Re-run this script to finish it, or read docs/EMMC_RECOVERY.md.\n' >&2
+    printf '    The USB stick you booted from is untouched: Ctrl+U still works.\n\n' >&2
+  fi
+  exit "$rc"
+}
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 mount "$part2" "$MNT" || die "cannot mount $part2"
 
 if [[ ! -s "$PAYLOAD" ]]; then
@@ -428,6 +526,14 @@ VERIFY_ERRORS=0
 vok()  { printf '   [ok]   %s\n' "$*"; }
 vbad() { printf '   [FAIL] %s\n' "$*"; VERIFY_ERRORS=$((VERIFY_ERRORS + 1)); }
 
+# The rootfs was just written. Before reading it back, push it out of the page
+# cache and the device queue: verifying data that has not reached the medium is
+# verifying the wrong thing, and on an eMMC with a write cache it is also the
+# one place where a later power loss could lose the install.
+sync
+if command -v blockdev >/dev/null 2>&1; then blockdev --flushbufs "$part2" 2>/dev/null || true; fi
+if command -v blockdev >/dev/null 2>&1; then blockdev --flushbufs "$TARGET" 2>/dev/null || true; fi
+
 [[ -x "$MNT/sbin/init" || -x "$MNT/init" ]] && vok "init present on the new root" \
   || vbad "no /sbin/init on the new root: it would not boot"
 [[ -s "$MNT/lib/modules/$KVER" ]] && vok "modules for $KVER installed" \
@@ -464,9 +570,10 @@ cat <<NEXT
      sudo crossystem dev_boot_internal=1      # boot the internal disk in dev mode
      sudo crossystem                             # read them back
 
-   Then reboot and press Ctrl+D... no: on a Chromebook with a developer-signed
-   kernel on the internal disk, press Ctrl+D at the "OS verification is OFF"
-   screen. Ctrl+U still boots the USB stick.
+   Then reboot. At the "OS verification is OFF" screen, press Ctrl+D to boot
+   the internal disk (the developer-mode path), or Ctrl+U to boot the USB stick
+   instead. On this machine Ctrl+D is the key that reaches the internal disk;
+   Ctrl+U is the one that reaches a stick.
 
    If it does not boot: the stick still works. Boot it (Ctrl+U) and read
    docs/EMMC_RECOVERY.md.

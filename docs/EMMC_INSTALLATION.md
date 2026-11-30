@@ -141,3 +141,53 @@ state this project ever suggests changing. See
   install.
 - It does not promise that the result boots. Step 13 verifies the *installation*,
   not the boot. That test has not been run on hardware.
+
+---
+
+## Testing the installer without a Chromebook
+
+`tests/test-phase10-emmc-runtime.sh` runs the real `install/install-emmc.sh`
+against disposable disks. It creates its own loop devices, gives the installer a
+fake sysfs that describes the disks it just made, and checks four things:
+
+1. a target that is not the internal eMMC is refused, and the refusal is
+   explained;
+2. a wrong confirmation phrase stops the install, and the disk is byte-identical
+   afterwards;
+3. a missing partition table tool stops the install **before** the disk is
+   touched (the table is built after the start of the disk is zeroed, so a
+   missing `cgpt`/`sgdisk` found later would leave a machine with no table);
+4. with `sgdisk` present, a full install completes, and the table it produced is
+   read back independently and compared with the layout in `scripts/lib-tarkin.sh`.
+
+It is **not** part of `tests/run-all.sh` and it is not run by any workflow. The
+installer must stay unreachable from automation, and this suite executes it; a
+test asserting exactly that ("the runtime installer suite is manual by design")
+would fail if either changed.
+
+Run it by hand, as root, ideally in a virtual machine with no real internal disk:
+
+```sh
+sudo bash tests/test-phase10-emmc-runtime.sh
+```
+
+It skips, with a reason, rather than pretending:
+
+| Condition | Result |
+|---|---|
+| not root, or no loop device, or no `mkfs.ext4` | skipped (`exit 77`) |
+| no `cgpt` and no `sgdisk` | the install cases skip; the refusal cases still run |
+| no `/sys` writable fake tree possible | skipped |
+
+The suite stages a module layout under `/lib/modules`, `/lib/firmware/updates`
+and `/etc/tarkin` so the installer's artefact checks can pass. It refuses to
+start if those paths already hold content that is not its own, and it removes
+only what it put there.
+
+### What this still does not prove
+
+The loop devices are not an eMMC and the fake sysfs is not an `mtk-sd` driver.
+What is proven is that the script's logic, its refusals and its on-disk result on
+a block device are correct. Whether the *board*'s kernel exposes `mmcblk0`,
+whether the firmware accepts the resulting kernel partition, and whether the
+installed system boots are all unverified.

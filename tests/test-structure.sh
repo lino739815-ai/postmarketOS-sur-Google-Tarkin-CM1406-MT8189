@@ -155,6 +155,9 @@ test_every_suite_is_registered() {
   for f in "$ROOT"/tests/test-*.sh; do
     base="$(basename "$f")"
     [[ "$base" == "test-hardware.sh" ]] && continue   # opt-in, physical
+    # opt-in, destroys disposable disks and runs the eMMC installer: it must
+    # not be reachable from automation, so it is run by hand (docs/EMMC_INSTALLATION.md)
+    [[ "$base" == "test-phase10-emmc-runtime.sh" ]] && continue
     grep -qx "$base" <<<"$registered" || missing+=" $base"
   done
   [[ -z "$missing" ]] || { echo "not registered in run-all.sh:$missing"; return 1; }
@@ -228,7 +231,28 @@ t_run "scripts/lib-tarkin.sh constants are consistent" test_lib_constants
 t_run "UCM audio profile is valid and duplicated consistently" test_ucm_profile
 t_run "no systemd units on an OpenRC system" test_systemd_absent
 t_run "the hardware suite is gated and never auto-passes" test_hardware_suite_is_gated
+test_runtime_suite_stays_manual() {
+  # The suite that runs install/install-emmc.sh must never be reachable from a
+  # workflow: it writes partition tables, and CI must not have that power.
+  local suite="$ROOT/tests/test-phase10-emmc-runtime.sh" wf
+  [[ -f "$suite" ]] || { echo "the suite is missing"; return 1; }
+  for wf in "$ROOT"/.github/workflows/*.yml; do
+    if grep -q 'test-phase10-emmc-runtime' "$wf"; then
+      echo "a workflow invokes the runtime installer suite: $(basename "$wf")"
+      return 1
+    fi
+  done
+  if grep -q '"phase10-emmc-runtime:test-phase10-emmc-runtime.sh"' "$ROOT/tests/run-all.sh"; then
+    echo "the runtime suite is registered in run-all.sh, so CI would run it"
+    return 1
+  fi
+  grep -q 'test-phase10-emmc-runtime.sh' "$ROOT/docs/EMMC_INSTALLATION.md" \
+    || { echo "the docs do not tell anyone how to run the suite"; return 1; }
+  return 0
+}
+
 t_run "every test suite is registered in run-all.sh" test_every_suite_is_registered
+t_run "the runtime installer suite is manual by design"    test_runtime_suite_stays_manual
 t_run "every option-taking script answers --help" test_scripts_have_usage
 t_run "the experimental mainline tree is complete" test_mainline_layout
 t_run "the stable ChromeOS kernel path is untouched" test_stable_kernel_untouched

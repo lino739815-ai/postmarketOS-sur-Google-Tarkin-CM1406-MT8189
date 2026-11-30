@@ -406,6 +406,38 @@ t_run "a missing depmod index is detected"                 test_missing_depmod_i
 t_run "FIT: bad configs are rejected"                      test_fit_checker_rejects_bad_configs
 t_run "kernel image: only an arm64 Image passes"           test_kernel_image_checker
 t_run "FIT: the tool for the used compression must exist"   test_fit_tools_available_for_used_compression
+test_a_usr_merged_root_is_not_called_stale() {
+  # A root where /lib is a symlink to usr/lib puts the modules in
+  # /usr/lib/modules because that is /lib/modules. Check 1 accepts that layout;
+  # check 5 must not then call the very same directory a stale copy.
+  local root out
+  root="$(mktemp -d)"; trap 'rm -rf "$root"' RETURN
+  mkdir -p "$root/usr/lib/modules/6.9.0" "$root/usr/lib/firmware"
+  ln -s usr/lib "$root/lib"
+  out="$(tarkin_layout_report "$root" 2>&1)"
+  grep -q 'is a symlink -> usr/lib' <<<"$out" || { echo "the usr-merged layout was not recognised: $out"; return 1; }
+  if grep -q 'stale pre-phase-8 layout' <<<"$out"; then
+    echo "a usr-merged root was reported as carrying a stale copy: $out"
+    return 1
+  fi
+  return 0
+}
+
+test_a_real_lib_with_a_usr_copy_is_still_stale() {
+  # The defect phase 8 fixed: a real /lib/modules AND a copy under /usr/lib.
+  # Alpine is not usr-merged, so here the second copy really is unreadable.
+  local root out
+  root="$(mktemp -d)"; trap 'rm -rf "$root"' RETURN
+  mkdir -p "$root/lib/modules/6.9.0" "$root/lib/firmware" "$root/usr/lib/modules/6.9.0"
+  out="$(tarkin_layout_report "$root" 2>&1)"
+  grep -q 'is a real directory' <<<"$out" || { echo "the non-usr-merged layout was not recognised: $out"; return 1; }
+  grep -q 'stale pre-phase-8 layout' <<<"$out" \
+    || { echo "a stray /usr/lib/modules copy was not reported: $out"; return 1; }
+  return 0
+}
+
+t_run "a usr-merged root is not called stale"              test_a_usr_merged_root_is_not_called_stale
+t_run "a real /lib with a /usr copy is stale"              test_a_real_lib_with_a_usr_copy_is_still_stale
 t_run "check-usb reports the real paths"                   test_check_usb_uses_lib_paths
 t_run "no flash script was added"                          test_no_new_flash_script
 t_run "lib-modules.sh is read-only for devices"            test_lib_modules_is_read_only

@@ -22,6 +22,20 @@ TARKIN_ROOT_START=$((TARKIN_KPART_START + TARKIN_KPART_SECTORS))
 TARKIN_GP_TAIL=2048                  # sectors kept free at the end for the backup GPT
 TARKIN_ROOT_LABEL="PMOS"
 
+# --- ChromeOS kernel partition attribute word -------------------------------
+# One definition, used by everything that writes a kernel partition (the image
+# builder and the eMMC installer). The bit positions are not interchangeable:
+#   bits 48-51  priority   (15 = the highest, so the firmware prefers this slot)
+#   bits 52-55  tries      (a 4-bit counter, not a bit; 1 = one boot attempt)
+#   bit  56     successful (set now: a kernel that boots clears nothing, but a
+#                           kernel that fails does; leaving it set means the
+#                           firmware does not fall back to an empty slot)
+# An earlier version of the builder set tries at bit 57, which produced a table
+# that looked right and gave the firmware zero attempts.
+KERNEL_ATTR_PRIORITY_BITS=(48 49 50 51)
+KERNEL_ATTR_TRIES_BIT=52
+KERNEL_ATTR_SUCCESSFUL_BIT=56
+
 # Kernel command line. %U is replaced by vboot with the kernel partition PARTUUID;
 # PARTNROFF=1 then selects the root filesystem. See docs/BOOT.md.
 TARKIN_CMDLINE='console= loglevel=7 init=/sbin/init root=PARTUUID=%U/PARTNROFF=1 rootwait rw noinitrd net.ifnames=0 lsm=capability,landlock,yama,bpf cpuidle.governor=teo irqchip.gicv3_pseudo_nmi=1'

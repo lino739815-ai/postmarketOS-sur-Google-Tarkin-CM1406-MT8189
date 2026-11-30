@@ -255,9 +255,8 @@ truncate -s "$IMG_BYTES" "$OUT" || die "cannot create $OUT"
 #
 # This is the encoding the phase-7 installer relies on (`cgpt add -S 1 -T 1
 # -P 15`), written out here because gdisk has no notion of "tries".
-KERNEL_ATTR_PRIORITY_BITS=(48 49 50 51)   # priority 15 = all four
-KERNEL_ATTR_TRIES_BIT=52                  # tries 1
-KERNEL_ATTR_SUCCESSFUL_BIT=56
+# KERNEL_ATTR_* come from scripts/lib-tarkin.sh: one definition, shared with
+# the eMMC installer.
 say "   kernel attributes: priority bits ${KERNEL_ATTR_PRIORITY_BITS[*]}, tries bit $KERNEL_ATTR_TRIES_BIT, successful bit $KERNEL_ATTR_SUCCESSFUL_BIT"
 
 if [[ "$GPT_BACKEND" == cgpt ]]; then

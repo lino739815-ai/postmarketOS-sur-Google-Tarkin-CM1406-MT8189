@@ -147,7 +147,14 @@ tarkin_layout_report() {
   # 5. the defect this project shipped before phase 8: payload parked where no
   #    loader looks. Reported even when /lib is also correct, because the copy
   #    under /usr/lib is then dead weight that hides the real one from a reader.
-  if [[ -d "$root$TARKIN_MODULES_WRONG_DIR" ]]; then
+  #
+  # ...unless /lib is a symlink to usr/lib, in which case the two paths are the
+  # same directory: the modules are then in /usr/lib/modules because that IS
+  # /lib/modules, and reporting it as a stray copy would contradict check 1
+  # above, which accepts exactly that layout. Alpine is not usr-merged, so this
+  # branch is for a root assembled from a usr-merged base.
+  if [[ -d "$root$TARKIN_MODULES_WRONG_DIR" ]] \
+     && ! { [[ -L "$root/lib" ]] && [[ "$(readlink "$root/lib")" == usr/lib ]]; }; then
     local stray
     stray="$(find "$root$TARKIN_MODULES_WRONG_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | tr '\n' ' ')"
     if [[ -n "${stray// /}" ]]; then

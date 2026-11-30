@@ -47,6 +47,10 @@ SUITES=(
   "phase8:test-phase8.sh"
   "phase9-emmc:test-phase9-emmc.sh"
   "phase9-build:test-phase9-build.sh"
+  # test-phase10-emmc-runtime.sh is deliberately NOT here. It runs the eMMC
+  # installer against real block devices, and the installer must stay
+  # unreachable from automation: run that suite by hand, as root, on a machine
+  # where nothing on the internal disks matters. See docs/EMMC_INSTALLATION.md.
 )
 
 selected() {
@@ -69,13 +73,24 @@ for entry in "${SUITES[@]}"; do
   ran=$((ran + 1))
   if (( VERBOSE )); then
     echo "########## $name"
-    if ! bash "$file"; then failed+=("$name"); fi
+    bash "$file"; rc=$?
+    case $rc in
+      0) : ;;
+      77) SKIPPED+=("$name") ;;
+      *) failed+=("$name") ;;
+    esac
   else
     out="$(bash "$file" 2>&1)"
     rc=$?
     # print the per-test lines but keep it compact
     printf '%s\n' "$out" | sed -n '/^  /p;/^== [0-9]/p'
-    (( rc == 0 )) || failed+=("$name")
+    case $rc in
+      0) : ;;
+      # 77: the machine cannot host the suite (no root, no loop devices, no
+      # partition table tool). Reported as skipped, never as passed.
+      77) SKIPPED+=("$name") ;;
+      *) failed+=("$name") ;;
+    esac
   fi
   echo
 done

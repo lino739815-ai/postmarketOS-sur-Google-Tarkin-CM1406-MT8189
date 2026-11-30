@@ -214,14 +214,21 @@ test_attribute_layout_matches_cgpt() {
   # documented in cgpt.h and confirmed against an image built by the assembler
   # in CI (which reported byte 7 = 0x01 only, before the tries nibble was put in
   # the right place). The test fails if the constants drift.
-  local asm="$ASSEMBLE" b6 b7
+  local asm="$ASSEMBLE" lib="${ROOT:-$(pwd)}/scripts/lib-tarkin.sh" b6 b7
   b6=0x1f   # bits 48-55: priority f, tries 1
   b7=0x01   # bit 56: successful
-  # the assembler must set exactly bits 48,49,50,51,52,56
-  grep -q 'KERNEL_ATTR_PRIORITY_BITS=(48 49 50 51)' "$asm" \
+  # The assembler must set exactly bits 48,49,50,51,52,56 -- and it must take
+  # them from the shared library, not keep a second copy that can drift from
+  # the eMMC installer's.
+  grep -q 'KERNEL_ATTR_PRIORITY_BITS=(48 49 50 51)' "$lib" \
     || { echo "the priority bits are not 48-51"; return 1; }
-  grep -q 'KERNEL_ATTR_TRIES_BIT=52' "$asm" || { echo "the tries bit is not 52"; return 1; }
-  grep -q 'KERNEL_ATTR_SUCCESSFUL_BIT=56' "$asm" || { echo "the successful bit is not 56"; return 1; }
+  grep -q 'KERNEL_ATTR_TRIES_BIT=52' "$lib" || { echo "the tries bit is not 52"; return 1; }
+  grep -q 'KERNEL_ATTR_SUCCESSFUL_BIT=56' "$lib" || { echo "the successful bit is not 56"; return 1; }
+  if grep -qE '^KERNEL_ATTR_(PRIORITY_BITS|TRIES_BIT|SUCCESSFUL_BIT)=' "$asm"; then
+    echo "the assembler defines the attribute bits again instead of using the library"
+    return 1
+  fi
+  grep -q 'KERNEL_ATTR_TRIES_BIT' "$asm" || { echo "the assembler does not use the shared tries bit"; return 1; }
   # and the verifier must read the same two bytes
   grep -q 'hex_byte_at "$attrs" 6' "$asm" || { echo "the verifier does not read byte 6"; return 1; }
   grep -q 'hex_byte_at "$attrs" 7' "$asm" || { echo "the verifier does not read byte 7"; return 1; }

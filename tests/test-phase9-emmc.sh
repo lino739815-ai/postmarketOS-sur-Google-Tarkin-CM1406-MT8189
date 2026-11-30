@@ -365,6 +365,51 @@ test_installer_refuses_without_board() {
   return 0
 }
 
+# --- 5b. interruption and verification order ------------------------------
+
+test_interruption_is_described_not_tidied() {
+  # An interrupt after the partition table is written cannot be undone by a
+  # cleanup routine. The trap must therefore describe the state and exit
+  # non-zero, and must not claim the disk is fine.
+  local install="$INSTALLER"
+  grep -q 'WRITE_STARTED=1' "$install" || { echo "there is no point-of-no-return marker"; return 1; }
+  grep -q "trap 'exit 130' INT" "$install" || { echo "SIGINT is not trapped"; return 1; }
+  grep -q "trap 'exit 143' TERM" "$install" || { echo "SIGTERM is not trapped"; return 1; }
+  grep -q 'STOPPED AFTER THE POINT OF NO RETURN' "$install" \
+    || { echo "the interruption message does not say where things stand"; return 1; }
+  grep -q 'Ctrl+U still works' "$install" \
+    || { echo "the interruption message does not say the USB stick is intact"; return 1; }
+  # The marker must be set before the destructive commands, not after them.
+  local marker erase
+  marker="$(grep -n 'WRITE_STARTED=1' "$install" | head -1 | cut -d: -f1)"
+  erase="$(grep -n 'cgpt create\|sgdisk -o' "$install" | head -1 | cut -d: -f1)"
+  [[ -n "$erase" ]] || { echo "no erase step found"; return 1; }
+  (( marker < erase )) || { echo "the point-of-no-return marker comes after the erase"; return 1; }
+  # And the trap must actually exit with the original status.
+  grep -q 'exit "\$rc"' "$install" || { echo "the trap does not preserve the exit status"; return 1; }
+  return 0
+}
+
+test_data_is_flushed_before_it_is_verified() {
+  # Judging a filesystem that is still in the page cache verifies the wrong
+  # thing. sync and a device flush must come before the first read-back check.
+  local install="$INSTALLER" flush check
+  flush="$(grep -n 'blockdev --flushbufs "\$part2"' "$install" | head -1 | cut -d: -f1)"
+  check="$(grep -n 'init present on the new root' "$install" | head -1 | cut -d: -f1)"
+  [[ -n "$flush" && -n "$check" ]] || { echo "the flush or the check is missing"; return 1; }
+  (( flush < check )) || { echo "the install is verified before the data is flushed"; return 1; }
+  return 0
+}
+
+test_boot_instructions_do_not_correct_themselves() {
+  # "press Ctrl+D... no:" was in the closing text: an instruction that rewrites
+  # itself is one nobody can follow.
+  grep -q '\.\.\. no:' "$INSTALLER" && { echo "the closing text contradicts itself"; return 1; }
+  grep -q 'press Ctrl+D to boot' "$INSTALLER" \
+    || { echo "the closing text does not say what Ctrl+D does"; return 1; }
+  return 0
+}
+
 # --- 6. layout helpers used by both installers ----------------------------
 
 test_partition_naming() {
@@ -415,6 +460,9 @@ t_run "the old GPT is saved before it is destroyed"        test_the_old_partitio
 t_run "nothing invokes the eMMC installer"                 test_installer_is_not_called_by_anything
 t_run "no CI workflow runs the eMMC installer"             test_no_ci_workflow_runs_the_emmc_installer
 t_run "it refuses to start on a non-Tarkin machine"        test_installer_refuses_without_board
+t_run "an interruption is described, not tidied away"      test_interruption_is_described_not_tidied
+t_run "data is flushed before it is verified"              test_data_is_flushed_before_it_is_verified
+t_run "the boot instructions do not contradict themselves" test_boot_instructions_do_not_correct_themselves
 t_run "partition naming follows the kernel"                test_partition_naming
 t_run "a real loop device is classified as neither"        test_loop_device_fixture
 
