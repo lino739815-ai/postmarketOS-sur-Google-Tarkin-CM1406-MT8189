@@ -339,9 +339,11 @@ jobs:
             echo "::error::missing tools: ${missing[*]}"
             # Say what the packages actually provide, so the fix is obvious in
             # the annotation rather than a guess from a log nobody can read.
-            for pkg in vboot-utils u-boot-tools device-tree-compiler e2fsprogs; do
-              echo "::error::$pkg: $(dpkg -L "$pkg" 2>/dev/null | grep -E '/(cgpt|futility|mkimage|dtc)$' | tr '\n' ' ')"
+            for pkg in vboot-kernel-utils vboot-utils; do
+              echo "::error::$pkg files: $(dpkg -L "$pkg" 2>/dev/null | grep -E '^/usr/(bin|sbin)/' | tr '\n' ' ')"
+              echo "::error::$pkg status: $(dpkg -s "$pkg" 2>/dev/null | grep -E '^(Status|Version)' | tr '\n' ' ')"
             done
+            echo "::error::dpkg -S cgpt: $(dpkg -S 'bin/cgpt' 2>&1 | head -2 | tr '\n' ' ')"
             echo "::error::apt-cache: $(apt-cache search --names-only 'vboot|u-boot-tools' 2>/dev/null | tr '\n' ' ')"
             exit 1
           fi
