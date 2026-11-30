@@ -335,6 +335,12 @@ test_no_ci_workflow_runs_the_emmc_installer() {
       n="${line%%:*}"
       line="${line#*:}"
       prefix="${line%%install-emmc*}"
+      # A bare YAML list item that names the file is a path in an artefact's
+      # file list, not a command: it has no verb and no shell metacharacter.
+      local stripped="${line#"${line%%[![:space:]]*}"}"
+      if [[ "$stripped" =~ ^[^[:space:]\;\&\|]*install-emmc\.sh[[:space:]]*$ ]]; then
+        continue
+      fi
       case "$prefix" in
         *'#'*|*grep*|*awk*|*'::error::'*|*'::warning::'*|*'::notice::'*|*echo*) continue ;;
       esac
