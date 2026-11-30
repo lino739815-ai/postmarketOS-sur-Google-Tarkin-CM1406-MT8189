@@ -299,4 +299,64 @@ GitHub access.
 
 ---
 
+## I. The three categories, stated plainly
+
+### A — facts verified, with the check that verified them
+
+| Fact | How it was verified |
+| --- | --- |
+| the published FIT configuration named five non-existent nodes | generated the `.its` locally and read the `fdt` line |
+| that line makes depthcharge skip the configuration | read `src/boot/fit.c`; a configuration without a resolvable `fdt` is skipped |
+| the generator now emits `fdt-1` / `fdt-overlay-N`, and all 7 references resolve | `fit-prepare.sh --its` then `--validate`, 7 × `resolves` |
+| the validator rejects the old line | a copy of the `.its` with the old line back → `[FAIL] … does NOT exist` |
+| the verifier accepted a bare arm64 `Image` in p1 without `--allow-unsigned` | read the script; the branch was gated on `futility`'s absence, not on the flag |
+| it now refuses that image and says why | ran it: `[FAIL] p1 holds a bare arm64 Image with no vboot signature` |
+| a failed build left a multi-gigabyte image behind | made `mke2fs` fail on purpose: `[-] build failed: removed the partial image` |
+| MBR, GPT and the kernel partition are identical between two builds | two builds, `cmp` over the first 71,303,168 bytes: equal |
+| the image as a whole is not byte-identical | `cmp -l`: 1398 differing bytes, all inside p2 |
+| the image CI publishes is not bootable | it holds a 4 MiB synthetic payload, no vboot signature and no FIT |
+| the CI run this report cites is green | run 46399619215, three jobs, success |
+| a workflow does not run the installer | `test-structure.sh`, and the `static` job's own step |
+
+### B — verified by test only (the test is the evidence, not the world)
+
+| Statement | Caveat |
+| --- | --- |
+| the installer refuses `/dev/sda` and accepts `mmcblk` | the sysfs is a fixture; `sgdisk` is a shim |
+| an interrupt exits non-zero and says so | loop devices and a fake journal, never a real eMMC write |
+| `PARTNROFF=1` is what makes `root=PARTUUID=…` correct | the arithmetic is tested; the firmware's parsing is not |
+| the layout matches the image builder's | both read `scripts/lib-tarkin.sh`; the builder test forbids a second copy |
+| the `sgdisk` backend writes the ChromeOS attribute bits | the verifier reads them back, and CI used it for real — but on a file, not on a stick |
+
+### C — not verified, and not to be assumed
+
+1. **Nothing has booted.** postmarketOS has never started on a CM1406, with this
+   installer or any other. This is the project's central unproven claim and this
+   phase did not change it.
+2. **`cgpt` has never run.** The preferred backend is in no Ubuntu package; a
+   sandbox run used `sgdisk` behind a shim. If `cgpt` mis-handles the attribute
+   word, no test here would notice.
+3. **The installer has never touched an eMMC.** Every path was exercised against
+   files and loop devices.
+4. **The MT8189 device tree is not in this tree.** The series that adds Tarkin is
+   pending; `mkimage` is skipped rather than faked. The FIT is therefore valid
+   *and incomplete* until that DTB exists.
+5. **The kernel version is unchecked against the module set.** The reference
+   project added exactly this check after being bitten; we have not.
+6. **No Alpine package for `crossystem` has been identified**, and the firmware
+   flags' behaviour is documented ChromeOS behaviour, not something observed.
+7. **The artefact archive was never downloaded.** Blob storage is unreachable
+   from the development sandbox; the file list in §H is what the workflow
+   declares.
+
+**§D — what is left, in order.** (i) download the `usb-image` artefact on a
+machine with GitHub access and confirm the file list and `PROVENANCE.txt` with
+your own eyes; (ii) obtain the stock kernel partition from the Chromebook,
+repack it with `--flags 0`, and build a real image; (iii) put the pending MT8189
+DTB into `dtbs/` and let `mkimage` produce a `.itb`; (iv) add the module/
+vermagic check the reference project has; (v) boot it, and only then remove the
+sentence "postmarketOS has not been booted on a CM1406" from this document.
+
+---
+
 No byte was written to a Chromebook in the making of this document.
