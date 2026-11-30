@@ -251,31 +251,32 @@ jobs:
       - name: pack the rootfs
         run: |
           set -uo pipefail
-          exec > >(tee -a /tmp/step.log) 2>&1
-          # A tar, not an image: this is the directory tree, reproducible from
-          # the manifest plus the pinned Alpine release.
-          #
-          # tar's exit status is kept and reported. It returns 1 for "file
-          # changed as we read it", which for a rootfs that is not being written
-          # means something else, so the decision is made on the message rather
-          # than on the number.
-          sudo tar --numeric-owner --warning=no-file-changed \
+          # No output redirection here: a process-substituted tee made the step
+          # report status in ways that hid where it stopped, and the annotations
+          # (the only channel reachable from every environment) did not carry
+          # what the step said. Every fact that matters is put in one message.
+          report() {
+            printf '::error::pack rootfs: %s\n' "$*"
+          }
+          tar --numeric-owner --warning=no-file-changed \
               -C dist/rootfs -czf dist/tarkin-rootfs.tar.gz . 2>/tmp/tar.err
           rc=$?
+          size="$(stat -c %s dist/tarkin-rootfs.tar.gz 2>/dev/null || echo missing)"
+          err="$(tr '\n' ';' < /tmp/tar.err | cut -c1-600)"
+          report "tar status=$rc archive=$size stderr=${err:-none}"
           if (( rc != 0 )); then
-            while IFS= read -r line; do
-              echo "::error::tar: $line"
-            done < <(tail -n 15 /tmp/tar.err)
-            if (( rc == 1 )) && ! grep -qE 'Cannot open|Permission denied|No space' /tmp/tar.err; then
-              echo "::warning::tar returned 1 only for changed files; continuing"
+            if (( rc == 1 )) && ! grep -qE 'Cannot open|Permission denied|No space|Cannot stat' /tmp/tar.err; then
+              echo "continuing: tar status 1 for changed files only"
             else
-              echo "::error::archiving the rootfs failed (tar status $rc)"
               exit 1
             fi
           fi
-          [[ -s dist/tarkin-rootfs.tar.gz ]] || { echo "::error::the rootfs archive is empty"; exit 1; }
-          echo "rootfs archive: $(du -h dist/tarkin-rootfs.tar.gz | cut -f1)"
+          if [[ "$size" == missing || "$size" -lt 1000000 ]]; then
+            report "the archive is missing or implausibly small ($size bytes)"
+            exit 1
+          fi
           sha256sum dist/tarkin-rootfs.tar.gz | tee dist/tarkin-rootfs.sha256
+          echo "packed $((size / 1024 / 1024)) MiB"
 
       - name: publish the job log
         if: always()
