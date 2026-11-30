@@ -21,6 +21,7 @@ ROOT="$(cd "$HERE/.." && pwd)"
 . "$ROOT/scripts/lib-target.sh"
 
 INSTALLER="$ROOT/install/install-emmc.sh"
+DOC="$ROOT/docs/EMMC_INSTALLATION.md"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/tarkin-emmc-test.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -390,6 +391,23 @@ test_interruption_is_described_not_tidied() {
   return 0
 }
 
+test_crossystem_advice_is_honest() {
+  # The installer ends by telling the user to set three crossystem flags. That
+  # tool is a ChromeOS tool and is not on the postmarketOS image this project
+  # builds. Telling someone to run a command that is not there, without saying
+  # so, is how an "install" turns into "nothing happened and I don't know why".
+  grep -q 'command -v crossystem' "$INSTALLER" \
+    || { echo "the closing message does not check for crossystem"; return 1; }
+  grep -qi 'does not ship it\|not a postmarketOS one' "$INSTALLER" \
+    || { echo "the closing message does not say where crossystem comes from"; return 1; }
+  # the sentence wraps across lines in the heredoc; match across the newline
+  tr '\n' ' ' < "$INSTALLER" | tr -s ' ' | grep -q 'developer shell' \
+    || { echo "the closing message does not say where to run the commands instead"; return 1; }
+  grep -q 'is the ChromeOS tool' "$DOC" \
+    || { echo "the installation doc does not explain crossystem"; return 1; }
+  return 0
+}
+
 test_data_is_flushed_before_it_is_verified() {
   # Judging a filesystem that is still in the page cache verifies the wrong
   # thing. sync and a device flush must come before the first read-back check.
@@ -461,6 +479,7 @@ t_run "nothing invokes the eMMC installer"                 test_installer_is_not
 t_run "no CI workflow runs the eMMC installer"             test_no_ci_workflow_runs_the_emmc_installer
 t_run "it refuses to start on a non-Tarkin machine"        test_installer_refuses_without_board
 t_run "an interruption is described, not tidied away"      test_interruption_is_described_not_tidied
+t_run "the crossystem advice is honest"                   test_crossystem_advice_is_honest
 t_run "data is flushed before it is verified"              test_data_is_flushed_before_it_is_verified
 t_run "the boot instructions do not contradict themselves" test_boot_instructions_do_not_correct_themselves
 t_run "partition naming follows the kernel"                test_partition_naming

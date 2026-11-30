@@ -564,11 +564,22 @@ cat <<NEXT
    is in place. The firmware has NOT been changed by this script.
 
    Before rebooting, set the boot mode yourself (this is a firmware setting, not
-   a flash write, and it is your explicit decision):
+   a flash write, and it is your explicit decision). These flags live in the
+   firmware's NVRAM: they are set once, from any system that has crossystem,
+   and they survive reboots.
+
+     command -v crossystem || echo "no crossystem here: see docs/EMMC_INSTALLATION.md"
 
      sudo crossystem dev_boot_signed_only=0   # accept the developer-signed kernel
      sudo crossystem dev_boot_internal=1      # boot the internal disk in dev mode
      sudo crossystem                             # read them back
+
+   crossystem is the ChromeOS tool, not a postmarketOS one: this image does not
+   ship it, and this project has not verified which Alpine package would. If it
+   is not on the stick, run these three commands from the ChromeOS developer
+   shell (Ctrl+Alt+T, then "shell") or from any Linux with vboot-utils, then come
+   back and reboot. Setting them is the only firmware state this project ever
+   asks anyone to change.
 
    Then reboot. At the "OS verification is OFF" screen, press Ctrl+D to boot
    the internal disk (the developer-mode path), or Ctrl+U to boot the USB stick

@@ -122,7 +122,15 @@ that is what accepts the developer-signed kernel. `dev_boot_internal=1` makes
 the internal disk a valid developer-mode boot target.
 
 Both are `crossystem` flags. They are visible, reversible, and the only firmware
-state this project ever suggests changing. See
+state this project ever suggests changing.
+
+`crossystem` is the ChromeOS tool (`vboot-utils` on a ChromeOS/Debian host). It
+is **not** part of the postmarketOS image this project builds, and no Alpine
+package for it has been verified here — the installer prints the commands and
+says so rather than assuming the tool is present. Run them from the ChromeOS
+developer shell (Ctrl+Alt+T, then `shell`) or from any Linux that has
+`vboot-utils`; the flags are stored in firmware NVRAM, so they are set once and
+survive reboots, and they do not have to be set from the machine's own disk. See
 [BOOT-SELECTION.md](BOOT-SELECTION.md) for the flag-by-flag reasoning.
 
 ---
