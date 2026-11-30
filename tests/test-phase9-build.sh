@@ -628,6 +628,23 @@ test_workflow_pins_alpine_and_records_the_digest() {
   return 0
 }
 
+test_workflow_publishes_a_report_and_checksums() {
+  local wf; wf="$(workflow_file)"
+  # A deliverable without its own validation report invites the reader to
+  # assume more than was checked.
+  grep -q 'VALIDATION.md' "$wf" || { echo "no validation report is produced"; return 1; }
+  grep -q 'SHA256SUMS' "$wf" || { echo "no checksums are published"; return 1; }
+  # The report must say plainly what it did not test.
+  grep -qi 'does \*\*not\*\* prove the image boots\|not.\{0,4\}prove the image boots' "$wf" \
+    || { echo "the report does not state that booting was not tested"; return 1; }
+  # The installer and the recovery document travel with the artefact.
+  grep -q 'install/install-emmc.sh' "$wf" || { echo "the installer is not shipped with the image"; return 1; }
+  grep -q 'EMMC_RECOVERY.md' "$wf" || { echo "the recovery document is not shipped with the image"; return 1; }
+  # A failed verification must fail the job rather than publish the image.
+  grep -q 'it will not be published' "$wf" || { echo "a failed verification does not stop publication"; return 1; }
+  return 0
+}
+
 test_workflow_labels_a_test_image() {
   local wf; wf="$(workflow_file)"
   grep -q 'TEST-IMAGE-README' "$wf" || { echo "a test image is not labelled"; return 1; }
@@ -701,6 +718,7 @@ t_run "the package list is filtered before apk"            test_workflow_filters
 t_run "the workflow holds no secrets beyond its token"     test_workflow_never_uses_deploy_keys_or_secrets
 t_run "Alpine is pinned and checksums are recorded"        test_workflow_pins_alpine_and_records_the_digest
 t_run "an unproven image is labelled as one"               test_workflow_labels_a_test_image
+t_run "the artefact ships a report, checksums and docs"    test_workflow_publishes_a_report_and_checksums
 t_run "the workflow checks fail on a broken workflow"      test_workflow_checks_reject_a_broken_copy
 
 t_summary

@@ -481,11 +481,73 @@ jobs:
 
       - name: verify the image by reading it back
         run: |
+          set -uo pipefail
+          extra=()
+          [[ "$(cat dist/kernel-origin.txt)" == "real=no" ]] && extra=(--allow-unsigned)
+          if ! bash scripts/build/assemble-usb-image.sh --verify-only \
+                 --out dist/tarkin-usb.img "${extra[@]}" > dist/image-verification.txt 2>&1; then
+            echo "::error::the image failed verification; it will not be published as a deliverable"
+            tail -n 10 dist/image-verification.txt | while IFS= read -r l; do echo "::error::  $l"; done
+            exit 1
+          fi
+          cat dist/image-verification.txt
+          grep -c '\[ok\]' dist/image-verification.txt > /dev/null
+          if grep -q '\[FAIL\]' dist/image-verification.txt; then
+            echo "::error::verification reported a failure"
+            exit 1
+          fi
+
+      - name: write the validation report
+        run: |
           set -euo pipefail
-          extra=""
-          [[ "$(cat dist/kernel-origin.txt)" == "real=no" ]] && extra="--allow-unsigned"
-          bash scripts/build/assemble-usb-image.sh --verify-only \
-            --out dist/tarkin-usb.img $extra | tee dist/image-verification.txt
+          {
+            echo "# Validation report"
+            echo
+            echo "Commit: ${GITHUB_SHA}"
+            echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "Built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo
+            echo "## What was built"
+            echo
+            echo "| Component | Result |"
+            echo "| --- | --- |"
+            echo "| rootfs (Alpine aarch64, apk-installed) | built, $(du -sh dist/rootfs | cut -f1) |"
+            echo "| package count | $(grep -c '^P:' dist/rootfs/lib/apk/db/installed 2>/dev/null || echo '?') |"
+            echo "| FIT description | validated (kernel + DTB + overlays) |"
+            echo "| FIT payload (.itb) | $([[ -s dist/tarkin.itb ]] && echo "built, $(du -h dist/tarkin.itb | cut -f1)" || echo "not built: no arm64 Image/DTB in the tree") |"
+            echo "| kernel blob | $(cat dist/kernel-origin.txt | cut -d= -f2) |"
+            echo "| USB image | $(du -h dist/tarkin-usb.img | cut -f1) |"
+            echo
+            echo "## Image verification (read back from the image itself)"
+            echo
+            echo '\`\`\`'
+            cat dist/image-verification.txt
+            echo '\`\`\`'
+            echo
+            echo "## FIT validation"
+            echo
+            echo '\`\`\`'
+            cat dist/fit-validation.txt
+            echo '\`\`\`'
+            echo
+            echo "## Limits of this validation"
+            echo
+            echo "This is a build-time validation. It proves the image has a GPT with"
+            echo "the ChromeOS kernel partition type GUID and bootable attributes, an"
+            echo "arm64 kernel payload in p1, and an ext4 root in p2; that the FIT lists"
+            echo "the Tarkin DTB and the CM1406 overlays; and that the rootfs holds a"
+            echo "complete Alpine userland with the packages the manifest asks for."
+            echo
+            echo "It does **not** prove the image boots. Nothing here has run on a"
+            echo "CM1406. See docs/PHASE9-BOOT.md for the physical procedure."
+            if [[ "$(cat dist/kernel-origin.txt)" == "real=no" ]]; then
+              echo
+              echo "**This image carries a synthetic kernel payload and will not boot.**"
+              echo "It exists to prove the layout. Take a kernel from the Chromebook and"
+              echo "rebuild with it (docs/PHASE9-BUILD.md)."
+            fi
+          } > dist/VALIDATION.md
+          cat dist/VALIDATION.md
 
       - name: label a test image unmistakably
         run: |
@@ -522,6 +584,11 @@ jobs:
             dist/TEST-IMAGE-README.txt
             dist/kernel-origin.txt
             dist/fit-mkimage-skipped.txt
+            dist/VALIDATION.md
+            install/install-emmc.sh
+            docs/PHASE9-BOOT.md
+            docs/EMMC_INSTALLATION.md
+            docs/EMMC_RECOVERY.md
           if-no-files-found: error
           retention-days: 30
 
