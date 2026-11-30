@@ -251,29 +251,27 @@ jobs:
       - name: pack the rootfs
         run: |
           set -uo pipefail
-          # tar runs as root: an extracted Alpine rootfs has files the workflow's
-          # user cannot read (/etc/shadow is root:shadow 0640), and tar exits 2
-          # with "Cannot open: Permission denied" the moment it meets one. That
-          # is what broke this step when the sudo was dropped.
-          sudo tar --numeric-owner --warning=no-file-changed \
-              -C dist/rootfs -czf dist/tarkin-rootfs.tar.gz . 2>/tmp/tar.err
-          rc=$?
-          size="$(stat -c %s dist/tarkin-rootfs.tar.gz 2>/dev/null || echo 0)"
-          if (( rc != 0 )); then
-            echo "::error::pack rootfs: tar status $rc, archive $size bytes"
-            head -n 5 /tmp/tar.err | while IFS= read -r l; do echo "::error::tar: $l"; done
-            if (( rc == 1 )) && ! grep -qE 'Cannot open|Permission denied|No space|Cannot stat' /tmp/tar.err; then
-              echo "continuing: tar status 1 for files changed while reading"
-            else
-              exit 1
-            fi
-          fi
-          if (( size < 1000000 )); then
-            echo "::error::pack rootfs: archive is implausibly small ($size bytes)"
+          # Trace the body and, if it fails, emit the last lines of the trace as
+          # annotations. The step's own log is not reachable from every
+          # environment, and a failure with no message is a failure that cannot
+          # be fixed without guessing.
+          body() {
+            set -euo pipefail
+            # tar runs as root: an Alpine rootfs has /etc/shadow (root:shadow
+            # 0640), and an unprivileged tar exits 2 on it.
+            sudo tar --numeric-owner --warning=no-file-changed \
+                -C dist/rootfs -czf dist/tarkin-rootfs.tar.gz .
+            size="$(stat -c %s dist/tarkin-rootfs.tar.gz)"
+            echo "archive: $size bytes"
+            (( size > 1000000 )) || { echo "archive is implausibly small"; return 1; }
+            sha256sum dist/tarkin-rootfs.tar.gz | tee dist/tarkin-rootfs.sha256
+          }
+          trace="$(mktemp)"
+          if ! ( set -x; PS4='+ '; body ) 2>"$trace"; then
+            echo "::error::packing the rootfs failed; last commands:"
+            tail -n 6 "$trace" | while IFS= read -r l; do echo "::error::  $l"; done
             exit 1
           fi
-          sha256sum dist/tarkin-rootfs.tar.gz | tee dist/tarkin-rootfs.sha256
-          echo "packed $((size / 1024 / 1024)) MiB"
 
       - name: publish the job log
         if: always()
