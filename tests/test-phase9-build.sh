@@ -116,14 +116,33 @@ make_ministack() {
 # --- 1. the verifier accepts a well-formed image --------------------------
 
 test_verifier_accepts_a_good_image() {
+  # The fixture's p1 holds a bare arm64 Image, which is what CI can build and
+  # what the firmware will NOT boot (no vboot signature). It is therefore
+  # verified with --allow-unsigned, exactly as the workflow does. Without the
+  # flag the same image must be refused; that is the next test.
   local img="$TMP/good.img" out rc
   make_image "$img" || { echo "could not build the fixture"; return 1; }
-  out="$(verify "$img")"; rc=$?
-  (( rc == 0 )) || { echo "the verifier rejected a correct image:"; printf '%s\n' "$out" | sed 's/^/        /'; return 1; }
+  out="$(verify "$img" --allow-unsigned)"; rc=$?
+  (( rc == 0 )) || { echo "the verifier rejected a correct test image:"; printf '%s\n' "$out" | sed 's/^/        /'; return 1; }
   grep -q 'protective MBR' <<<"$out" || { echo "it did not report the MBR"; return 1; }
   grep -q 'GPT header' <<<"$out" || { echo "it did not report the GPT header"; return 1; }
   grep -q 'arm64 Image header' <<<"$out" || { echo "it did not recognise the arm64 kernel"; return 1; }
+  grep -q 'test image only' <<<"$out" || { echo "it did not mark the unsigned kernel as test-only"; return 1; }
   grep -q 'ext4 superblock' <<<"$out" || { echo "it did not report the ext4 superblock"; return 1; }
+  return 0
+}
+
+test_verifier_refuses_the_same_image_without_the_flag() {
+  # The other half of the same rule: an image that would not boot must not pass
+  # as a deliverable.
+  local img="$TMP/good2.img" out
+  make_image "$img" || { echo "could not build the fixture"; return 1; }
+  if out="$(verify "$img")"; then
+    echo "an unsigned kernel partition passed verification without --allow-unsigned"
+    return 1
+  fi
+  grep -q 'no vboot signature' <<<"$out" \
+    || { echo "the refusal does not say why: $out"; return 1; }
   return 0
 }
 
@@ -689,6 +708,7 @@ test_workflow_checks_reject_a_broken_copy() {
 
 echo "== build pipeline: image layout, FIT, rootfs staging, CI"
 t_run "the verifier accepts a well-formed image"           test_verifier_accepts_a_good_image
+t_run "it refuses an unsigned kernel without the flag"     test_verifier_refuses_the_same_image_without_the_flag
 t_run "it rejects an image with no partition table"        test_verifier_rejects_missing_gpt
 t_run "it rejects a garbage kernel partition"              test_verifier_rejects_garbage_kernel
 t_run "it rejects an empty kernel partition"               test_verifier_rejects_empty_kernel_partition
@@ -765,6 +785,33 @@ test_a_comment_does_not_break_the_fit_parser() {
   return 0
 }
 
+test_a_bare_image_is_not_a_bootable_kernel_partition() {
+  # depthcharge verifies the blob in p1 against the keyblock inside it. A bare
+  # arm64 Image has no keyblock, so the firmware refuses it. The verifier used
+  # to accept that shape whenever futility happened to be installed, which
+  # would let an image that cannot boot be published as a deliverable.
+  local asm="$ASSEMBLE"
+  grep -q 'holds a bare arm64 Image with no vboot signature' "$asm" \
+    || { echo "the verifier does not distinguish a bare Image from a signed blob"; return 1; }
+  # the acceptance must be conditional on --allow-unsigned
+  awk '/bare arm64 Image with no vboot signature/ {found=1} found && /ALLOW_UNSIGNED/ {ok=1} END {exit !ok}' "$asm" \
+    || { echo "the bare-Image verdict does not consider --allow-unsigned"; return 1; }
+  return 0
+}
+
+test_the_test_image_cannot_be_described_as_bootable() {
+  # The CI path builds a synthetic kernel and passes --allow-unsigned. Every
+  # place that describes the result must then say it is not bootable.
+  local wf="$ROOT/.github/workflows/build.yml"
+  grep -q 'NOT bootable' "$wf" || { echo "the workflow never says the test image is not bootable"; return 1; }
+  grep -q 'allow-unsigned' "$wf" || { echo "the workflow does not pass --allow-unsigned"; return 1; }
+  # and the label written into the artefact must carry it too
+  grep -q 'real=no' "$wf" || { echo "the workflow does not record the kernel's origin"; return 1; }
+  return 0
+}
+
+t_run "a bare Image is not a bootable kernel partition"     test_a_bare_image_is_not_a_bootable_kernel_partition
+t_run "the test image cannot be called bootable"            test_the_test_image_cannot_be_described_as_bootable
 t_run "the FIT config names nodes that exist"              test_fit_config_names_nodes_that_exist
 t_run "an unresolvable name is rejected"                   test_the_validator_catches_an_unresolvable_name
 t_run "a comment does not break the FIT parser"            test_a_comment_does_not_break_the_fit_parser

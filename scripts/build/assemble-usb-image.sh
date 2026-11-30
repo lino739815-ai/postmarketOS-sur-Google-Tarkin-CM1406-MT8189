@@ -106,7 +106,19 @@ verify_image() {
   local magic
   magic="$(dd if="$img" bs=1 skip=$(( p1off + 56 )) count=4 status=none | od -An -tx1 | tr -s ' ' | sed 's/^ //')"
   if [[ "$magic" == "41 52 4d 64" ]]; then
-    say "   [ok]   p1 starts with an arm64 Image header"
+    # A bare Image is a kernel, not a bootable ChromeOS kernel partition.
+    # depthcharge verifies the blob in p1 against the keyblock inside it and
+    # refuses a partition that holds no signature. Accepting this shape without
+    # --allow-unsigned would let an image that cannot boot pass verification as
+    # a deliverable, which is the one thing this verifier exists to prevent.
+    if (( ALLOW_UNSIGNED )); then
+      say "   [ok]   p1 starts with an arm64 Image header (unsigned: test image only)"
+    else
+      say "   [FAIL] p1 holds a bare arm64 Image with no vboot signature:"
+      say "          depthcharge would refuse it. Re-sign the stock kernel partition with"
+      say "          scripts/set-cmdline.sh (futility vbutil_kernel --repack) and use that."
+      rc=1
+    fi
   elif command -v futility >/dev/null 2>&1; then
     local tmp
     tmp="$(mktemp)"
