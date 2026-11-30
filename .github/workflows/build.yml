@@ -122,6 +122,7 @@ jobs:
       - name: fetch the Alpine minirootfs
         run: |
           set -euo pipefail
+          mkdir -p dist
           exec > >(tee -a /tmp/step.log) 2>&1
           base="https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/releases/${ALPINE_ARCH}"
           # The exact filename moves as point releases land, so list the
@@ -264,6 +265,9 @@ jobs:
             size="$(stat -c %s dist/tarkin-rootfs.tar.gz)"
             echo "archive: $size bytes"
             (( size > 1000000 )) || { echo "archive is implausibly small"; return 1; }
+            # dist/ is root-owned: earlier steps ran sudo and chowned the tree
+            # back to the runner, not the directory they created inside.
+            sudo chown -R "$(id -u):$(id -g)" dist
             sha256sum dist/tarkin-rootfs.tar.gz | tee dist/tarkin-rootfs.sha256
           }
           trace="$(mktemp)"
