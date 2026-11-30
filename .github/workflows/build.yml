@@ -322,12 +322,26 @@ jobs:
 
       - name: confirm the tools the image needs are present
         run: |
-          fail=0
+          set -uo pipefail
+          missing=()
           for t in cgpt futility mkimage dtc mkfs.ext4 e2fsck dd; do
-            if command -v "$t" >/dev/null; then echo "  [ok]   $t"
-            else echo "  [FAIL] $t is missing (apt package name changed?)"; fail=1; fi
+            if command -v "$t" >/dev/null; then
+              echo "  [ok]   $t -> $(command -v "$t")"
+            else
+              missing+=("$t")
+            fi
           done
-          exit $fail
+          if (( ${#missing[@]} )); then
+            echo "::error::missing tools: ${missing[*]}"
+            # Say what the packages actually provide, so the fix is obvious in
+            # the annotation rather than a guess from a log nobody can read.
+            for pkg in vboot-utils u-boot-tools device-tree-compiler e2fsprogs; do
+              echo "::error::$pkg: $(dpkg -L "$pkg" 2>/dev/null | grep -E '/(cgpt|futility|mkimage|dtc)$' | tr '\n' ' ')"
+            done
+            echo "::error::apt-cache: $(apt-cache search --names-only 'vboot|u-boot-tools' 2>/dev/null | tr '\n' ' ')"
+            exit 1
+          fi
+          echo "all image tools present"
 
       - uses: actions/download-artifact@v4
         with:
