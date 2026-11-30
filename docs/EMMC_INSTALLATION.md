@@ -108,7 +108,7 @@ Options:
 | `--target <dev>` | the disk to write; without it the installer requires exactly one internal disk |
 | `--yes '<ERASE ...>'` | the typed confirmation, for scripted use by you; must match exactly |
 | `--source <dev>` | where to take the payload from, if not the running stick |
-| `--keep-stock-kernel` | use the stock kernel blob rather than a rebuilt command line (for a rootfs that does not need one) |
+| `--keep-stock-kernel` | proceed even when the copied kernel blob's command line does not use `PARTNROFF=1`, i.e. when you know the line already finds the eMMC root |
 
 ---
 
@@ -120,6 +120,15 @@ kernels are accepted, and only on the internal disk in verified mode. To boot a
 postmarketOS kernel from the internal disk, `dev_boot_signed_only=0` is needed —
 that is what accepts the developer-signed kernel. `dev_boot_internal=1` makes
 the internal disk a valid developer-mode boot target.
+
+Step 9 checks the copied kernel blob's command line for `PARTNROFF=1` before it
+claims success. The blob comes from the USB stick, so it carries the stick's
+command line; on the eMMC the root is "the partition after me", which nothing
+but `PARTNROFF=1` expresses. A blob built for a different root installs cleanly
+and then hangs at boot, which is the failure mode this project exists to avoid,
+so the installer refuses and tells you to run `scripts/set-cmdline.sh --reset` on
+the stick. `--keep-stock-kernel` overrides it, for a line you have checked
+yourself.
 
 Both are `crossystem` flags. They are visible, reversible, and the only firmware
 state this project ever suggests changing.

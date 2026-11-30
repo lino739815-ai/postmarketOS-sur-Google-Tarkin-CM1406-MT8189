@@ -413,6 +413,39 @@ test_crossystem_advice_is_honest() {
   return 0
 }
 
+test_directories_exist_before_files_are_written_into_them() {
+  # `printf > /mnt/etc/tarkin/kernel-release` when /mnt/etc/tarkin does not exist
+  # writes nothing and, without set -e, says nothing. The install then looks
+  # complete and the artefact checks call the new root "not produced by the
+  # installer". Ordering, in the source: the mkdir must come first.
+  local mk f
+  mk="$(grep -n 'mkdir -p "\$MNT/etc/tarkin"' "$INSTALLER" | head -1 | cut -d: -f1)"
+  f="$(grep -n '> "\$MNT/etc/tarkin/kernel-release"' "$INSTALLER" | head -1 | cut -d: -f1)"
+  [[ -n "$mk" && -n "$f" ]] || { echo "the mkdir or the write is missing"; return 1; }
+  (( mk < f )) || { echo "a file is written into /etc/tarkin before the directory is created"; return 1; }
+  # and the writes that follow must not fail silently
+  grep -q 'cannot write /etc/tarkin/kernel-release' "$INSTALLER" \
+    || { echo "a failed write to the new root is not reported"; return 1; }
+  return 0
+}
+
+test_the_kernel_command_line_is_checked_or_waived() {
+  # The blob is copied from the stick, and it carries the stick's command line.
+  # On the eMMC the root is "the partition after me", which only PARTNROFF=1
+  # expresses. Installing a blob that looks for a different root produces an
+  # install that finishes and then does not boot.
+  grep -q 'PARTNROFF=1' "$INSTALLER" || { echo "PARTNROFF=1 is never mentioned"; return 1; }
+  grep -q 'the kernel command line finds the root with PARTNROFF=1' "$INSTALLER" \
+    || { echo "the command line is not checked before success is claimed"; return 1; }
+  # an option that changes behaviour must be honoured, or it is a lie in --help
+  grep -q 'KEEP_STOCK_KERNEL' "$INSTALLER" || { echo "--keep-stock-kernel is parsed and unused"; return 1; }
+  ! grep -q 'KEEP_STOCK_KERNEL=1' "$INSTALLER" && { echo "unexpected"; return 1; }
+  # refusing must come with the way out
+  grep -q 'scripts/set-cmdline.sh --reset' "$INSTALLER" \
+    || { echo "the refusal does not say how to fix the command line"; return 1; }
+  return 0
+}
+
 test_the_test_hook_cannot_write_anything() {
   # The installer carries one test hook: a pause at the point of no return, so
   # the interruption test can deliver a signal deterministically. It must be
@@ -528,6 +561,8 @@ t_run "no CI workflow runs the eMMC installer"             test_no_ci_workflow_r
 t_run "it refuses to start on a non-Tarkin machine"        test_installer_refuses_without_board
 t_run "an interruption is described, not tidied away"      test_interruption_is_described_not_tidied
 t_run "the crossystem advice is honest"                   test_crossystem_advice_is_honest
+t_run "directories are created before the files in them"  test_directories_exist_before_files_are_written_into_them
+t_run "the kernel command line is checked or waived"      test_the_kernel_command_line_is_checked_or_waived
 t_run "the test hook cannot write anything"               test_the_test_hook_cannot_write_anything
 t_run "the trap is armed before the disk changes"         test_the_trap_is_armed_before_the_disk_changes
 t_run "data is flushed before it is verified"              test_data_is_flushed_before_it_is_verified

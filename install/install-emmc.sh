@@ -488,6 +488,7 @@ step "Installing the boot components"
 # The blob: read back from the running system's kernel partition, so what we
 # install is exactly what is booting now -- already signed, already verified.
 src_part1="$(tarkin_part_name "$SOURCE_DISK" 1)"
+blob_cmdline=""
 dd if="$src_part1" of="$part1" bs=1M conv=fsync status=none \
   || die "copying the kernel blob from $src_part1 to $part1 failed"
 if command -v futility >/dev/null 2>&1; then
@@ -498,7 +499,27 @@ if command -v futility >/dev/null 2>&1; then
     rm -f "$tmpk"
     die "the kernel blob does not verify on $part1. Do not reboot: the eMMC is unbootable (docs/EMMC_RECOVERY.md)."
   fi
+  # The blob came from the stick, and it carries the stick's command line. On
+  # the eMMC the root has to be found with PARTNROFF=1, because the root is
+  # "the partition after me" and this script puts it there. A blob built for a
+  # fixed root= (or with root=/dev/sda2 from an older layout) boots the stick's
+  # root, or nothing. This is the difference between an install that works and
+  # one that looks finished and hangs at boot, so it is checked, not assumed.
+  blob_cmdline="$(futility vbutil_kernel --verify "$tmpk" --verbose 2>/dev/null \
+    | awk '/Kernel command line/ { getline; sub(/^[ \t]+/, ""); print; exit }')"
   rm -f "$tmpk"
+  if grep -q 'PARTNROFF=1' <<<"$blob_cmdline"; then
+    say "   [ok]   the kernel command line finds the root with PARTNROFF=1"
+  elif (( KEEP_STOCK_KERNEL )); then
+    warn "   the kernel command line has no PARTNROFF=1, and --keep-stock-kernel was given:"
+    warn "     ${blob_cmdline:-(empty)}"
+    warn "   The eMMC root will not be found unless that line points at it."
+  else
+    die "the kernel blob's command line does not use PARTNROFF=1, so the installed root would not be found at boot:
+       ${blob_cmdline:-(empty)}
+   Re-run 'scripts/set-cmdline.sh --reset' on the USB stick (which sets the standard line), then run this again.
+   Nothing else was changed on $TARGET. If you know what the line says and want it anyway: --keep-stock-kernel."
+  fi
 else
   warn "   futility is not available: the signature could not be verified here."
   warn "   Verify before rebooting:  futility vbutil_kernel --verify /dev/...p1"
@@ -547,11 +568,17 @@ ROOT_PARTUUID="$(blkid -s PARTUUID -o value "$part2" 2>/dev/null)"
 [[ -n "$ROOT_PARTUUID" ]] || die "cannot read the PARTUUID of $part2"
 printf 'PARTUUID=%s / ext4 defaults,noatime 0 1\n' "$ROOT_PARTUUID" > "$MNT/etc/fstab"
 say "   /etc/fstab: PARTUUID=$ROOT_PARTUUID / ext4 defaults,noatime 0 1"
-printf '%s\n' "$KVER" > "$MNT/etc/tarkin/kernel-release"
+# The directory first. /etc/tarkin does not exist in a freshly unpacked tree
+# unless an earlier install made it, and a redirect into a missing directory
+# fails -- without `set -e` it fails quietly, and the artifact checks would then
+# report the new root as "not produced by the installer" after a full install.
+mkdir -p "$MNT/etc/tarkin" || die "cannot create $MNT/etc/tarkin"
+printf '%s\n' "$KVER" > "$MNT/etc/tarkin/kernel-release" \
+  || die "cannot write /etc/tarkin/kernel-release on the new root"
 # Remember that this system is now on internal storage: the USB installer and
 # the eMMC installer both read this, and tarkin-firstboot reports it.
-mkdir -p "$MNT/etc/tarkin"
-printf 'emmc\n' > "$MNT/etc/tarkin/install-target"
+printf 'emmc\n' > "$MNT/etc/tarkin/install-target" \
+  || die "cannot write /etc/tarkin/install-target on the new root"
 printf '%s\n' "$TARGET" > "$MNT/etc/tarkin/install-device"
 chmod 644 "$MNT/etc/tarkin/install-target" "$MNT/etc/tarkin/install-device" "$MNT/etc/fstab"
 
