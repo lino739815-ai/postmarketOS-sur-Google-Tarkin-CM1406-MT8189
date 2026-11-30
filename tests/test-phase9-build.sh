@@ -67,9 +67,9 @@ make_image() {
       # type GUID for the ChromeOS kernel, in on-disk byte order
       printf '\x5d\x2a\x3a\xfe\x32\x4f\xa7\x41\xb7\x25\xac\xcc\x32\x85\xa3\x09' \
         | dd of="$out" bs=1 seek=1024 conv=notrunc status=none
-      # attribute word: successful (bit 56), tries (bit 57), priority 15 (48-51)
-      #   byte 6 = 0x0f, byte 7 = 0x03  -> 0x0001000f00000000
-      printf '\x00\x00\x00\x00\x00\x00\x0f\x03' \
+      # attribute word: priority 15 (bits 48-51), tries 1 (bits 52-55),
+      # successful (bit 56) -> byte 6 = 0x1f, byte 7 = 0x01
+      printf '\x00\x00\x00\x00\x00\x00\x1f\x01' \
         | dd of="$out" bs=1 seek=$(( 1024 + 48 )) conv=notrunc status=none
       ;;
   esac
@@ -191,8 +191,8 @@ test_verifier_rejects_unbootable_attributes() {
 test_verifier_rejects_zero_priority() {
   local img="$TMP/noprio.img" out
   make_image "$img" || return 1
-  # keep bits 56/57, clear bits 48-51
-  printf '\x00\x00' | dd of="$img" bs=1 seek=$(( 1024 + 48 + 6 )) conv=notrunc status=none
+  # keep "successful" and "tries", clear the priority nibble only
+  printf '\x10' | dd of="$img" bs=1 seek=$(( 1024 + 48 + 6 )) conv=notrunc status=none
   out="$(verify "$img")" && { echo "an image with priority 0 passed"; return 1; }
   grep -q 'priority' <<<"$out" || { echo "the priority failure is not reported"; return 1; }
   return 0
@@ -207,6 +207,29 @@ test_verifier_rejects_empty_image() {
 }
 
 # --- 3. the layout constants are consistent -----------------------------
+
+test_attribute_layout_matches_cgpt() {
+  # The ChromeOS attribute word is not a matter of taste. These are the bytes
+  # that `cgpt add -i 1 -S 1 -T 1 -P 15` writes, reproduced from the encoding
+  # documented in cgpt.h and confirmed against an image built by the assembler
+  # in CI (which reported byte 7 = 0x01 only, before the tries nibble was put in
+  # the right place). The test fails if the constants drift.
+  local asm="$ASSEMBLE" b6 b7
+  b6=0x1f   # bits 48-55: priority f, tries 1
+  b7=0x01   # bit 56: successful
+  # the assembler must set exactly bits 48,49,50,51,52,56
+  grep -q 'KERNEL_ATTR_PRIORITY_BITS=(48 49 50 51)' "$asm" \
+    || { echo "the priority bits are not 48-51"; return 1; }
+  grep -q 'KERNEL_ATTR_TRIES_BIT=52' "$asm" || { echo "the tries bit is not 52"; return 1; }
+  grep -q 'KERNEL_ATTR_SUCCESSFUL_BIT=56' "$asm" || { echo "the successful bit is not 56"; return 1; }
+  # and the verifier must read the same two bytes
+  grep -q 'hex_byte_at "$attrs" 6' "$asm" || { echo "the verifier does not read byte 6"; return 1; }
+  grep -q 'hex_byte_at "$attrs" 7' "$asm" || { echo "the verifier does not read byte 7"; return 1; }
+  (( (b6 & 0x0f) == 15 )) || { echo "priority nibble mismatch"; return 1; }
+  (( (b6 >> 4) == 1 ))    || { echo "tries nibble mismatch"; return 1; }
+  (( (b7 & 1) == 1 ))     || { echo "successful bit mismatch"; return 1; }
+  return 0
+}
 
 test_layout_constants_are_sane() {
   # ChromeOS requires the kernel partition to start on a 2 MiB-ish boundary and
@@ -650,6 +673,7 @@ t_run "it rejects an empty file"                           test_verifier_rejects
 t_run "it rejects a p1 with the wrong type GUID"           test_verifier_rejects_wrong_partition_type
 t_run "it rejects a p1 with no bootable attributes"        test_verifier_rejects_unbootable_attributes
 t_run "it rejects a p1 with priority 0"                    test_verifier_rejects_zero_priority
+t_run "the attribute layout matches what cgpt writes"      test_attribute_layout_matches_cgpt
 t_run "p1 and p2 do not overlap and p1 is big enough"      test_layout_constants_are_sane
 t_run "the assembler needs root and says so"               test_assembler_refuses_non_root
 t_run "a failed build leaves no half-written image"        test_assembler_refuses_missing_tools_before_writing

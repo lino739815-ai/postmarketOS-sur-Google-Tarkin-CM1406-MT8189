@@ -144,20 +144,25 @@ verify_image() {
   # attributes: bytes 48..55 of the entry, little-endian
   local attrs
   attrs="${entry:96:16}"
-  # successful = bit 56, tries = bit 57, priority = bits 48-51
-  local b
-  b="$(hex_byte_at "$attrs" 7)"      # byte 7 of the attribute word = bits 56-63
-  if (( (0x$b & 0x03) == 3 )); then
-    say "   [ok]   p1 is marked successful with tries left"
+  # byte 6 = bits 48-55: priority (low nibble) and tries (high nibble)
+  # byte 7 = bits 56-63: bit 56 is "successful"
+  local b6 b7
+  b6="$(hex_byte_at "$attrs" 6)"
+  b7="$(hex_byte_at "$attrs" 7)"
+  if (( (0x$b7 & 0x01) == 1 )); then
+    say "   [ok]   p1 is marked successful"
   else
-    say "   [FAIL] p1 attributes 0x$b: successful/tries bits are not both set"; rc=1
+    say "   [FAIL] p1 attribute byte 7 is 0x$b7: the successful bit (56) is not set"; rc=1
   fi
-  local prio
-  prio="$(hex_byte_at "$attrs" 6)"   # byte 6 = bits 48-55
-  if (( (0x$prio & 0x0f) == 15 )); then
+  if (( (0x$b6 >> 4) > 0 )); then
+    say "   [ok]   p1 has $(( 0x$b6 >> 4 )) boot attempt(s) left"
+  else
+    say "   [FAIL] p1 tries field is 0: the firmware would not try it"; rc=1
+  fi
+  if (( (0x$b6 & 0x0f) == 15 )); then
     say "   [ok]   p1 priority is 15"
   else
-    say "   [FAIL] p1 priority is $(( 0x$prio & 0x0f )), expected 15"; rc=1
+    say "   [FAIL] p1 priority is $(( 0x$b6 & 0x0f )), expected 15"; rc=1
   fi
 
   # The root filesystem partition: ext4 superblock magic 0xEF53 at +0x438.
@@ -236,24 +241,24 @@ rm -f "$OUT"
 truncate -s "$IMG_BYTES" "$OUT" || die "cannot create $OUT"
 
 # GPT. The kernel partition carries the ChromeOS attribute bits, because that is
-# what depthcharge reads to decide whether a partition is bootable. cgpt spells
-# them as flags; gdisk spells them as bits of the partition's 64-bit attribute
-# word. They are the same word:
+# what depthcharge reads to decide whether a partition is bootable. The 64-bit
+# attribute word is laid out by the ChromeOS disk format as:
 #
-#   cgpt -S 1   "successful"        bit 56
-#   cgpt -T 1   "tries"             bit 57
-#   cgpt -P 15  "priority"          bits 48-51
-#   cgpt -N     "no auto priority"  bit 59
+#   bits 48-51  priority         (0-15)   cgpt -P
+#   bits 52-55  tries            (0-15)   cgpt -T
+#   bit  56     successful                cgpt -S
+#   bit  59     no auto priority          cgpt -N
 #
-# (cgpt's own header, cgpt/cgpt.h, defines these as GPT_ATTRIBUTE_* in the high
-# 16 bits of the 64-bit value.) With S=1, T=1, P=15 the word is
-# 0x0001000f00000000: 0x0001 in bits 48-63 carries the priority nibble f, and
-# bits 56/57 are set by the 0x01 of that same half-word plus the 0x1 in bits
-# 56-59 -- so the attributes are set below as named bits rather than as that
-# literal, which is checked by the image verifier reading the table back.
-KERNEL_ATTR_BITS=(56 57)     # successful (56), tries (57)
-KERNEL_PRIORITY=15           # written in bits 48-51
-say "   kernel attributes: bits ${KERNEL_ATTR_BITS[*]} plus priority $KERNEL_PRIORITY"
+# With P=15, T=1, S=1 the bytes are:
+#   byte 6 (bits 48-55) = 0x1f   (priority f, tries 1)
+#   byte 7 (bits 56-63) = 0x01   (successful)
+#
+# This is the encoding the phase-7 installer relies on (`cgpt add -S 1 -T 1
+# -P 15`), written out here because gdisk has no notion of "tries".
+KERNEL_ATTR_PRIORITY_BITS=(48 49 50 51)   # priority 15 = all four
+KERNEL_ATTR_TRIES_BIT=52                  # tries 1
+KERNEL_ATTR_SUCCESSFUL_BIT=56
+say "   kernel attributes: priority bits ${KERNEL_ATTR_PRIORITY_BITS[*]}, tries bit $KERNEL_ATTR_TRIES_BIT, successful bit $KERNEL_ATTR_SUCCESSFUL_BIT"
 
 if [[ "$GPT_BACKEND" == cgpt ]]; then
   cgpt create -z "$OUT" || die "cgpt create failed"
@@ -269,11 +274,11 @@ else
   sgdisk -o "$OUT" >/dev/null || die "sgdisk could not create the GPT"
   sgdisk -n "1:${TARKIN_KPART_START}:$(( TARKIN_KPART_START + TARKIN_KPART_SECTORS - 1 ))" \
          -t "1:${TARKIN_KERNEL_TYPE_GUID}" -c "1:KERN-A" \
-         -A "1:set:${KERNEL_ATTR_BITS[*]}" \
          "$OUT" >/dev/null || die "sgdisk could not create p1"
-  # priority 15 in bits 48-51, set one bit at a time (sgdisk's -A takes bit
-  # numbers, not fields)
-  for bit in 48 49 50 51; do
+  # One bit per call: sgdisk's -A takes a bit number, and a space-separated
+  # list in one argument is not a list it understands (only the first is set,
+  # which is exactly how the first attempt produced 0x01 instead of 0x1f01).
+  for bit in "${KERNEL_ATTR_PRIORITY_BITS[@]}" "$KERNEL_ATTR_TRIES_BIT" "$KERNEL_ATTR_SUCCESSFUL_BIT"; do
     sgdisk -A "1:set:$bit" "$OUT" >/dev/null || die "could not set attribute bit $bit on p1"
   done
   sgdisk -n "2:${TARKIN_ROOT_START}:$(( TARKIN_ROOT_START + ROOT_BYTES / 512 - 1 ))" \
