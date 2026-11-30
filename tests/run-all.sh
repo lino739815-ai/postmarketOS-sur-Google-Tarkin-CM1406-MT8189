@@ -47,6 +47,7 @@ SUITES=(
   "phase8:test-phase8.sh"
   "phase9-emmc:test-phase9-emmc.sh"
   "phase9-build:test-phase9-build.sh"
+  "phase11-vboot:test-phase11-vboot.sh"
   # test-phase10-emmc-runtime.sh is deliberately NOT here. It runs the eMMC
   # installer against real block devices, and the installer must stay
   # unreachable from automation: run that suite by hand, as root, on a machine

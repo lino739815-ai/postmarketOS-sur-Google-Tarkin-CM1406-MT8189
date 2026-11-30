@@ -727,10 +727,15 @@ def build_keyblock(data_key_modulus, algorithm, signing_key_source,
     # offsets are relative to each signature struct: keyblock_hash starts at
     # 48, keyblock_signature at 24 (see the real vboot test data: 584 and 672).
     hash_off = signed_size
-    struct.pack_into("<IIIIII", raw, 48, hash_off - 48, 0, 64, 0, signed_size, 0)
-    raw[hash_off:hash_off + 64] = hashlib.sha512(bytes(raw[:signed_size])).digest()
     sig_off = signed_size + 64
+    # Both signature *structs* live inside the signed region, so they must be
+    # filled in before anything is hashed or signed. (The hash and signature
+    # themselves sit after it, at signed_size and signed_size+64.) Writing the
+    # signature struct afterwards made the keyblock's own hash wrong, which is
+    # how this was found.
+    struct.pack_into("<IIIIII", raw, 48, hash_off - 48, 0, 64, 0, signed_size, 0)
     struct.pack_into("<IIIIII", raw, 24, sig_off - 24, 0, sig_size, 0, signed_size, 0)
+    raw[hash_off:hash_off + 64] = hashlib.sha512(bytes(raw[:signed_size])).digest()
     sig = rsa_sign(sign_alg, (sign_n, sign_d), bytes(raw[:signed_size]))
     raw[sig_off:sig_off + sig_size] = sig
     return bytes(raw)

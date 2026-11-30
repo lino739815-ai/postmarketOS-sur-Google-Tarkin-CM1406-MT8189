@@ -126,7 +126,10 @@ test_verifier_accepts_a_good_image() {
   (( rc == 0 )) || { echo "the verifier rejected a correct test image:"; printf '%s\n' "$out" | sed 's/^/        /'; return 1; }
   grep -q 'protective MBR' <<<"$out" || { echo "it did not report the MBR"; return 1; }
   grep -q 'GPT header' <<<"$out" || { echo "it did not report the GPT header"; return 1; }
-  grep -q 'arm64 Image header' <<<"$out" || { echo "it did not recognise the arm64 kernel"; return 1; }
+  # p1 here is a bare arm64 Image, which is not a vboot kernel partition. With
+  # --allow-unsigned the verifier must say so as a warning and still mark the
+  # image as a test image; without it, it refuses (next test).
+  grep -q 'bare arm64 Image' <<<"$out" || { echo "it did not report that p1 is not a vboot partition"; return 1; }
   grep -q 'test image only' <<<"$out" || { echo "it did not mark the unsigned kernel as test-only"; return 1; }
   grep -q 'ext4 superblock' <<<"$out" || { echo "it did not report the ext4 superblock"; return 1; }
   return 0
@@ -160,10 +163,9 @@ test_verifier_rejects_garbage_kernel() {
   local img="$TMP/badkernel.img" out
   make_image "$img" --kernel garbage
   out="$(verify "$img")" && { echo "an image whose p1 is random bytes passed"; return 1; }
-  # With futility present the blob is put to vbutil_kernel; without it the
-  # verifier can only say it is neither an Image nor verifiable. Both are a
-  # refusal, and both must name the kernel partition.
-  grep -qE 'neither an arm64 Image nor a verifying|refusing an unverifiable kernel' <<<"$out" \
+  # The check is now a real vboot parse: the message names what p1 actually
+  # holds, rather than only that something is wrong.
+  grep -qE "not a valid vboot2 kernel partition|CHROMEOS" <<<"$out" \
     || { echo "the kernel failure is not explained: $out"; return 1; }
   return 0
 }
