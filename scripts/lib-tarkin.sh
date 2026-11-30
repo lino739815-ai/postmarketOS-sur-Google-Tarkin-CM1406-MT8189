@@ -13,6 +13,8 @@ TARKIN_MODEL="Google Tarkin board"
 
 # ChromeOS kernel partition type GUID: the firmware looks for nothing else.
 TARKIN_KERNEL_TYPE_GUID="fe3a2a5d-4f32-41a7-b725-accc3285a309"
+# ChromeOS "data" type (used for the root partition on the stick).
+TARKIN_ROOT_TYPE_GUID="ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
 # Sector 8192 = 4 MiB after the end of the primary GPT (same as the stock layout).
 TARKIN_KPART_START=8192
 TARKIN_KPART_SECTORS=131072          # 64 MiB

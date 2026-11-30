@@ -55,6 +55,24 @@ done
 # Verify-only: inspect an existing image. Used by CI on the artefact it just
 # built, and usable on an image someone downloaded.
 # ---------------------------------------------------------------------------
+# guid_to_gpt_bytes <guid>: the on-disk byte order of a GPT type GUID.
+# The first three fields are little-endian, the last two big-endian.
+guid_to_gpt_bytes() {
+  local g="${1//-/}"
+  printf '%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s\n' \
+    "${g:6:2}${g:4:2}${g:2:2}${g:0:2}" \
+    "${g:10:2}${g:8:2}" \
+    "${g:14:2}${g:12:2}" \
+    "${g:16:2}${g:18:2}" \
+    "${g:20:12}"
+}
+
+# hex_byte_at <hexstring> <index>: byte <index> of a hex string, 0-based.
+hex_byte_at() {
+  local h="$1" i="$2"
+  printf '%s\n' "${h:$(( i * 2 )):2}"
+}
+
 verify_image() {
   local img="$1" rc=0
   local p1off=$(( TARKIN_KPART_START * 512 ))
@@ -104,6 +122,44 @@ verify_image() {
     (( ALLOW_UNSIGNED )) || { say "   [FAIL] refusing an unverifiable kernel partition"; rc=1; }
   fi
 
+  # The kernel partition's GPT entry: type GUID and attribute word, read from
+  # the primary partition array (LBA 2 onwards, 128 bytes per entry). This is
+  # the check that the partition is actually bootable as far as depthcharge is
+  # concerned, and it is backend-independent: cgpt and sgdisk must both produce
+  # these bytes.
+  local entry
+  # -v is essential: od collapses repeated lines into "*", so a partition entry
+  # full of zero bytes would come back shorter than 256 hex digits and every
+  # offset after the first run of zeros would be wrong.
+  entry="$(dd if="$img" bs=1 skip=1024 count=128 status=none | od -An -v -tx1 | tr -d ' \n')"
+  # type GUID is stored little-endian in its first three fields
+  local want_guid got_guid
+  want_guid="$(guid_to_gpt_bytes "$TARKIN_KERNEL_TYPE_GUID")"
+  got_guid="${entry:0:32}"
+  if [[ "$got_guid" == "$want_guid" ]]; then
+    say "   [ok]   p1 type is the ChromeOS kernel GUID"
+  else
+    say "   [FAIL] p1 type is $got_guid, expected $want_guid (ChromeOS kernel)"; rc=1
+  fi
+  # attributes: bytes 48..55 of the entry, little-endian
+  local attrs
+  attrs="${entry:96:16}"
+  # successful = bit 56, tries = bit 57, priority = bits 48-51
+  local b
+  b="$(hex_byte_at "$attrs" 7)"      # byte 7 of the attribute word = bits 56-63
+  if (( (0x$b & 0x03) == 3 )); then
+    say "   [ok]   p1 is marked successful with tries left"
+  else
+    say "   [FAIL] p1 attributes 0x$b: successful/tries bits are not both set"; rc=1
+  fi
+  local prio
+  prio="$(hex_byte_at "$attrs" 6)"   # byte 6 = bits 48-55
+  if (( (0x$prio & 0x0f) == 15 )); then
+    say "   [ok]   p1 priority is 15"
+  else
+    say "   [FAIL] p1 priority is $(( 0x$prio & 0x0f )), expected 15"; rc=1
+  fi
+
   # The root filesystem partition: ext4 superblock magic 0xEF53 at +0x438.
   # Read without mounting, so the check works as an unprivileged user.
   local p2off=$(( TARKIN_ROOT_START * 512 ))
@@ -132,9 +188,21 @@ fi
 [[ -n "$OUT" ]] || die "--out is required"
 [[ ${EUID:-$(id -u)} -eq 0 ]] || die "Run as root: sudo bash $0 ... (mke2fs needs it for ownership)"
 
-for c in cgpt mke2fs; do
-  command -v "$c" >/dev/null 2>&1 || die "missing tool: $c"
-done
+# Two ways to write the same partition table. cgpt is the ChromeOS tool and is
+# preferred, because its attribute handling is the one the firmware expects. It
+# is not packaged on Ubuntu 24.04, so sgdisk (gdisk) is accepted as a backend:
+# it writes the same type GUID and the same raw attribute word, which is what
+# depthcharge actually reads. The attribute encoding is spelled out below rather
+# than left to a flag name, so it can be checked against cgpt's.
+command -v mke2fs >/dev/null 2>&1 || die "missing tool: mke2fs (e2fsprogs)"
+if command -v cgpt >/dev/null 2>&1; then
+  GPT_BACKEND=cgpt
+elif command -v sgdisk >/dev/null 2>&1; then
+  GPT_BACKEND=sgdisk
+else
+  die "neither cgpt (vboot-kernel-utils) nor sgdisk (gdisk) is available: one is required to write the GPT"
+fi
+say "   GPT backend: $GPT_BACKEND"
 
 step "Building the kernel partition content"
 KERNEL_BYTES="$(stat -c %s "$KERNEL")"
@@ -167,14 +235,52 @@ say "   image          : $(tarkin_human "$IMG_BYTES")"
 rm -f "$OUT"
 truncate -s "$IMG_BYTES" "$OUT" || die "cannot create $OUT"
 
-# GPT. -z zeroes the sectors cgpt touches; the kernel partition is filled below.
-cgpt create -z "$OUT" || die "cgpt create failed"
-cgpt boot -p "$OUT" || die "cgpt boot failed"
-cgpt add -i 1 -t kernel -b "$TARKIN_KPART_START" -s "$TARKIN_KPART_SECTORS" \
-         -l KERN-A -S 1 -T 1 -P 15 "$OUT" || die "cannot create p1"
-cgpt add -i 2 -t data -b "$TARKIN_ROOT_START" -s $(( ROOT_BYTES / 512 )) \
-         -l "$TARKIN_ROOT_LABEL" "$OUT" || die "cannot create p2"
-cgpt show "$OUT"
+# GPT. The kernel partition carries the ChromeOS attribute bits, because that is
+# what depthcharge reads to decide whether a partition is bootable. cgpt spells
+# them as flags; gdisk spells them as bits of the partition's 64-bit attribute
+# word. They are the same word:
+#
+#   cgpt -S 1   "successful"        bit 56
+#   cgpt -T 1   "tries"             bit 57
+#   cgpt -P 15  "priority"          bits 48-51
+#   cgpt -N     "no auto priority"  bit 59
+#
+# (cgpt's own header, cgpt/cgpt.h, defines these as GPT_ATTRIBUTE_* in the high
+# 16 bits of the 64-bit value.) With S=1, T=1, P=15 the word is
+# 0x0001000f00000000: 0x0001 in bits 48-63 carries the priority nibble f, and
+# bits 56/57 are set by the 0x01 of that same half-word plus the 0x1 in bits
+# 56-59 -- so the attributes are set below as named bits rather than as that
+# literal, which is checked by the image verifier reading the table back.
+KERNEL_ATTR_BITS=(56 57)     # successful (56), tries (57)
+KERNEL_PRIORITY=15           # written in bits 48-51
+say "   kernel attributes: bits ${KERNEL_ATTR_BITS[*]} plus priority $KERNEL_PRIORITY"
+
+if [[ "$GPT_BACKEND" == cgpt ]]; then
+  cgpt create -z "$OUT" || die "cgpt create failed"
+  cgpt boot -p "$OUT" || die "cgpt boot failed"
+  cgpt add -i 1 -t kernel -b "$TARKIN_KPART_START" -s "$TARKIN_KPART_SECTORS" \
+           -l KERN-A -S 1 -T 1 -P 15 "$OUT" || die "cannot create p1"
+  cgpt add -i 2 -t data -b "$TARKIN_ROOT_START" -s $(( ROOT_BYTES / 512 )) \
+           -l "$TARKIN_ROOT_LABEL" "$OUT" || die "cannot create p2"
+  cgpt show "$OUT"
+else
+  sgdisk --zap-all "$OUT" >/dev/null || die "sgdisk --zap-all failed"
+  # -Z clears the in-memory table, -o creates a fresh GPT (protective MBR too).
+  sgdisk -o "$OUT" >/dev/null || die "sgdisk could not create the GPT"
+  sgdisk -n "1:${TARKIN_KPART_START}:$(( TARKIN_KPART_START + TARKIN_KPART_SECTORS - 1 ))" \
+         -t "1:${TARKIN_KERNEL_TYPE_GUID}" -c "1:KERN-A" \
+         -A "1:set:${KERNEL_ATTR_BITS[*]}" \
+         "$OUT" >/dev/null || die "sgdisk could not create p1"
+  # priority 15 in bits 48-51, set one bit at a time (sgdisk's -A takes bit
+  # numbers, not fields)
+  for bit in 48 49 50 51; do
+    sgdisk -A "1:set:$bit" "$OUT" >/dev/null || die "could not set attribute bit $bit on p1"
+  done
+  sgdisk -n "2:${TARKIN_ROOT_START}:$(( TARKIN_ROOT_START + ROOT_BYTES / 512 - 1 ))" \
+         -t "2:${TARKIN_ROOT_TYPE_GUID}" -c "2:${TARKIN_ROOT_LABEL}" \
+         "$OUT" >/dev/null || die "sgdisk could not create p2"
+  sgdisk -p "$OUT" || die "sgdisk could not read back the table"
+fi
 
 step "Writing the kernel blob into p1"
 dd if="$KERNEL" of="$OUT" bs=512 seek="$TARKIN_KPART_START" conv=notrunc,fsync status=none \

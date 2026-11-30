@@ -322,13 +322,15 @@ jobs:
           # what the first run of this job reported.
           sudo apt-get install -y --no-install-recommends \
             vboot-kernel-utils vboot-utils u-boot-tools device-tree-compiler \
-            e2fsprogs util-linux zstd xz-utils
+            e2fsprogs util-linux zstd xz-utils gdisk
 
       - name: confirm the tools the image needs are present
         run: |
           set -uo pipefail
           missing=()
-          for t in cgpt futility mkimage dtc mkfs.ext4 e2fsck dd; do
+          # cgpt OR sgdisk: the assembler accepts either (cgpt is not packaged
+          # on Ubuntu 24.04; sgdisk writes the same GUID and attribute bits).
+          for t in futility mkimage dtc mkfs.ext4 e2fsck dd; do
             if command -v "$t" >/dev/null; then
               echo "  [ok]   $t -> $(command -v "$t")"
             else
@@ -346,6 +348,10 @@ jobs:
             echo "::error::dpkg -S cgpt: $(dpkg -S 'bin/cgpt' 2>&1 | head -2 | tr '\n' ' ')"
             echo "::error::apt-cache: $(apt-cache search --names-only 'vboot|u-boot-tools' 2>/dev/null | tr '\n' ' ')"
             exit 1
+          fi
+          if command -v cgpt >/dev/null; then echo "  [ok]   cgpt"
+          elif command -v sgdisk >/dev/null; then echo "  [ok]   sgdisk (cgpt absent: GPT built with gdisk)"
+          else echo "::error::neither cgpt nor sgdisk is available"; exit 1
           fi
           echo "all image tools present"
 

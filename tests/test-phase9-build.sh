@@ -60,6 +60,19 @@ make_image() {
         conv=notrunc status=none ;;
     none) : ;;
   esac
+  # A GPT partition entry for p1, so the type-GUID and attribute checks have
+  # something real to read. Entry 0 lives at byte 1024, 128 bytes long.
+  case "$kernel" in
+    image|garbage)
+      # type GUID for the ChromeOS kernel, in on-disk byte order
+      printf '\x5d\x2a\x3a\xfe\x32\x4f\xa7\x41\xb7\x25\xac\xcc\x32\x85\xa3\x09' \
+        | dd of="$out" bs=1 seek=1024 conv=notrunc status=none
+      # attribute word: successful (bit 56), tries (bit 57), priority 15 (48-51)
+      #   byte 6 = 0x0f, byte 7 = 0x03  -> 0x0001000f00000000
+      printf '\x00\x00\x00\x00\x00\x00\x0f\x03' \
+        | dd of="$out" bs=1 seek=$(( 1024 + 48 )) conv=notrunc status=none
+      ;;
+  esac
   case "$root" in
     ext4)
       # ext4 superblock magic 0xEF53 at +0x438 from the partition start
@@ -148,6 +161,40 @@ test_verifier_rejects_non_ext4_root() {
   make_image "$img" --root garbage
   out="$(verify "$img")" && { echo "an image whose p2 is random bytes passed"; return 1; }
   grep -q 'ext4 superblock' <<<"$out" || { echo "the root failure is not explained"; return 1; }
+  return 0
+}
+
+test_verifier_rejects_wrong_partition_type() {
+  # A kernel partition with a generic Linux type GUID is one depthcharge will
+  # not look at, however good its contents are.
+  local img="$TMP/wrongtype.img" out
+  make_image "$img" || return 1
+  printf '\xaf\x3d\xc6\x0f\x83\x84\x72\x47\x8e\x79\x3d\x69\xd8\x47\x7d\xe4' \
+    | dd of="$img" bs=1 seek=1024 conv=notrunc status=none
+  out="$(verify "$img")" && { echo "an image with a non-ChromeOS p1 type passed"; return 1; }
+  grep -q 'p1 type is' <<<"$out" || { echo "the type failure is not reported"; return 1; }
+  return 0
+}
+
+test_verifier_rejects_unbootable_attributes() {
+  # Type GUID right, but the successful/tries bits clear: the partition exists
+  # and the firmware would skip it.
+  local img="$TMP/noattrs.img" out
+  make_image "$img" || return 1
+  printf '\x00\x00\x00\x00\x00\x00\x00\x00' \
+    | dd of="$img" bs=1 seek=$(( 1024 + 48 )) conv=notrunc status=none
+  out="$(verify "$img")" && { echo "an image whose p1 is not marked bootable passed"; return 1; }
+  grep -q 'successful' <<<"$out" || { echo "the attribute failure is not reported"; return 1; }
+  return 0
+}
+
+test_verifier_rejects_zero_priority() {
+  local img="$TMP/noprio.img" out
+  make_image "$img" || return 1
+  # keep bits 56/57, clear bits 48-51
+  printf '\x00\x00' | dd of="$img" bs=1 seek=$(( 1024 + 48 + 6 )) conv=notrunc status=none
+  out="$(verify "$img")" && { echo "an image with priority 0 passed"; return 1; }
+  grep -q 'priority' <<<"$out" || { echo "the priority failure is not reported"; return 1; }
   return 0
 }
 
@@ -600,6 +647,9 @@ t_run "it rejects a garbage kernel partition"              test_verifier_rejects
 t_run "it rejects an empty kernel partition"               test_verifier_rejects_empty_kernel_partition
 t_run "it rejects a root partition that is not ext4"       test_verifier_rejects_non_ext4_root
 t_run "it rejects an empty file"                           test_verifier_rejects_empty_image
+t_run "it rejects a p1 with the wrong type GUID"           test_verifier_rejects_wrong_partition_type
+t_run "it rejects a p1 with no bootable attributes"        test_verifier_rejects_unbootable_attributes
+t_run "it rejects a p1 with priority 0"                    test_verifier_rejects_zero_priority
 t_run "p1 and p2 do not overlap and p1 is big enough"      test_layout_constants_are_sane
 t_run "the assembler needs root and says so"               test_assembler_refuses_non_root
 t_run "a failed build leaves no half-written image"        test_assembler_refuses_missing_tools_before_writing
