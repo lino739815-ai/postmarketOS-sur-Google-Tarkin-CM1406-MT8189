@@ -52,20 +52,54 @@ fit_check() {
   [[ -f "$file" ]] || { echo "not a file: $file" >&2; return 3; }
 
   local norm
-  norm="$(tr '\n' ' ' < "$file" | sed 's/[{};]/&\n/g')"
+  # Block comments first. An .its written for humans carries `/* ... */` notes
+  # that mention "{", "}" and "=" freely, and the flattening below would take
+  # them for structure: a single comment turned the whole parse inside out.
+  # Block comments first, and with a small awk state machine rather than a
+  # regex: an .its written for humans carries /* ... */ notes that mention "{",
+  # "}", "=" and hand-made quote characters freely, and the flattening below
+  # would take them for structure. One comment was enough to turn the whole
+  # parse inside out. Comment bytes become spaces, so line numbers survive.
+  norm="$(awk '
+    BEGIN { inc = 0 }
+    {
+      out = ""; rest = $0
+      while (length(rest) > 0) {
+        if (inc) {
+          i = index(rest, "*/")
+          if (i == 0) { rest = "" }
+          else { rest = substr(rest, i + 2); inc = 0 }
+        } else {
+          i = index(rest, "/*")
+          if (i == 0) { out = out rest; rest = "" }
+          else { out = out substr(rest, 1, i - 1); rest = substr(rest, i + 2); inc = 1 }
+        }
+      }
+      print out
+    }' "$file" | tr '\n' ' ' | sed 's/[{};]/&\n/g')"
 
   local report rc
   report="$(awk '
-    BEGIN { depth = 0 }
-    /^[[:space:]]*[^=]*\{[[:space:]]*$/ {
+    BEGIN { depth = 0; stack[0] = "" }
+    # An opening brace starts a node only if the line looks like a node name: a
+    # bare word (dashes and digits allowed), optionally prefixed "label:". The
+    # first version took any line without "=" that ends in "{", and
+    # `data = /incbin/("kernel.bin")` -- which contains a "=" -- was fine, but a
+    # value containing "{" was not, and any line with a "{" in a comment could
+    # reset the path to the root. Getting this wrong makes every node path
+    # "/", and then every "does this reference resolve" answer is "no".
+    /^[[:space:]]*([A-Za-z0-9_.-]+:)?[[:space:]]*[A-Za-z0-9_.@-]+[[:space:]]*\{[[:space:]]*$/ {
       name = $0
       sub(/^[[:space:]]*/, "", name)
       sub(/[[:space:]]*\{[[:space:]]*$/, "", name)
+      sub(/^.*:/, "", name)
       gsub(/[[:space:],]/, "", name)
       depth++
       stack[depth] = name
       next
     }
+    # "/ {" is the root; it must not be mistaken for a node called "/".
+    /^[[:space:]]*\/[[:space:]]*\{[[:space:]]*$/ { depth = 0; stack[0] = ""; next }
     /^[[:space:]]*\}/ { if (depth > 0) depth--; next }
     /=/ {
       eq = index($0, "=")
@@ -100,6 +134,34 @@ fit_check() {
         }
       }
       if (!seen_cfg) printf "FAIL no configurations node: depthcharge ranks configs by compatible\n"
+      # Every name a configuration lists must actually be a node under /images.
+      # depthcharge resolves these by name and skips a configuration it cannot
+      # resolve -- so an FIT full of correctly typed images but referring to
+      # nodes that do not exist is a valid FIT that the firmware ignores. That
+      # is a silent failure, which is why it is checked here.
+      for (p in nodes) {
+        if (p !~ /\/configurations\/[^\/]+$/) continue
+        cname = p; sub(/.*\//, "", cname)
+        if (!((p, "fdt") in prop)) continue
+        n = split(prop[p, "fdt"], refs, /[",]+/)
+        for (i = 1; i <= n; i++) {
+          gsub(/^[ \t]+|[ \t]+$/, "", refs[i])
+          if (refs[i] == "") continue
+          rp = "/images/" refs[i]
+          if (rp in nodes) printf "REFOK fdt %s %s\n", cname, refs[i]
+          else             printf "REFBAD fdt %s %s\n", cname, refs[i]
+        }
+      }
+      for (p in nodes) {
+        if (p !~ /\/configurations\/[^\/]+$/) continue
+        cname = p; sub(/.*\//, "", cname)
+        if (!((p, "kernel") in prop)) continue
+        kref = prop[p, "kernel"]
+        gsub(/[",]/, "", kref); gsub(/^[ \t]+|[ \t]+$/, "", kref)
+        if (kref == "") continue
+        if (("/images/" kref) in nodes) printf "REFOK kernel %s %s\n", cname, kref
+        else                            printf "REFBAD kernel %s %s\n", cname, kref
+      }
     }
   ' <<<"$norm")"
 
@@ -113,6 +175,13 @@ fit_check() {
     [[ -n "${kind:-}" ]] || continue
     case "$kind" in
       OKC)  ok "config '$a' names $b" ;;
+      REFOK)
+        # "REFOK <kernel|fdt> <config> <node>"
+        local rf=${b%% *}; local rest=${b#* }; local rc_=${rest%% *}; local rn=${rest#* }
+        ok "config '$rc_' $rf -> images/$rn resolves" ;;
+      REFBAD)
+        local rf=${b%% *}; local rest=${b#* }; local rc_=${rest%% *}; local rn=${rest#* }
+        bad "config '$rc_' $rf -> images/$rn does NOT exist: depthcharge would skip this configuration" ;;
       FAIL) bad "$a $b" ;;
       INFO) info "$a $b" ;;
       COMP)

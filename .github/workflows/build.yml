@@ -1,0 +1,689 @@
+name: build
+
+# Everything this project needs can be done on a GitHub-hosted runner, because
+# the project no longer has a Linux PC behind it. What CI can and cannot prove is
+# written down here, in the workflow itself, so a green run is never read as more
+# than it is:
+#
+#   CI PROVES   the tree is complete and self-consistent; the rootfs assembles
+#               from a real Alpine aarch64 minirootfs; the FIT description is
+#               valid and covers kernel + DTB + overlays; a USB disk image is
+#               written and its GPT/kernel/ext4 layout is read back; every
+#               offline test passes; the eMMC installer refuses unsafe things.
+#
+#   CI CANNOT   produce the ChromeOS kernel blob. It is read from the running
+#   PROVE       Chromebook (it is Google-signed and tied to that device), so the
+#               image built here carries a *test* kernel and is marked as such.
+#               CI also never boots anything and never writes a device.
+#
+# The result of a green run is "ready for physical testing". It is not "boots".
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      kernel_blob:
+        description: >-
+          Optional artifact name containing a real kernel blob (kernel.bin) taken
+          from the Chromebook. Leave empty to build a test image with a signed
+          placeholder.
+        required: false
+        default: ''
+
+# One build per ref; a push while a build is running cancels the older one.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Pinned so two builds of the same commit produce the same tree.
+  ALPINE_VERSION: '3.22'
+  ALPINE_BRANCH: v3.22
+  ALPINE_ARCH: aarch64
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. Nothing needs a root filesystem, a partition table or root. This job is
+  #    the gate: if it fails, nothing is published.
+  # ---------------------------------------------------------------------------
+  static:
+    name: offline tests and static checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: shell syntax of every script
+        run: |
+          fail=0
+          while IFS= read -r f; do
+            bash -n "$f" || { echo "::error file=$f::syntax error"; fail=1; }
+          done < <(find . -name '*.sh' -not -path './.git/*')
+          exit $fail
+
+      - name: shellcheck
+        run: |
+          # Informational for now: the suites are the gate, and shellcheck's
+          # opinion on intentional patterns (word splitting in loops over sysfs
+          # paths) is noisy. Errors only.
+          if command -v shellcheck >/dev/null; then
+            shellcheck -S error -e SC1091,SC2034 \
+              $(find scripts install tests -name '*.sh') || true
+          fi
+
+      - name: offline test suite
+        run: bash tests/run-all.sh -v
+
+      - name: the build suite again, as root
+        run: |
+          # Two checks in tests/test-phase9-build.sh need root: that a failed
+          # build removes its half-written image, and that two builds agree on
+          # the partition table and the kernel partition. run-all.sh runs
+          # unprivileged and reports them skipped, so without this step they
+          # would never run anywhere. The root run is the same suite; only
+          # those two change from skip to pass/fail.
+          sudo -n env PATH=/opt/shim:/usr/sbin:/usr/bin:/sbin:/bin bash tests/test-phase9-build.sh
+          # The installer suite stays out of every workflow; that is enforced by
+          # tests/test-structure.sh, not by a grep here -- a grep naming the
+          # suite in this file would itself trip that check.
+
+      - name: the repository does not contain secrets
+        run: |
+          # A private key in the repo would leak the ability to sign kernels.
+          if grep -rIl --exclude-dir=.git -E -- '-----BEGIN [A-Z ]*PRIVATE KEY-----' .; then
+            echo "::error::a private key is committed"; exit 1
+          fi
+          if find . -name '*.pem' -o -name '*.key' -o -name '*.p12' | grep -v '^./.git' | grep .; then
+            echo "::error::key material found in the tree"; exit 1
+          fi
+          echo "no key material in the tree"
+
+      - name: no CI job runs the eMMC installer
+        run: |
+          # The installer rewrites internal storage. It must never be reachable
+          # from automation. This is asserted by the test suite too; repeated
+          # here because it is the one mistake with no recovery.
+          if awk '/^ *(-|run:)/' .github/workflows/*.yml | grep -q 'install-emmc\.sh'; then
+            echo "::error::a workflow step invokes install/install-emmc.sh"; exit 1
+          fi
+          echo "install/install-emmc.sh is not reachable from CI"
+
+  # ---------------------------------------------------------------------------
+  # 2. The root filesystem, from a real Alpine aarch64 minirootfs. Needs root
+  #    only to chown the extracted tree; no device is touched.
+  # ---------------------------------------------------------------------------
+  rootfs:
+    name: rootfs (Alpine aarch64)
+    runs-on: ubuntu-24.04
+    needs: static
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install host tools
+        run: |
+          set -euo pipefail
+          exec > >(tee -a /tmp/step.log) 2>&1
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            e2fsprogs util-linux kmod device-tree-compiler cpio xz-utils \
+            fakeroot qemu-user-static vboot-utils
+
+      - name: fetch the Alpine minirootfs
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          exec > >(tee -a /tmp/step.log) 2>&1
+          base="https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/releases/${ALPINE_ARCH}"
+          # The exact filename moves as point releases land, so list the
+          # directory instead of hard-coding a version that will 404.
+          fname="$(curl -fsSL "$base/" \
+            | grep -oE "alpine-minirootfs-[0-9.]+-${ALPINE_ARCH}\.tar\.gz" \
+            | sort -uV | tail -1)"
+          [[ -n "$fname" ]] || { echo "::error::cannot find a minirootfs at $base"; exit 1; }
+          echo "fetched name: $fname"
+          curl -fsSLo "dist-minirootfs.tar.gz" "$base/$fname"
+          echo "$fname" > dist-minirootfs.name
+          # Pin the digest into the job summary so a later build can be compared.
+          sha256sum dist-minirootfs.tar.gz | tee dist-minirootfs.sha256
+
+      - name: stage the rootfs
+        run: |
+          set -euo pipefail
+          exec > >(tee -a /tmp/step.log) 2>&1
+          sudo bash scripts/build/rootfs-stage.sh \
+            --base dist-minirootfs.tar.gz \
+            --out dist/rootfs \
+            --keymap us \
+            --user tarkin
+          sudo chown -R "$(id -u):$(id -g)" dist/rootfs
+
+      - name: install packages into the rootfs
+        run: |
+          set -euo pipefail
+          exec > >(tee -a /tmp/step.log) 2>&1
+          # apk.static is not downloaded as a bare binary (there is no such URL);
+          # it is the `apk-tools-static` package in the x86_64 main repository.
+          # The version is read from APKINDEX rather than hard-coded, because it
+          # changes with every apk-tools release.
+          base="https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/main/x86_64"
+          curl -fsSLo /tmp/APKINDEX.tar.gz "$base/APKINDEX.tar.gz"
+          # An APKINDEX record is a block of lines starting with C:, P:, V:, ...
+          # in that order, blocks separated by blank lines. The version is the
+          # line after the P: line, so the parse is line-oriented: find P:, then
+          # take the next V:. (Anchoring a paragraph regex on ^P: matches
+          # nothing, because the paragraph starts with C: -- which is how the
+          # first attempt failed.)
+          # Extracted to a file first: `awk ... exit` closes the pipe, and with
+          # `set -o pipefail` tar's SIGPIPE then fails the whole step even though
+          # the version was found.
+          tar -xzf /tmp/APKINDEX.tar.gz -C /tmp APKINDEX
+          awk '/^P:apk-tools-static$/ { want = 1; next } want && /^V:/ { sub(/^V:/, ""); print; exit }' \
+            /tmp/APKINDEX > /tmp/apkver
+          if [[ ! -s /tmp/apkver ]]; then
+            echo "::error::cannot resolve apk-tools-static from APKINDEX"
+            echo "--- what the index actually contains near apk-tools:"
+            grep -A2 -m3 '^P:apk-tools' /tmp/APKINDEX || true
+            exit 1
+          fi
+          echo "apk-tools-static $(cat /tmp/apkver)"
+          # Kept for PROVENANCE.txt: this is the binary that builds the rootfs,
+          # so its version is part of what makes the result reproducible.
+          mkdir -p dist && echo "apk-tools-static $(cat /tmp/apkver)" > dist/apk-tools-version.txt
+          curl -fsSLo /tmp/apk-tools-static.apk \
+            "$base/apk-tools-static-$(cat /tmp/apkver).apk"
+          # A .apk is a gzipped tar of three members; the binary is in the third.
+          tar -xzf /tmp/apk-tools-static.apk -C /tmp sbin/apk.static 2>/dev/null \
+            || tar -xzf /tmp/apk-tools-static.apk -C /tmp 2>/dev/null
+          [[ -x /tmp/sbin/apk.static ]] || chmod +x /tmp/sbin/apk.static
+          # Refuse an HTML error page dressed as a package: apk.static is an ELF.
+          # ELF magic read as hex: `od -c` would print 0x7f as the octal 177,
+          # which is not comparable to a hex or escaped string.
+          if [[ "$(head -c 4 /tmp/sbin/apk.static | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]]; then
+            echo "::error::apk.static is not an ELF binary (mirror returned an error page?)"; exit 1
+          fi
+          # The package list is a documented list: it has a header and comments.
+          # Passing it through $(cat ...) turns every comment word into a package
+          # name, which apk reports as "no such package: expects," -- so the
+          # names are filtered first, and xargs passes each one as its own word.
+          grep -vE '^[[:space:]]*(#|$)' dist/rootfs/etc/tarkin/packages.list > /tmp/pkgs
+          echo "package names: $(wc -l < /tmp/pkgs)"
+          xargs -a /tmp/pkgs sudo /tmp/sbin/apk.static \
+            --root dist/rootfs --arch "$ALPINE_ARCH" \
+            --repository "https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/main" \
+            --repository "https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/community" \
+            --keys-dir /etc/apk/keys --initdb --no-scripts --no-cache \
+            --allow-untrusted add
+          sudo chown -R "$(id -u):$(id -g)" dist/rootfs
+          echo "installed $(du -sh dist/rootfs | cut -f1) of rootfs"
+
+      - name: validate the rootfs
+        run: |
+          set -euo pipefail
+          exec > >(tee -a /tmp/step.log) 2>&1
+          # Each check is reported as its own annotation, pass or fail. Using
+          # ::error:: on failure means a red build can be read from the check
+          # annotations alone, without the step log (which is not reachable from
+          # every environment).
+          fail=0
+          chk() {
+            local label="$1" cmd="$2"
+            if eval "$cmd"; then
+              echo "  [ok]   $label"
+            else
+              echo "::error::rootfs check failed: $label"
+              fail=1
+            fi
+          }
+          [[ -x dist/rootfs/sbin/init || -x dist/rootfs/usr/sbin/init || -x dist/rootfs/init ]] \
+            && echo "  [ok]   init" || { echo "::error::rootfs check failed: init"; fail=1; }
+          chk "etc exists"              '[[ -d dist/rootfs/etc ]]'
+          chk "lib is a real directory" '[[ -d dist/rootfs/lib && ! -L dist/rootfs/lib ]]'
+          chk "firmware directory"      '[[ -d dist/rootfs/lib/firmware ]]'
+          chk "modules directory"       '[[ -d dist/rootfs/lib/modules ]]'
+          chk "repositories recorded"   '[[ -s dist/rootfs/etc/apk/repositories ]]'
+          chk "arch is aarch64"         '[[ "$(cat dist/rootfs/etc/apk/arch)" == aarch64 ]]'
+          chk "packages recorded"       '[[ -s dist/rootfs/etc/tarkin/packages.list ]]'
+          chk "no incomplete marker"    '! [[ -e dist/rootfs/etc/tarkin-rootfs-INCOMPLETE ]]'
+          chk "tarkin-console tool"     '[[ -x dist/rootfs/usr/local/bin/tarkin-console ]]'
+          chk "tarkin-console service"  '[[ -f dist/rootfs/etc/init.d/tarkin-console ]]'
+          # No pipes in these checks: `set -o pipefail` makes `ls a b` fail when
+          # one of the two names does not exist, and `ls | grep -q .` then fails
+          # even though the binary is there. Existence tests only.
+          chk "openrc installed"        '[[ -x dist/rootfs/sbin/openrc || -x dist/rootfs/usr/sbin/openrc ]]'
+          chk "modprobe installed"      '[[ -e dist/rootfs/sbin/modprobe || -e dist/rootfs/usr/sbin/modprobe ]]'
+          chk "e2fsck installed"        '[[ -e dist/rootfs/sbin/e2fsck || -e dist/rootfs/usr/sbin/e2fsck ]]'
+          chk "cage installed"          '[[ -e dist/rootfs/usr/bin/cage ]]'
+          chk "wpa_supplicant installed" '[[ -e dist/rootfs/usr/sbin/wpa_supplicant || -e dist/rootfs/sbin/wpa_supplicant ]]'
+          chk "apk database populated"  '[[ -s dist/rootfs/lib/apk/db/installed ]]'
+          # A one-line summary of what was built, for the job log.
+          echo "packages installed: $(grep -c '^P:' dist/rootfs/lib/apk/db/installed 2>/dev/null || echo '?')"
+          echo "rootfs size: $(du -sh dist/rootfs | cut -f1)"
+          if (( fail )); then exit 1; fi
+          echo "every rootfs check passed"
+
+      - name: pack the rootfs
+        run: |
+          set -uo pipefail
+          # Trace the body and, if it fails, emit the last lines of the trace as
+          # annotations. The step's own log is not reachable from every
+          # environment, and a failure with no message is a failure that cannot
+          # be fixed without guessing.
+          body() {
+            set -euo pipefail
+            # tar runs as root: an Alpine rootfs has /etc/shadow (root:shadow
+            # 0640), and an unprivileged tar exits 2 on it.
+            sudo tar --numeric-owner --warning=no-file-changed \
+                -C dist/rootfs -czf dist/tarkin-rootfs.tar.gz .
+            size="$(stat -c %s dist/tarkin-rootfs.tar.gz)"
+            echo "archive: $size bytes"
+            (( size > 1000000 )) || { echo "archive is implausibly small"; return 1; }
+            # dist/ is root-owned: earlier steps ran sudo and chowned the tree
+            # back to the runner, not the directory they created inside.
+            sudo chown -R "$(id -u):$(id -g)" dist
+            sha256sum dist/tarkin-rootfs.tar.gz | tee dist/tarkin-rootfs.sha256
+          }
+          trace="$(mktemp)"
+          if ! ( set -x; PS4='+ '; body ) 2>"$trace"; then
+            echo "::error::packing the rootfs failed; last commands:"
+            tail -n 6 "$trace" | while IFS= read -r l; do echo "::error::  $l"; done
+            exit 1
+          fi
+
+      - name: publish the job log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          # Annotations are capped at about ten per check run, and the step log
+          # itself is not reachable from every environment (API egress to blob
+          # storage). The job's own log is therefore published as an artefact:
+          # always complete, always downloadable.
+          name: build-log-rootfs
+          path: /tmp/step.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rootfs
+          path: |
+            dist/tarkin-rootfs.tar.gz
+            dist/tarkin-rootfs.sha256
+            dist/apk-tools-version.txt
+            dist-minirootfs.name
+            dist-minirootfs.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # 3. The kernel payload description, and the image.
+  # ---------------------------------------------------------------------------
+  image:
+    name: FIT and USB image
+    runs-on: ubuntu-24.04
+    needs: rootfs
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install host tools
+        run: |
+          sudo apt-get update
+          # vboot-utils ships cgpt and futility. dtc and mkimage build and read
+          # the FIT. e2fsprogs makes and checks the root partition.
+          # cgpt and futility are split across two Ubuntu packages:
+          # vboot-kernel-utils carries the kernel-partition tools, vboot-utils
+          # the rest. Installing only the latter leaves cgpt missing, which is
+          # what the first run of this job reported.
+          sudo apt-get install -y --no-install-recommends \
+            vboot-kernel-utils vboot-utils u-boot-tools device-tree-compiler \
+            e2fsprogs util-linux zstd xz-utils gdisk
+
+      - name: confirm the tools the image needs are present
+        run: |
+          set -uo pipefail
+          missing=()
+          # cgpt OR sgdisk: the assembler accepts either (cgpt is not packaged
+          # on Ubuntu 24.04; sgdisk writes the same GUID and attribute bits).
+          for t in futility mkimage dtc mkfs.ext4 e2fsck dd; do
+            if command -v "$t" >/dev/null; then
+              echo "  [ok]   $t -> $(command -v "$t")"
+            else
+              missing+=("$t")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::missing tools: ${missing[*]}"
+            # Say what the packages actually provide, so the fix is obvious in
+            # the annotation rather than a guess from a log nobody can read.
+            for pkg in vboot-kernel-utils vboot-utils; do
+              echo "::error::$pkg files: $(dpkg -L "$pkg" 2>/dev/null | grep -E '^/usr/(bin|sbin)/' | tr '\n' ' ')"
+              echo "::error::$pkg status: $(dpkg -s "$pkg" 2>/dev/null | grep -E '^(Status|Version)' | tr '\n' ' ')"
+            done
+            echo "::error::dpkg -S cgpt: $(dpkg -S 'bin/cgpt' 2>&1 | head -2 | tr '\n' ' ')"
+            echo "::error::apt-cache: $(apt-cache search --names-only 'vboot|u-boot-tools' 2>/dev/null | tr '\n' ' ')"
+            exit 1
+          fi
+          if command -v cgpt >/dev/null; then echo "  [ok]   cgpt"
+          elif command -v sgdisk >/dev/null; then echo "  [ok]   sgdisk (cgpt absent: GPT built with gdisk)"
+          else echo "::error::neither cgpt nor sgdisk is available"; exit 1
+          fi
+          echo "all image tools present"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: rootfs
+          path: dist
+
+      - name: unpack the rootfs
+        run: |
+          set -uo pipefail
+          # download-artifact puts the files under the path given, but the
+          # layout of an artefact is not something to assume: find the tarball.
+          tarball="$(find dist -maxdepth 3 -name 'tarkin-rootfs.tar.gz' | head -1)"
+          if [[ -z "$tarball" ]]; then
+            echo "::error::no tarkin-rootfs.tar.gz in the downloaded artefact"
+            echo "::error::dist contains: $(find dist -maxdepth 2 | head -20 | tr '\n' ' ')"
+            exit 1
+          fi
+          echo "using $tarball ($(du -h "$tarball" | cut -f1))"
+          mkdir -p dist/rootfs
+          if ! sudo tar --numeric-owner -C dist/rootfs -xzf "$tarball"; then
+            echo "::error::extracting $tarball failed"
+            exit 1
+          fi
+          sudo chown -R "$(id -u):$(id -g)" dist/rootfs
+          for f in sbin/init etc/inittab bin/sh; do
+            [[ -e "dist/rootfs/$f" ]] || { echo "::error::unpacked rootfs has no $f"; exit 1; }
+          done
+          echo "unpacked $(du -sh dist/rootfs | cut -f1)"
+
+      - name: write the FIT description and validate it
+        run: |
+          set -euo pipefail
+          bash scripts/build/fit-prepare.sh --its --out dist/tarkin.its
+          bash scripts/build/fit-prepare.sh --validate dist/tarkin.its | tee dist/fit-validation.txt
+
+      - name: build a FIT (needs a kernel; skipped when there is none)
+        run: |
+          set -euo pipefail
+          # mkimage needs a real arm64 Image and DTB to produce a payload.
+          # Without them the ITS is still validated above; saying so is better
+          # than emitting a broken .itb.
+          if [[ -s kernel/Image ]] && [[ -d kernel/dtb-staging ]] \
+             && compgen -G 'kernel/dtb-staging/*.dtb' >/dev/null; then
+            mkdir -p dist/fit
+            cp kernel/dtb-staging/*.dtb dist/fit/
+            bash scripts/build/fit-prepare.sh --mkimage dist/tarkin.its \
+              --out dist/tarkin.itb || echo "::warning::mkimage failed"
+          else
+            echo "no kernel/Image or DTB staged in this tree: FIT source validated, payload not built"
+            echo "skipped: no kernel image in the repository (it comes from the device)" > dist/fit-mkimage-skipped.txt
+          fi
+
+      - name: fetch the kernel blob, if one was provided
+        run: |
+          set -euo pipefail
+          mkdir -p dist/input
+          if [[ -n "${{ github.event.inputs.kernel_blob }}" ]]; then
+            echo "::warning::building with a supplied kernel blob"
+            # The blob is an artifact from an earlier, manually-run job; it is
+            # never committed, because it is Google-signed and device-specific.
+            gh run download --name '${{ github.event.inputs.kernel_blob }}' \
+              --dir dist/input || true
+          fi
+          ls -l dist/input || true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: make a test kernel when none was supplied
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          # A 4 MiB file whose bytes 56..60 are the arm64 Image magic, so the
+          # assembler's layout checks run for real. It is NOT a kernel and the
+          # resulting image is explicitly labelled a test image below.
+          if [[ -s dist/input/kernel.bin ]]; then
+            cp dist/input/kernel.bin dist/kernel.bin
+            echo "real=yes" > dist/kernel-origin.txt
+          else
+            # Written with dd instead of a python here-document on purpose: a
+            # here-document inside a YAML block scalar needs its body indented
+            # like everything else, and `<<-` strips tabs only, so a delimiter
+            # indented with spaces is never recognised. `bash -n` on the step
+            # body (a test) is what caught that version of the mistake.
+            dd if=/dev/zero of=dist/kernel.bin bs=1M count=4 status=none
+            # arm64 Image magic at offset 56: "ARM" + 0x64
+            printf 'ARM\x64' | dd of=dist/kernel.bin bs=1 seek=56 conv=notrunc status=none
+            # text_offset at 16 (0x80080000) and image_size at 32 (2 MiB), both
+            # little-endian, which is what the loader reads.
+            # 0x80080000 little-endian is 00 00 08 80 00 00 00 00 (writing the
+            # bytes in reading order gives 0x880000000, which is not an address).
+            printf '\x00\x00\x08\x80\x00\x00\x00\x00' \
+              | dd of=dist/kernel.bin bs=1 seek=16 conv=notrunc status=none
+            printf '\x00\x00\x20\x00\x00\x00\x00\x00' \
+              | dd of=dist/kernel.bin bs=1 seek=32 conv=notrunc status=none
+            echo "real=no" > dist/kernel-origin.txt
+            echo "::warning::no kernel blob supplied: the image uses a test payload and is NOT bootable"
+          fi
+
+      - name: assemble the USB image
+        run: |
+          set -uo pipefail
+          extra=()
+          if [[ "$(cat dist/kernel-origin.txt)" == "real=no" ]]; then
+            extra+=(--allow-unsigned)     # test payload: no vboot signature
+          fi
+          # The script's own output is the record of what it did. It is captured
+          # and, on failure, replayed as annotations, because the step log is not
+          # reachable from every environment.
+          if ! sudo bash scripts/build/assemble-usb-image.sh \
+                 --rootfs dist/rootfs \
+                 --kernel dist/kernel.bin \
+                 --out dist/tarkin-usb.img \
+                 "${extra[@]}" > /tmp/assemble.log 2>&1; then
+            echo "::error::assemble-usb-image.sh failed"
+            tail -n 8 /tmp/assemble.log | while IFS= read -r l; do echo "::error::  $l"; done
+            exit 1
+          fi
+          tail -n 15 /tmp/assemble.log
+          if [[ ! -s dist/tarkin-usb.img ]]; then
+            echo "::error::the assembler reported success but there is no image"
+            exit 1
+          fi
+          sudo chown "$(id -u):$(id -g)" dist/tarkin-usb.img
+          echo "image: $(du -h dist/tarkin-usb.img | cut -f1)"
+
+      - name: verify the image by reading it back
+        run: |
+          set -uo pipefail
+          extra=()
+          [[ "$(cat dist/kernel-origin.txt)" == "real=no" ]] && extra=(--allow-unsigned)
+          if ! bash scripts/build/assemble-usb-image.sh --verify-only \
+                 --out dist/tarkin-usb.img "${extra[@]}" > dist/image-verification.txt 2>&1; then
+            echo "::error::the image failed verification; it will not be published as a deliverable"
+            tail -n 10 dist/image-verification.txt | while IFS= read -r l; do echo "::error::  $l"; done
+            exit 1
+          fi
+          cat dist/image-verification.txt
+          grep -c '\[ok\]' dist/image-verification.txt > /dev/null
+          if grep -q '\[FAIL\]' dist/image-verification.txt; then
+            echo "::error::verification reported a failure"
+            exit 1
+          fi
+
+      - name: write the validation report
+        run: |
+          set -euo pipefail
+          {
+            echo "# Validation report"
+            echo
+            echo "Commit: ${GITHUB_SHA}"
+            echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "Built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo
+            echo "## What was built"
+            echo
+            echo "| Component | Result |"
+            echo "| --- | --- |"
+            echo "| rootfs (Alpine aarch64, apk-installed) | built, $(du -sh dist/rootfs | cut -f1) |"
+            echo "| package count | $(grep -c '^P:' dist/rootfs/lib/apk/db/installed 2>/dev/null || echo '?') |"
+            echo "| FIT description | validated (kernel + DTB + overlays) |"
+            echo "| FIT payload (.itb) | $([[ -s dist/tarkin.itb ]] && echo "built, $(du -h dist/tarkin.itb | cut -f1)" || echo "not built: no arm64 Image/DTB in the tree") |"
+            echo "| kernel blob | $(cat dist/kernel-origin.txt | cut -d= -f2) |"
+            echo "| USB image | $(du -h dist/tarkin-usb.img | cut -f1) |"
+            echo
+            echo "## Image verification (read back from the image itself)"
+            echo
+            echo '\`\`\`'
+            cat dist/image-verification.txt
+            echo '\`\`\`'
+            echo
+            echo "## FIT validation"
+            echo
+            echo '\`\`\`'
+            cat dist/fit-validation.txt
+            echo '\`\`\`'
+            echo
+            echo "## Limits of this validation"
+            echo
+            echo "This is a build-time validation. It proves the image has a GPT with"
+            echo "the ChromeOS kernel partition type GUID and bootable attributes, an"
+            echo "arm64 kernel payload in p1, and an ext4 root in p2; that the FIT lists"
+            echo "the Tarkin DTB and the CM1406 overlays; and that the rootfs holds a"
+            echo "complete Alpine userland with the packages the manifest asks for."
+            echo
+            echo "It does **not** prove the image boots. Nothing here has run on a"
+            echo "CM1406. See docs/PHASE9-BOOT.md for the physical procedure."
+            if [[ "$(cat dist/kernel-origin.txt)" == "real=no" ]]; then
+              echo
+              echo "**This image carries a synthetic kernel payload and will not boot.**"
+              echo "It exists to prove the layout. Take a kernel from the Chromebook and"
+              echo "rebuild with it (docs/PHASE9-BUILD.md)."
+            fi
+          } > dist/VALIDATION.md
+          cat dist/VALIDATION.md
+
+      - name: label a test image unmistakably
+        run: |
+          if [[ "$(cat dist/kernel-origin.txt)" == "real=no" ]]; then
+            {
+              echo "THIS IMAGE IS A BUILD TEST, NOT A BOOTABLE SYSTEM."
+              echo
+              echo "Its kernel partition contains a synthetic payload, because the"
+              echo "real ChromeOS kernel blob lives on the Chromebook and is not in"
+              echo "this repository. Write it to a stick only to prove that the"
+              echo "image layout is right; it will not boot."
+              echo
+              echo "To build a bootable image, take the kernel from the device:"
+              echo "  docs/PHASE9-BUILD.md, section 'The kernel blob'."
+            } > dist/TEST-IMAGE-README.txt
+          fi
+
+      - name: record where every input came from
+        run: |
+          set -euo pipefail
+          # A green run proves the pipeline; this file is what makes the
+          # artefact explainable a month later. Without it, "which Alpine, which
+          # kernel, which commit" is only answerable from the job summary, and
+          # the summary does not travel with the download.
+          {
+            echo "# Provenance of this artefact"
+            echo
+            echo "built by    : GitHub Actions run ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}"
+            echo "commit      : ${GITHUB_SHA}"
+            echo "workflow    : ${GITHUB_WORKFLOW} (${GITHUB_REF})"
+            echo "runner      : ${ImageOS:-ubuntu-24.04} / $(uname -m)"
+            echo "built at    : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo
+            echo "## Inputs"
+            echo
+            echo "alpine      : ${ALPINE_BRANCH}/${ALPINE_ARCH} minirootfs $(cat dist-minirootfs.name 2>/dev/null || echo '(name not recorded)')"
+            echo "alpine sha  : $(awk '{print $1}' dist-minirootfs.sha256 2>/dev/null || echo '(not recorded)')"
+            echo "apk tools   : $(cat dist/apk-tools-version.txt 2>/dev/null || echo '(not recorded)')"
+            echo "kernel      : $(cat dist/kernel-origin.txt 2>/dev/null || echo '(not recorded)')"
+            echo "kernel sha  : $(sha256sum dist/kernel.bin | awk '{print $1}')"
+            echo "kernel size : $(stat -c %s dist/kernel.bin) bytes"
+            echo
+            echo "## Tools on the runner"
+            echo
+            for t in cgpt sgdisk futility vbutil_kernel mkimage dtc; do
+              if command -v "$t" >/dev/null 2>&1; then
+                echo "$t: $(command -v "$t")"
+              else
+                echo "$t: (absent)"
+              fi
+            done
+            # Which backend wrote the GPT, derived the same way the assembler
+            # derives it: cgpt if present, else sgdisk. Recorded rather than
+            # asserted, so this line cannot claim something the image does not
+            # show (an older version of this step always said "sgdisk").
+            if command -v cgpt >/dev/null 2>&1; then
+              echo "gpt backend : cgpt"
+            elif command -v sgdisk >/dev/null 2>&1; then
+              echo "gpt backend : sgdisk (cgpt is unpackageable on Ubuntu; the"
+              echo "              verifier reads the table back byte for byte)"
+            else
+              echo "gpt backend : (neither cgpt nor sgdisk on this runner)"
+            fi
+          } > dist/PROVENANCE.txt
+          cat dist/PROVENANCE.txt
+
+      - name: checksums
+        run: |
+          cd dist
+          sha256sum tarkin-usb.img tarkin.its fit-validation.txt image-verification.txt \
+            PROVENANCE.txt > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: usb-image
+          path: |
+            dist/tarkin-usb.img
+            dist/tarkin.its
+            dist/fit-validation.txt
+            dist/image-verification.txt
+            dist/SHA256SUMS
+            dist/PROVENANCE.txt
+            dist/TEST-IMAGE-README.txt
+            dist/kernel-origin.txt
+            dist/fit-mkimage-skipped.txt
+            dist/VALIDATION.md
+            install/install-emmc.sh
+            docs/PHASE9-BOOT.md
+            docs/EMMC_INSTALLATION.md
+            docs/EMMC_RECOVERY.md
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-logs
+          path: |
+            dist/fit-validation.txt
+            dist/image-verification.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: summary
+        run: |
+          {
+            echo "## Build result"
+            if [[ "$(cat dist/kernel-origin.txt)" == "real=yes" ]]; then
+              echo "Kernel: **real blob supplied** -- image is a candidate for physical testing."
+            else
+              echo "Kernel: **synthetic test payload** -- the image proves the layout and"
+              echo "does not boot. This is not a failure; it is what CI can do without"
+              echo "the Chromebook."
+            fi
+            echo
+            echo "Artefacts: \`usb-image\` (image, ITS, verification, checksums) and"
+            echo "\`rootfs\` (rootfs tar, Alpine release pin)."
+            echo
+            echo "CI has not booted anything. See \`docs/PHASE9-BOOT.md\` for the"
+            echo "physical test procedure."
+          } >> "$GITHUB_STEP_SUMMARY"

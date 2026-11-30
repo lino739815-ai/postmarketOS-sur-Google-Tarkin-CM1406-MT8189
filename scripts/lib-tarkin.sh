@@ -13,12 +13,28 @@ TARKIN_MODEL="Google Tarkin board"
 
 # ChromeOS kernel partition type GUID: the firmware looks for nothing else.
 TARKIN_KERNEL_TYPE_GUID="fe3a2a5d-4f32-41a7-b725-accc3285a309"
+# ChromeOS "data" type (used for the root partition on the stick).
+TARKIN_ROOT_TYPE_GUID="ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
 # Sector 8192 = 4 MiB after the end of the primary GPT (same as the stock layout).
 TARKIN_KPART_START=8192
 TARKIN_KPART_SECTORS=131072          # 64 MiB
 TARKIN_ROOT_START=$((TARKIN_KPART_START + TARKIN_KPART_SECTORS))
 TARKIN_GP_TAIL=2048                  # sectors kept free at the end for the backup GPT
 TARKIN_ROOT_LABEL="PMOS"
+
+# --- ChromeOS kernel partition attribute word -------------------------------
+# One definition, used by everything that writes a kernel partition (the image
+# builder and the eMMC installer). The bit positions are not interchangeable:
+#   bits 48-51  priority   (15 = the highest, so the firmware prefers this slot)
+#   bits 52-55  tries      (a 4-bit counter, not a bit; 1 = one boot attempt)
+#   bit  56     successful (set now: a kernel that boots clears nothing, but a
+#                           kernel that fails does; leaving it set means the
+#                           firmware does not fall back to an empty slot)
+# An earlier version of the builder set tries at bit 57, which produced a table
+# that looked right and gave the firmware zero attempts.
+KERNEL_ATTR_PRIORITY_BITS=(48 49 50 51)
+KERNEL_ATTR_TRIES_BIT=52
+KERNEL_ATTR_SUCCESSFUL_BIT=56
 
 # Kernel command line. %U is replaced by vboot with the kernel partition PARTUUID;
 # PARTNROFF=1 then selects the root filesystem. See docs/BOOT.md.
@@ -59,10 +75,6 @@ tarkin_is_tarkin_board() {
 }
 
 # tarkin_part <disk> <n> : /dev/sda + 2 -> /dev/sda2 ; /dev/mmcblk0 + 2 -> /dev/mmcblk0p2
-tarkin_part_name() {
-  local disk="$1" n="$2"
-  if [[ "$disk" =~ [0-9]$ ]]; then printf '%s%s\n' "$disk" "p$n"; else printf '%s%s\n' "$disk" "$n"; fi
-}
 
 # Size of a disk in bytes, empty if unknown.
 tarkin_disk_bytes() {
@@ -79,22 +91,21 @@ tarkin_human() {
 }
 
 # Is the device node a whole disk (not a partition)?
-tarkin_is_whole_disk() {
-  local dev="$1" name
-  name="$(basename "$dev")"
-  [[ -b "$dev" ]] || return 1
-  [[ -r "/sys/block/$name/dev" ]] || return 1
-  [[ -f "/sys/block/$name/partition" ]] && return 1
-  return 0
-}
-
-# Is this disk reached through a USB port? (internal eMMC never is)
-tarkin_is_usb_disk() {
-  local dev="$1" name link
-  name="$(basename "$dev")"
-  link="$(readlink -f "/sys/class/block/$name" 2>/dev/null)" || return 1
-  [[ "$link" == *"/usb"* ]]
-}
+# Disk identity (whole disk? which transport? partition naming?) is defined once,
+# in scripts/lib-target.sh. Both installers and every script that touches a disk
+# use that definition, so the USB installer and the eMMC installer cannot drift
+# into disagreeing about what "internal" means.
+# lib-target.sh includes this file in turn, so the include is guarded in both
+# directions. Without the guard, sourcing one from the other recurses until bash
+# gives up ("too many open files" or a stack overflow), which is a hard failure
+# that only shows up on the machine that has the disks.
+if [[ -z "${TARKIN_LIB_TARKIN_LOADED:-}" ]]; then
+  TARKIN_LIB_TARKIN_LOADED=1
+  if ! declare -F tarkin_is_whole_disk >/dev/null 2>&1; then
+    # shellcheck source=lib-target.sh
+    . "$(dirname "${BASH_SOURCE[0]}")/lib-target.sh"
+  fi
+fi
 
 # Refuses anything that is not a safe, whole, USB disk.
 tarkin_assert_safe_usb_disk() {

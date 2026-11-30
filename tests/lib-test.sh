@@ -33,7 +33,17 @@ t_run() {
 	local out rc
 	out="$("$@" 2>&1)"
 	rc=$?
-	if (( rc == 0 )); then t_ok; else t_fail "${out//$'\n'/ | }"; fi
+	# 77 means "this machine cannot host the test", which is reported as a
+	# skip rather than as a pass (a pass would be a lie) or a failure.
+	if (( rc == 77 )); then
+		# the reason travels in the captured output, because a variable set in
+		# a command substitution cannot reach this shell
+		t_skip "$(printf '%s' "${out:-not applicable on this machine}" | tr '\n' ' ' | sed 's/  *$//')"
+	elif (( rc == 0 )); then
+		t_ok
+	else
+		t_fail "${out//$'\n'/ | }"
+	fi
 	return 0
 }
 
