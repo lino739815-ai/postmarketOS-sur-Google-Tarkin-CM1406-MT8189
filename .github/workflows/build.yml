@@ -454,19 +454,30 @@ jobs:
 
       - name: assemble the USB image
         run: |
-          set -euo pipefail
-          extra=""
+          set -uo pipefail
+          extra=()
           if [[ "$(cat dist/kernel-origin.txt)" == "real=no" ]]; then
-            extra="--allow-unsigned"     # test payload: no vboot signature to verify
+            extra+=(--allow-unsigned)     # test payload: no vboot signature
           fi
-          sudo bash scripts/build/assemble-usb-image.sh \
-            --rootfs dist/rootfs \
-            --kernel dist/kernel.bin \
-            --out dist/tarkin-usb.img \
-            $extra
-          # The unpacked tree is 100+ MiB; the image holds all of it.
+          # The script's own output is the record of what it did. It is captured
+          # and, on failure, replayed as annotations, because the step log is not
+          # reachable from every environment.
+          if ! sudo bash scripts/build/assemble-usb-image.sh \
+                 --rootfs dist/rootfs \
+                 --kernel dist/kernel.bin \
+                 --out dist/tarkin-usb.img \
+                 "${extra[@]}" > /tmp/assemble.log 2>&1; then
+            echo "::error::assemble-usb-image.sh failed"
+            tail -n 8 /tmp/assemble.log | while IFS= read -r l; do echo "::error::  $l"; done
+            exit 1
+          fi
+          tail -n 15 /tmp/assemble.log
+          if [[ ! -s dist/tarkin-usb.img ]]; then
+            echo "::error::the assembler reported success but there is no image"
+            exit 1
+          fi
           sudo chown "$(id -u):$(id -g)" dist/tarkin-usb.img
-          ls -l dist/tarkin-usb.img
+          echo "image: $(du -h dist/tarkin-usb.img | cut -f1)"
 
       - name: verify the image by reading it back
         run: |
