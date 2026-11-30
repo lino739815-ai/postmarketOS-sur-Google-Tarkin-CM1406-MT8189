@@ -199,22 +199,6 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" dist/rootfs
           echo "installed $(du -sh dist/rootfs | cut -f1) of rootfs"
 
-      - name: show the log on failure
-        if: failure()
-        run: |
-          # The log of a failed step is not always reachable from outside (API
-          # egress, artefact size); a check annotation is. This turns the last
-          # lines of the step into annotations so a failure can be read from
-          # `gh api .../check-runs/<id>/annotations`.
-          if [[ -f /tmp/step.log ]]; then
-            tail -n 40 /tmp/step.log | while IFS= read -r line; do
-              line="${line//'%'/'%25'}"; line="${line//$'\r'/'%0D'}"; line="${line//$'\n'/'%0A'}"
-              echo "::error::${line}"
-            done
-          else
-            echo "::error::no step log was captured"
-          fi
-
       - name: validate the rootfs
         run: |
           set -euo pipefail
@@ -261,11 +245,47 @@ jobs:
 
       - name: pack the rootfs
         run: |
-          set -euo pipefail
+          set -uo pipefail
           # A tar, not an image: this is the directory tree, reproducible from
           # the manifest plus the pinned Alpine release.
-          sudo tar --numeric-owner -C dist/rootfs -czf dist/tarkin-rootfs.tar.gz .
+          #
+          # tar's exit status is kept and reported. It returns 1 for "file
+          # changed as we read it", which for a rootfs that is not being written
+          # means something else, so the decision is made on the message rather
+          # than on the number.
+          sudo tar --numeric-owner --warning=no-file-changed \
+              -C dist/rootfs -czf dist/tarkin-rootfs.tar.gz . 2>/tmp/tar.err
+          rc=$?
+          if (( rc != 0 )); then
+            while IFS= read -r line; do
+              echo "::error::tar: $line"
+            done < <(tail -n 15 /tmp/tar.err)
+            if (( rc == 1 )) && ! grep -qE 'Cannot open|Permission denied|No space' /tmp/tar.err; then
+              echo "::warning::tar returned 1 only for changed files; continuing"
+            else
+              echo "::error::archiving the rootfs failed (tar status $rc)"
+              exit 1
+            fi
+          fi
+          [[ -s dist/tarkin-rootfs.tar.gz ]] || { echo "::error::the rootfs archive is empty"; exit 1; }
+          echo "rootfs archive: $(du -h dist/tarkin-rootfs.tar.gz | cut -f1)"
           sha256sum dist/tarkin-rootfs.tar.gz | tee dist/tarkin-rootfs.sha256
+
+      - name: show the log on failure
+        if: failure()
+        run: |
+          # The log of a failed step is not always reachable from outside (API
+          # egress, artefact size); a check annotation is. This turns the last
+          # lines of the step into annotations so a failure can be read from
+          # `gh api .../check-runs/<id>/annotations`.
+          if [[ -f /tmp/step.log ]]; then
+            tail -n 40 /tmp/step.log | while IFS= read -r line; do
+              line="${line//'%'/'%25'}"; line="${line//$'\r'/'%0D'}"; line="${line//$'\n'/'%0A'}"
+              echo "::error::${line}"
+            done
+          else
+            echo "::error::no step log was captured"
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
