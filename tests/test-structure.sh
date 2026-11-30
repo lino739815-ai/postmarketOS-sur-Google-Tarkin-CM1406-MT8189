@@ -88,6 +88,15 @@ test_documentation_set() {
            VS-ARCH.md REPORT-PHASE3.md; do
     [[ -s "$ROOT/docs/$f" ]] || { echo "missing docs/$f"; rc=1; }
   done
+  # Phase 11's documents, and the reason they exist: the boot format is stated
+  # once, in English, and linked from the French entry point.
+  for f in PHASE11-VBOOT.md REPORT-PHASE11.md CHaine-de-demarrage.md; do
+    [[ -s "$ROOT/docs/$f" ]] || { echo "missing docs/$f"; rc=1; }
+  done
+  grep -q 'PHASE11-VBOOT.md' "$ROOT/docs/CHaine-de-demarrage.md" \
+    || { echo "the French guide does not link the format document"; rc=1; }
+  grep -q 'PHASE11-VBOOT.md' "$ROOT/README.md" \
+    || { echo "the README does not link the format document"; rc=1; }
   return $rc
 }
 

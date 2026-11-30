@@ -698,11 +698,26 @@ test_workflow_publishes_a_report_and_checksums() {
   return 0
 }
 
-test_workflow_labels_a_test_image() {
+test_workflow_builds_no_image_without_a_verified_blob() {
+  # The workflow used to `dd` a synthetic kernel and publish an image from it.
+  # It no longer may: without a kernel partition that verifies, there is no
+  # image, and the run says why. This is the check that keeps a plausible
+  # looking, unbootable artefact from coming back.
   local wf; wf="$(workflow_file)"
-  grep -q 'TEST-IMAGE-README' "$wf" || { echo "a test image is not labelled"; return 1; }
-  grep -qi 'not a bootable\|not bootable' "$wf" \
-    || { echo "nothing states the test image is not bootable"; return 1; }
+  grep -q 'NO-IMAGE.txt' "$wf" || { echo "no explanation is published when there is no blob"; return 1; }
+  grep -q 'no-image-built' "$wf" || { echo "the run does not record that no image was built"; return 1; }
+  # the synthetic payload must be gone for good
+  if grep -q "of=dist/kernel.bin" "$wf"; then
+    echo "the workflow still fabricates a kernel payload"; return 1
+  fi
+  # and the image steps must be gated on a blob being present
+  grep -q "hashFiles('dist/kernel.bin')" "$wf" \
+    || { echo "the image steps are not gated on a supplied blob"; return 1; }
+  # CI must never *invoke* anything with --allow-unsigned: that flag exists for
+  # local tests only. A comment saying so is fine; an uncommented use is not.
+  if grep -E '^[[:space:]]*[^#]*--allow-unsigned' "$wf" | grep -qv '^[[:space:]]*#'; then
+    echo "the workflow passes --allow-unsigned"; return 1
+  fi
   return 0
 }
 
@@ -826,14 +841,15 @@ test_a_bare_image_is_not_a_bootable_kernel_partition() {
   return 0
 }
 
-test_the_test_image_cannot_be_described_as_bootable() {
-  # The CI path builds a synthetic kernel and passes --allow-unsigned. Every
-  # place that describes the result must then say it is not bootable.
+test_the_workflow_verifies_the_blob_before_building() {
+  # A supplied blob is put through the vboot verifier before anything is built
+  # around it, and a failure stops the job. Otherwise "I supplied a blob" would
+  # be enough to get an image, which is how a bare Image got published before.
   local wf="$ROOT/.github/workflows/build.yml"
-  grep -q 'NOT bootable' "$wf" || { echo "the workflow never says the test image is not bootable"; return 1; }
-  grep -q 'allow-unsigned' "$wf" || { echo "the workflow does not pass --allow-unsigned"; return 1; }
-  # and the label written into the artefact must carry it too
-  grep -q 'real=no' "$wf" || { echo "the workflow does not record the kernel's origin"; return 1; }
+  grep -q 'scripts/vboot/vboot_kernel.py verify' "$wf" \
+    || { echo "the workflow does not verify the supplied blob"; return 1; }
+  grep -q 'failed vboot verification' "$wf" \
+    || { echo "a blob that fails verification does not stop the job"; return 1; }
   return 0
 }
 
@@ -886,7 +902,7 @@ test_the_image_core_is_byte_reproducible() {
 t_run "the image core is byte-reproducible"                test_the_image_core_is_byte_reproducible
 t_run "the artefact carries its own provenance"             test_the_artefact_carries_its_own_provenance
 t_run "a bare Image is not a bootable kernel partition"     test_a_bare_image_is_not_a_bootable_kernel_partition
-t_run "the test image cannot be called bootable"            test_the_test_image_cannot_be_described_as_bootable
+t_run "a supplied blob is verified before the build"       test_the_workflow_verifies_the_blob_before_building
 t_run "the FIT config names nodes that exist"              test_fit_config_names_nodes_that_exist
 t_run "an unresolvable name is rejected"                   test_the_validator_catches_an_unresolvable_name
 t_run "a comment does not break the FIT parser"            test_a_comment_does_not_break_the_fit_parser
@@ -909,7 +925,7 @@ t_run "the workflow builds, verifies and publishes"        test_workflow_builds_
 t_run "the package list is filtered before apk"            test_workflow_filters_the_package_list
 t_run "the workflow holds no secrets beyond its token"     test_workflow_never_uses_deploy_keys_or_secrets
 t_run "Alpine is pinned and checksums are recorded"        test_workflow_pins_alpine_and_records_the_digest
-t_run "an unproven image is labelled as one"               test_workflow_labels_a_test_image
+t_run "no image is built without a verified blob"          test_workflow_builds_no_image_without_a_verified_blob
 t_run "the artefact ships a report, checksums and docs"    test_workflow_publishes_a_report_and_checksums
 t_run "the workflow checks fail on a broken workflow"      test_workflow_checks_reject_a_broken_copy
 
