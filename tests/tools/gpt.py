@@ -7,7 +7,11 @@ is not possible, so this writes (and reads) a plain GPT: protective MBR, a
 primary header and array. It is deliberately limited to what the tests use.
 
     gpt.py create <file|dev> <size-in-sectors>
-    gpt.py add <file|dev> <index> <start> <size> <type-guid> <name> [attr]
+    gpt.py add <file|dev> <index> <start> <size> <type-guid> <name> [attr] [total]
+
+On a block device, stat() cannot report the size, so the last argument may carry
+it (create: the sector count; add: the disk's total). Without it, a block device
+is refused rather than guessed at.
 
 The attribute word is the 64-bit value as it sits on disk (little-endian), not
 the way cgpt prints it: priority 15 + tries 1 + successful is 0x011f000000000000,
@@ -19,6 +23,7 @@ never touches a real disk unless that disk is what it was told to write.
 """
 import binascii
 import os
+import stat
 import struct
 import sys
 import zlib
@@ -45,13 +50,28 @@ def bytes_to_guid(b):
         b[8:10].hex(), b[10:16].hex()))
 
 
+def is_block(path):
+    """Is this a block device node?"""
+    try:
+        return stat.S_ISBLK(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
 def sectors_of(path):
-    """Sector count of an image file, or of a block device."""
-    st = os.stat(path)
-    if os.path.exists("/sys/class/block/" + os.path.basename(path) + "/size"):
-        with open("/sys/class/block/" + os.path.basename(path) + "/size") as fh:
-            return int(fh.read().strip())
-    return st.st_size // SECTOR
+    """Sector count of an image file, or of a block device.
+
+    For a block device the size has to come from the kernel, and the kernel's
+    answer lives in the *real* /sys. Tests that describe a disk with a fake
+    sysfs therefore state the size explicitly instead, which is why create takes
+    an optional argument.
+
+    Note for anyone tempted to look at /sys/class/block here: that is the real
+    sysfs, and the caller may have pointed the rest of the world at a fake one.
+    """
+    if is_block(path):
+        return 0
+    return os.stat(path).st_size // SECTOR
 
 
 def write_header(path, total, entries):
@@ -125,16 +145,27 @@ def read_entries(path):
 def main(argv):
     cmd = argv[1]
     path = argv[2]
-    total = sectors_of(path)
+    # A trailing all-digit argument is the sector count, for a block device the
+    # kernel will not size for us (see sectors_of).
+    total = 0
+    if argv[-1].isdigit() and argv[-1] != path:
+        total = int(argv[-1])
+    if total == 0:
+        total = sectors_of(path)
     if cmd == "create":
         want = int(argv[3]) if len(argv) > 3 else total
-        # a block device reports 0 through stat(); its size comes from sysfs, and
-        # if that is not readable the caller's figure is taken as given.
+        if want <= 0:
+            raise SystemExit(f"{path}: no size given, and stat() cannot size a block device")
+        # A regular file must be big enough for the table asked for. A block
+        # device is taken as the caller states it: the kernel's size lives in
+        # the real sysfs, which is not necessarily the sysfs in play.
         if total and want > total:
             raise SystemExit(f"{path} has {total} sectors, cannot make a {want}-sector table")
         write_header(path, want, [])
         print(f"created a GPT on {path} ({want} sectors)")
     elif cmd == "add":
+        if total == 0:
+            raise SystemExit(f"{path}: cannot size a block device; pass the sector count as the last argument")
         idx, start, size = (int(argv[3]), int(argv[4]), int(argv[5]))
         type_guid, name = argv[6], argv[7]
         attr = int(argv[8], 0) if len(argv) > 8 else 0

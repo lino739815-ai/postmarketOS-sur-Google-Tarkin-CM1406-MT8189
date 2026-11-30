@@ -391,7 +391,55 @@ cannot restore it. To bring ChromeOS back, use a ChromeOS recovery image for
 this model (see docs/EMMC_RECOVERY.md).
 BEFORE
 
-WRITE_STARTED=1   # from here on, an interruption leaves a describable mess
+# ---------------------------------------------------------------------------
+# Interruption. From the first write onwards the disk is in a state that has to
+# be described, not tidied away: a half-written kernel partition or an
+# unmounted rootfs is not something a cleanup routine can undo, and pretending
+# otherwise would be the dangerous kind of helpful. So the trap unmounts what
+# the script mounted, removes nothing else, flushes what it wrote, and says
+# exactly where things stand.
+#
+# It is installed HERE, before the first byte is written, not after the
+# partition table has been built: a SIGTERM during `sgdisk -n` used to kill bash
+# outright, leaving a disk with no table, no message, and nothing flushed. The
+# test that interrupts a real install is what found that.
+# ---------------------------------------------------------------------------
+cleanup() {
+  local rc=$?
+  if [[ -n "${MNT:-}" ]]; then
+    if mountpoint -q "$MNT" 2>/dev/null; then
+      umount "$MNT" 2>/dev/null || umount -l "$MNT" 2>/dev/null || true
+    fi
+    rmdir "$MNT" 2>/dev/null || true
+  fi
+  if (( WRITE_STARTED )); then
+    sync 2>/dev/null || true
+    printf '\n' >&2
+    printf '*** STOPPED AFTER THE POINT OF NO RETURN (exit %d)\n' "$rc" >&2
+    printf '    %s has a postmarketOS partition table; ChromeOS on it is gone.\n' "$TARGET" >&2
+    printf '    The install is incomplete and will NOT boot in this state.\n' >&2
+    printf '    Re-run this script to finish it, or read docs/EMMC_RECOVERY.md.\n' >&2
+    printf '    The USB stick you booted from is untouched: Ctrl+U still works.\n\n' >&2
+  fi
+  exit "$rc"
+}
+WRITE_STARTED=1
+MNT=""                # set for real once the new root exists
+trap cleanup EXIT
+
+# A test hook, and only for the window that has no other way to be tested.
+# The suite that proves an interruption is reported honestly has to deliver the
+# signal into the fraction of a second between "the table is being replaced" and
+# "the first megabyte is clean", which cannot be done reliably from outside.
+#   TARKIN_EMMC_TEST_PAUSE_S=<seconds>   sleep here, once, at the point of no return
+# It does nothing unless set, it delays one line, and it cannot make the script
+# write anything it would not otherwise write.
+if [[ -n "${TARKIN_EMMC_TEST_PAUSE_S:-}" ]]; then
+  warn "   TEST HOOK: pausing ${TARKIN_EMMC_TEST_PAUSE_S}s at the point of no return"
+  sleep "${TARKIN_EMMC_TEST_PAUSE_S}"
+fi
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Zero the first and last megabyte so no old signature survives, then build a
 # fresh GPT with cgpt (the ChromeOS tool, so the layout is the one the firmware
@@ -455,38 +503,27 @@ else
   warn "   futility is not available: the signature could not be verified here."
   warn "   Verify before rebooting:  futility vbutil_kernel --verify /dev/...p1"
 fi
-cgpt add -i 1 -S 1 -T 1 -P 15 "$TARGET" || warn "could not re-arm the kernel attributes"
+# Re-arm the kernel attributes now the blob is in place, with whatever tool
+# exists: this was a bare `cgpt add`, which on a system without cgpt printed a
+# misleading "could not re-arm" warning after an install that had in fact set
+# them correctly with sgdisk.
+rearm_kernel_attributes() {
+  local b
+  if [[ "$GPT_TOOL" == cgpt ]]; then
+    cgpt add -i 1 -S 1 -T 1 -P 15 "$TARGET"
+  else
+    for b in "${KERNEL_ATTR_PRIORITY_BITS[@]}" "$KERNEL_ATTR_TRIES_BIT" "$KERNEL_ATTR_SUCCESSFUL_BIT"; do
+      # setting a bit that is already set is harmless and idempotent
+      sgdisk -A "1:set:$b" "$TARGET" >/dev/null || return 1
+    done
+  fi
+}
+rearm_kernel_attributes || die "could not re-arm the kernel attributes on $TARGET (the firmware would not boot it)"
 
 step "Installing the root filesystem"
 mkfs.ext4 -F -L "$TARKIN_ROOT_LABEL" "$part2" || die "mkfs.ext4 failed on $part2"
 MNT="$(mktemp -d /var/tmp/tarkin-emmc-mnt.XXXXXX)"
 
-# Interruption. From the first write onwards the disk is in a state that has to
-# be described, not tidied away: a half-written kernel partition or an unmounted
-# rootfs is not something a cleanup routine can undo, and pretending otherwise
-# would be the dangerous kind of helpful. So the trap unmounts what the script
-# mounted, removes nothing else, and says exactly where things stand.
-WRITE_STARTED=0
-cleanup() {
-  local rc=$?
-  if mountpoint -q "$MNT" 2>/dev/null; then
-    umount "$MNT" 2>/dev/null || umount -l "$MNT" 2>/dev/null || true
-  fi
-  rmdir "$MNT" 2>/dev/null || true
-  if (( WRITE_STARTED )); then
-    sync 2>/dev/null || true
-    printf '\n' >&2
-    printf '*** STOPPED AFTER THE POINT OF NO RETURN (exit %d)\n' "$rc" >&2
-    printf '    %s has a postmarketOS partition table; ChromeOS on it is gone.\n' "$TARGET" >&2
-    printf '    The install is incomplete and will NOT boot in this state.\n' >&2
-    printf '    Re-run this script to finish it, or read docs/EMMC_RECOVERY.md.\n' >&2
-    printf '    The USB stick you booted from is untouched: Ctrl+U still works.\n\n' >&2
-  fi
-  exit "$rc"
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 mount "$part2" "$MNT" || die "cannot mount $part2"
 
 if [[ ! -s "$PAYLOAD" ]]; then

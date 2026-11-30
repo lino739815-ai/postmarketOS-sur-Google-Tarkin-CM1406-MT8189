@@ -252,6 +252,28 @@ test_runtime_suite_stays_manual() {
 }
 
 t_run "every test suite is registered in run-all.sh" test_every_suite_is_registered
+test_no_suite_pipes_a_whole_file_into_grep_q() {
+  # Under `set -o pipefail` (which every suite here sets), a producer piped into
+  # `grep -q` fails once its output is larger than the pipe buffer: grep exits
+  # on the first match, the producer is killed by SIGPIPE, and the status is
+  # 141 -- so a true condition reads as false. This bit once, when a suite
+  # started piping a whole installer through a filter into `grep -q` and the
+  # installer had grown. Reading a small, fixed range with `sed -n` is fine;
+  # feeding an entire file is not.
+  local f bad=""
+  for f in "$ROOT"/tests/test-*.sh; do
+    # "<command> <a whole file>" followed by a pipe into grep -q
+    # comments explain the hazard and must not trip the check
+    if grep -vE '^[[:space:]]*#' "$f" \
+       | grep -qE '(strip_heredocs|cat)[[:space:]]+[^|[:space:]]+[[:space:]]*\|[[:space:]]*grep[[:space:]]+-q'; then
+      bad+=" $(basename "$f")"
+    fi
+  done
+  [[ -z "$bad" ]] || { echo "a suite pipes a whole file into grep -q:$bad"; return 1; }
+  return 0
+}
+
+t_run "no suite pipes a whole file into grep -q"           test_no_suite_pipes_a_whole_file_into_grep_q
 t_run "the runtime installer suite is manual by design"    test_runtime_suite_stays_manual
 t_run "every option-taking script answers --help" test_scripts_have_usage
 t_run "the experimental mainline tree is complete" test_mainline_layout

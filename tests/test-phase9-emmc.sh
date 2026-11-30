@@ -289,7 +289,12 @@ test_installer_never_touches_the_firmware() {
   fi
   # The other direction: it must actually verify the kernel before claiming
   # success, rather than trusting the copy.
-  strip_heredocs "$INSTALLER" | grep -q 'vbutil_kernel --verify' \
+  # Captured first, then searched: `strip_heredocs ... | grep -q` fails under
+  # `set -o pipefail` as soon as the output is bigger than the pipe buffer,
+  # because grep exits on the first match and awk is killed by SIGPIPE. That
+  # makes the test pass or fail according to the installer's length.
+  local code; code="$(strip_heredocs "$INSTALLER")"
+  grep -q 'vbutil_kernel --verify' <<<"$code" \
     || { bad=1; echo "the installer never verifies the kernel blob it wrote"; }
   return $bad
 }
@@ -408,6 +413,49 @@ test_crossystem_advice_is_honest() {
   return 0
 }
 
+test_the_test_hook_cannot_write_anything() {
+  # The installer carries one test hook: a pause at the point of no return, so
+  # the interruption test can deliver a signal deterministically. It must be
+  # inert unless set, must say so when set, and must not appear anywhere near a
+  # write.
+  local install="$INSTALLER" line pause after
+  pause="$(grep -n 'TARKIN_EMMC_TEST_PAUSE_S' "$install" | head -1 | cut -d: -f1)"
+  [[ -n "$pause" ]] || { echo "the hook is gone; the interruption test will be flaky"; return 1; }
+  # nothing but sleep, warn and the guard itself may sit in the hook block
+  sed -n "${pause},$((pause + 6))p" "$install" | grep -qE 'sleep ' \
+    || { echo "the hook does not sleep"; return 1; }
+  sed -n "${pause},$((pause + 6))p" "$install" | grep -qE 'dd |sgdisk |cgpt |mkfs' \
+    && { echo "the hook block contains a write command"; return 1; }
+  # it must be set explicitly, with a default of empty
+  grep -q 'TARKIN_EMMC_TEST_PAUSE_S:-' "$install" \
+    || { echo "the hook is not inert by default"; return 1; }
+  # and it must announce itself, so a log cannot be mistaken for a clean run
+  grep -q 'TEST HOOK' "$install" || { echo "the hook does not announce itself"; return 1; }
+  return 0
+}
+
+test_the_trap_is_armed_before_the_disk_changes() {
+  # The trap must exist before the first byte of the disk changes. When it was
+  # installed after the table write, a signal during the write killed bash
+  # outright: no message, no flush, and a disk with no partition table.
+  local install="$INSTALLER" trap_line write_line clear_line
+  trap_line="$(grep -n "^trap cleanup EXIT" "$install" | head -1 | cut -d: -f1)"
+  [[ -n "$trap_line" ]] || { echo "the exit trap is missing"; return 1; }
+  clear_line="$(grep -n 'dd if=/dev/zero of="\$TARGET"' "$install" | head -1 | cut -d: -f1)"
+  [[ -n "$clear_line" ]] || { echo "no erase step found"; return 1; }
+  (( trap_line < clear_line )) \
+    || { echo "the trap is armed after the disk is already being written"; return 1; }
+  write_line="$(grep -n '^WRITE_STARTED=1' "$install" | head -1 | cut -d: -f1)"
+  (( write_line < clear_line )) \
+    || { echo "the point-of-no-return marker comes after the erase"; return 1; }
+  # the trap handler must be defined before it is armed, or it does nothing
+  local cleanup_line
+  cleanup_line="$(grep -n '^cleanup() {' "$install" | head -1 | cut -d: -f1)"
+  (( cleanup_line < trap_line )) \
+    || { echo "the trap is armed before its handler is defined"; return 1; }
+  return 0
+}
+
 test_data_is_flushed_before_it_is_verified() {
   # Judging a filesystem that is still in the page cache verifies the wrong
   # thing. sync and a device flush must come before the first read-back check.
@@ -480,6 +528,8 @@ t_run "no CI workflow runs the eMMC installer"             test_no_ci_workflow_r
 t_run "it refuses to start on a non-Tarkin machine"        test_installer_refuses_without_board
 t_run "an interruption is described, not tidied away"      test_interruption_is_described_not_tidied
 t_run "the crossystem advice is honest"                   test_crossystem_advice_is_honest
+t_run "the test hook cannot write anything"               test_the_test_hook_cannot_write_anything
+t_run "the trap is armed before the disk changes"         test_the_trap_is_armed_before_the_disk_changes
 t_run "data is flushed before it is verified"              test_data_is_flushed_before_it_is_verified
 t_run "the boot instructions do not contradict themselves" test_boot_instructions_do_not_correct_themselves
 t_run "partition naming follows the kernel"                test_partition_naming

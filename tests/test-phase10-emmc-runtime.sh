@@ -92,10 +92,11 @@ gpt_label() {
     python3 "$ROOT/tests/tools/gpt.py" create "$dev" "$secs" >/dev/null || return 1
     if [[ "$kind" == kernel ]]; then
       python3 "$ROOT/tests/tools/gpt.py" add "$dev" 1 8192 4096 \
-        fe3a2a5d-4f32-41a7-b725-accc3285a309 KERN-A 0x011f000000000000 >/dev/null
+        fe3a2a5d-4f32-41a7-b725-accc3285a309 KERN-A 0x011f000000000000 \
+        "$secs" >/dev/null
     else
       python3 "$ROOT/tests/tools/gpt.py" add "$dev" 1 8192 4096 \
-        ebd0a0a2-b9e5-4433-87c0-68b6b72699c7 PMOS >/dev/null
+        ebd0a0a2-b9e5-4433-87c0-68b6b72699c7 PMOS 0 "$secs" >/dev/null
     fi
     partprobe "$dev" 2>/dev/null || partx -u "$dev" 2>/dev/null || true
     sleep 0.3
@@ -270,8 +271,37 @@ stage_root_clean() {
 # because it is also the source).
 SOURCE_LOOP=""
 EMMC=""
+EMMC_LOOP=""
 
 # run_installer <args...>: the real script, against the fake machine.
+# run_installer_with_path <dir> [args...]: the same, with <dir> first on PATH, so
+# a test can supply a stand-in for one tool.
+run_installer_with_path() {
+  local extra="$1"; shift
+  local payload="${TARKIN_EMMC_PAYLOAD:-$(make_payload)}"
+  TARKIN_EMMC_PAYLOAD="$payload" TARKIN_SYS="$FAKE_SYS" TARKIN_PROC="$FAKE_PROC" \
+    PATH="$extra:$PATH" bash "$INSTALLER" --compatible "google,tarkin" \
+      ${SOURCE_LOOP:+--source "$SOURCE_LOOP"} "$@" 2>&1
+}
+
+# start_installer <logfile> [extra-path] -- args...: run the installer in the
+# background and leave its PID in $!. The installer is started directly, not
+# through a shell function: the PID must be the installer's own, or a signal
+# sent to it reaches a wrapper and the trap under test never runs.
+start_installer() {
+  local log="$1" extra="${2:-}"; shift 2
+  [[ "${1:-}" == "--" ]] && shift
+  local payload; payload="${TARKIN_EMMC_PAYLOAD:-$(make_payload)}"
+  env TARKIN_EMMC_PAYLOAD="$payload" TARKIN_SYS="$FAKE_SYS" TARKIN_PROC="$FAKE_PROC" \
+      TARKIN_EMMC_TEST_PAUSE_S="${TARKIN_EMMC_TEST_PAUSE_S:-}" \
+      ${extra:+PATH="$extra:$PATH"} \
+      bash "$INSTALLER" --compatible "google,tarkin" \
+      ${SOURCE_LOOP:+--source "$SOURCE_LOOP"} "$@" >"$log" 2>&1 &
+  INSTALLER_PID=$!
+}
+
+INSTALLER_PID=""
+
 run_installer() {
   # Always point at an explicit payload. Left to itself the installer makes one
   # from "/" -- which on the machine running these tests is the wrong root, and
@@ -322,11 +352,18 @@ need_installer_gpt_tool() {
 # through device-mapper under that name. Its partitions follow the kernel
 # convention for that name (mmcblk0p1), which the installer depends on.
 make_emmc() {
+  # The disk the tests will write to is a loop device they own. It is described
+  # to the installer under the name mmcblk0, which is the only name the
+  # installer will write to; the /dev/mmcblk0 node is a symlink to the loop
+  # device, so the disk and the fixture sysfs describe the same bytes.
   local mib="$1" loop
   loop="$(make_loop_disk "emmc$$" "$mib")" || return 1
   gpt_label "$loop" data || return 1
-  EMMC="$(present_as "$loop" "mmcblk0" mmc 259 3)" || return 1
-  printf '%s\n' "$EMMC"
+  present_as "$loop" "mmcblk0" mmc >/dev/null || return 1
+  # EMMC_LOOP is the disk the test owns (for reading and for test doubles);
+  # the caller gets the name the installer must be given.
+  EMMC_LOOP="$loop"
+  printf '%s\n' "/dev/mmcblk0"
 }
 
 # A payload that is a real rootfs-shaped tarball: three files, one of them
@@ -476,26 +513,66 @@ test_completes_with_sgdisk_and_verifies() {
 }
 
 test_the_new_table_survives_an_interrupted_install() {
-  # Kill the installer mid-write and check the machine is describable
-  # afterwards: a message, a non-zero exit, and a saved copy of the old table.
+  # Interrupt the installer after it has started writing, and check the three
+  # things that make the state describable afterwards: a non-zero exit, a
+  # message saying where things stand, and a copy of the table it replaced --
+  # made before it was destroyed.
   fresh_machine
   need_source || { echo "could not make the source disk"; return 1; }
-  local emmc payload out rc
-  emmc="$(make_emmc 300)" || return 1
+  local emmc payload out rc p2 outfile="$WORK/interrupted.log" shim="$WORK/shim" real_gpt=0
+  # Signal handling has nothing to do with the partition tool. When the real one
+  # is installed, use it; otherwise a labelled stand-in gets the test far enough
+  # to interrupt it. The full-install case never does this.
+  if command -v sgdisk >/dev/null 2>&1 || command -v cgpt >/dev/null 2>&1; then
+    real_gpt=1
+  else
+    mkdir -p "$shim" && ln -sf "$ROOT/tests/tools/sgdisk-shim" "$shim/sgdisk"
+  fi
+  emmc="$(make_emmc 400)" || return 1
+  p2="${emmc}p2"
   payload="$(make_payload)" || { echo "could not make a payload"; return 1; }
-  TARKIN_EMMC_PAYLOAD="$payload" run_installer --target "$emmc" \
-      --yes "ERASE $(basename "$emmc")" --keep-stock-kernel >/dev/null 2>&1 &
-  local pid=$!
-  # wait for the write to start, then interrupt
+  local extra=""
+  (( real_gpt )) || extra="$shim"
+  TARKIN_EMMC_PAYLOAD="$payload" TARKIN_EMMC_TEST_PAUSE_S=1 \
+    start_installer "$outfile" "$extra" \
+      -- --target "$emmc" --yes "ERASE $(basename "$emmc")" --keep-stock-kernel
+  local pid="$INSTALLER_PID"
+  # Interrupt at the moment that matters: the table is being replaced, which is
+  # the window in which the machine is in a state no cleanup can restore. The
+  # installer's test hook holds it there for a second, so the signal is
+  # delivered deterministically instead of racing a `dd` that takes
+  # microseconds. Without the hook this test would be flaky, and a flaky test of
+  # an interruption is worse than none: it passes for the wrong reason.
   local i
-  for i in $(seq 1 100); do
-    grep -q 'Writing the partition table' "$WORK"/payload*/* 2>/dev/null && break
+  for i in $(seq 1 500); do
+    if grep -q 'TEST HOOK: pausing' "$outfile" 2>/dev/null; then break; fi
     kill -0 "$pid" 2>/dev/null || break
-    sleep 0.1
+    sleep 0.01
   done
+  # the hook is entered; give it a moment to be inside its sleep
+  sleep 0.15
   kill -TERM "$pid" 2>/dev/null
   wait "$pid"; rc=$?
-  (( rc != 0 )) || { echo "an interrupted install reported success"; return 1; }
+  out="$(cat "$outfile")"
+
+  (( rc != 0 )) || { echo "an interrupted install reported success"; printf '%s\n' "$out" | tail -5; return 1; }
+  local flat; flat="$(tr '\n' ' ' <<<"$out" | tr -s ' ')"
+  grep -q 'STOPPED AFTER THE POINT OF NO RETURN' <<<"$flat" \
+    || { echo "no message says where things stand; installer said: $(tail -6 "$outfile" | tr '\n' '|')"; return 1; }
+  grep -qi 'install is incomplete and will NOT boot' <<<"$flat" \
+    || { echo "the message does not say the system will not boot as it stands"; return 1; }
+  grep -qi 'EMMC_RECOVERY.md' <<<"$flat" \
+    || { echo "the message does not point at the recovery document"; return 1; }
+  grep -qi 'Ctrl+U still works' <<<"$flat" \
+    || { echo "the message does not say the USB system is intact"; return 1; }
+  # and it must not have claimed success anywhere
+  if grep -q 'Done: postmarketOS is installed' <<<"$flat"; then
+    echo "an interrupted install claimed to have finished"; return 1
+  fi
+  # the old table was recorded before it was destroyed
+  local statedir; statedir="$(dirname "$payload")"
+  [[ -s "$statedir/chromeos-gpt-before.bin" ]] \
+    || { echo "no copy of the old table was saved before the write"; return 1; }
   return 0
 }
 

@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""sgdisk-shim - a stand-in for sgdisk, for one test and for one reason.
+
+tests/test-phase10-emmc-runtime.sh interrupts the eMMC installer to prove that an
+interruption after the point of no return is reported honestly and that the old
+partition table was saved first. Getting that far needs a partition tool, and a
+machine without gdisk cannot provide the real one.
+
+This shim implements only the calls the installer makes, on top of
+tests/tools/gpt.py:
+
+    sgdisk -Z <dev>                              zero the table
+    sgdisk -o <dev>                              start a fresh GPT
+    sgdisk -n N:start:end -t N:GUID -c N:NAME <dev>
+    sgdisk -A N:set:BIT <dev>                    set one attribute bit
+    sgdisk -p <dev>                              print the table
+
+It is NOT a substitute for sgdisk: it has no backup header, no CRC repair, no
+verification, and it accepts only what these arguments look like. It exists so
+that a behaviour which has nothing to do with the partition tool -- signal
+handling -- can be tested anywhere. The full-install case in the suite uses the
+real sgdisk and skips rather than using this.
+"""
+import os
+import struct
+import shutil
+import subprocess
+import sys
+
+# realpath, not abspath: the tests put a symlink to this file in a temporary
+# directory to serve as `sgdisk`, and gpt.py must be found next to the file
+# itself, not next to the link.
+HERE = os.path.dirname(os.path.realpath(__file__))
+GPT = os.path.join(HERE, "gpt.py")
+
+
+def die(msg):
+    sys.stderr.write(f"sgdisk-shim: {msg}\n")
+    raise SystemExit(1)
+
+
+def sectors(dev):
+    # Ask the block layer first: the tests run the installer against a *fake*
+    # sysfs, so the real /sys cannot describe the device. blockdev fails on a
+    # plain file behind a /dev symlink, and stat() on a block device is 0, so
+    # the last resort follows the link to the file behind it.
+    blockdev = shutil.which("blockdev") or "/sbin/blockdev"
+    try:
+        out = subprocess.run([blockdev, "--getsize64", dev],
+                             capture_output=True, text=True)
+        if out.returncode == 0 and out.stdout.strip().isdigit():
+            n = int(out.stdout.strip())
+            if n > 0:
+                return n // 512
+    except OSError:
+        pass
+    real = os.path.realpath(dev)
+    try:
+        return os.path.getsize(real) // 512
+    except OSError:
+        die(f"cannot determine the size of {dev}")
+
+
+def entries(dev):
+    out = subprocess.run([sys.executable, GPT, "show", dev],
+                         capture_output=True, text=True)
+    if out.returncode != 0:
+        return []
+    rows = []
+    for line in out.stdout.splitlines():
+        idx, name, guid, span, attr = line.split("\t")
+        start, end = (int(x) for x in span.split(".."))
+        rows.append({"index": int(idx), "name": name, "type": guid,
+                     "start": start, "attr": int(attr, 16),
+                     "size": end - start + 1})
+    return rows
+
+
+def set_bit(dev, index, bit):
+    rows = entries(dev)
+    for e in rows:
+        if e["index"] == index:
+            e["attr"] |= (1 << bit)
+            break
+    else:
+        die(f"no partition {index} to set a bit on")
+    write(dev, rows)
+
+
+def write(dev, rows):
+    # gpt.py rebuilds the whole array, so every surviving partition is passed
+    # again with its existing start and length.
+    gpt("create", dev, str(sectors(dev)))
+    for e in rows:
+        _set_entry(dev, e["index"], e["start"], e["size"],
+                   e["type"], e["name"], e["attr"])
+
+
+def size_of(dev):
+    return sectors(dev)
+
+
+def gpt(*args):
+    args = list(args)
+    if args and args[0] == "create" and len(args) == 3:
+        # always state the size: gpt.py would read it from the real sysfs, which
+        # describes a real disk, not this fixture
+        args = ["create", args[1], str(size_of(args[1]))]
+    out = subprocess.run([sys.executable, GPT, *args], capture_output=True, text=True)
+    if out.returncode != 0:
+        die(f"gpt.py {' '.join(args[:1])} failed: {out.stderr.strip()}")
+    return out
+
+
+def _set_entry(dev, idx, start, size, guid, name, attr):
+    gpt("add", dev, str(idx), str(start), str(size), guid, name, hex(attr),
+        str(size_of(dev)))
+
+
+def main(argv):
+    args = argv[1:]
+    dev = args[-1] if args else ""
+    if not os.path.exists(dev):
+        die("the last argument must exist (a block device or an image file)")
+    if os.environ.get("SHIM_DEBUG"):
+        sys.stderr.write(f"sgdisk-shim: dev={dev} args={args} sectors={sectors(dev)}\n")
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == dev:
+            i += 1
+            continue
+        if a == "-Z":
+            # zeroing means "there is no table"; gpt.py cannot express that, so
+            # an empty table over the same device is the closest true thing.
+            gpt("create", dev, str(sectors(dev)))
+            i += 1
+        elif a == "-o":
+            gpt("create", dev, str(sectors(dev)))
+            i += 1
+        elif a == "-n":
+            spec = args[i + 1]
+            i += 2
+            idx, start, end = (int(x) for x in spec.split(":"))
+            guid = name = None
+            while i < len(args) and args[i] in ("-t", "-c"):
+                key, val = args[i], args[i + 1]
+                i += 2
+                num, _, rest = val.partition(":")
+                if int(num) != idx:
+                    die(f"{key} names partition {num}, not {idx}")
+                if key == "-t":
+                    guid = rest
+                else:
+                    name = rest
+            _set_entry(dev, idx, start, end - start + 1, guid, name, 0)
+        elif a == "-A":
+            spec = args[i + 1]
+            i += 2
+            idx, _, bits = spec.partition(":set:")
+            for bit in bits.split():
+                set_bit(dev, int(idx), int(bit))
+        elif a == "-p":
+            rows = entries(dev)
+            print(f"Disk {dev}: {sectors(dev)} sectors")
+            for e in rows:
+                print(f"   {e['index']}\t{e['start']}\t{e['name']}\t{e['type']}\t0x{e['attr']:016x}")
+            i += 1
+        else:
+            die(f"unsupported option {a}: this shim does not implement all of sgdisk")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
