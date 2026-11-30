@@ -316,9 +316,13 @@ jobs:
           sudo apt-get update
           # vboot-utils ships cgpt and futility. dtc and mkimage build and read
           # the FIT. e2fsprogs makes and checks the root partition.
+          # cgpt and futility are split across two Ubuntu packages:
+          # vboot-kernel-utils carries the kernel-partition tools, vboot-utils
+          # the rest. Installing only the latter leaves cgpt missing, which is
+          # what the first run of this job reported.
           sudo apt-get install -y --no-install-recommends \
-            vboot-utils u-boot-tools device-tree-compiler e2fsprogs \
-            util-linux zstd xz-utils
+            vboot-kernel-utils vboot-utils u-boot-tools device-tree-compiler \
+            e2fsprogs util-linux zstd xz-utils
 
       - name: confirm the tools the image needs are present
         run: |
