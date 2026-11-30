@@ -270,4 +270,33 @@ reference project boots.
 
 ---
 
+## H. The run this report refers to
+
+Run **[46398894939](https://github.com/lino739815-ai/postmarketOS-sur-Google-Tarkin-CM1406-MT8189/actions/runs/46398894939)**,
+commit `569c93c`, all three jobs green:
+
+| Job | Outcome |
+| --- | --- |
+| offline tests and static checks | success — including "the build suite again, as root" and "no CI job runs the eMMC installer" |
+| rootfs (Alpine aarch64) | success |
+| FIT and USB image | success — including "record where every input came from" |
+
+Artefacts (30-day retention, run page → Artifacts):
+
+| Name | Size | Contents |
+| --- | --- | --- |
+| `usb-image` | 139 MiB | `tarkin-usb.img`, `tarkin.its`, `fit-validation.txt`, `image-verification.txt`, `PROVENANCE.txt`, `SHA256SUMS`, `VALIDATION.md`, the test-image README, the installer and its two recovery docs |
+| `rootfs` | 129 MiB | `tarkin-rootfs.tar.gz`, its sha256, the Alpine filename and sha256, the apk-tools version |
+| `build-logs` / `build-log-rootfs` | 1–5 KiB | the step logs, kept because the job log is not reachable from every environment |
+
+**What was not checked, and cannot be from here:** the artefact blobs. Downloading
+them redirects to `productionresultssa18.blob.core.windows.net`, which this
+sandbox has no route to — `gh api .../artifacts/<id>/zip` fails with `EOF`. So the
+contents listed above are what the workflow *declares* it uploads and what the
+green steps above produced, not a listing of the downloaded archive. Downloading
+and inspecting the zip is the one remaining check that needs a machine with
+GitHub access.
+
+---
+
 No byte was written to a Chromebook in the making of this document.
