@@ -287,6 +287,31 @@ test_assembler_refuses_missing_tools_before_writing() {
   local out="$TMP/no-tools.img"
   bash "$ASSEMBLE" --rootfs "$TMP" --kernel /etc/hostname --out "$out" >/dev/null 2>&1
   [[ ! -e "$out" ]] || { echo "a file was created despite the failure"; return 1; }
+
+  # The interesting case is a failure *after* the image file exists. That needs
+  # a build that gets as far as the partitions, i.e. root. Without root this
+  # half is skipped (77) rather than silently passing.
+  (( EUID == 0 )) || { echo "root needed for the mid-build failure case"; exit 77; }
+  command -v mke2fs >/dev/null 2>&1 || { echo "no mke2fs"; exit 77; }
+  local mid="$TMP/mid.img" bin="$TMP/fakebin" root="$TMP/midrootfs" kern="$TMP/mid-kernel.bin"
+  rm -rf "$bin" "$root"; mkdir -p "$bin" "$root/bin"
+  printf '#!/bin/sh\necho "simulated mke2fs failure" >&2\nexit 1\n' > "$bin/mke2fs"
+  chmod +x "$bin/mke2fs"
+  # A rootfs the assembler will accept (it only needs a directory), and a
+  # kernel blob with the arm64 magic, so the build reaches the p2 step.
+  printf 'fixture\n' > "$root/bin/sh"
+  truncate -s 1M "$kern"
+  printf 'ARM\x64' | dd of="$kern" bs=1 seek=56 conv=notrunc status=none
+  rm -f "$mid"
+  if PATH="$bin:$PATH" bash "$ASSEMBLE" --rootfs "$root" \
+       --kernel "$kern" --allow-unsigned --out "$mid" >/dev/null 2>&1; then
+    echo "the build was expected to fail at mke2fs and did not"
+    return 1
+  fi
+  [[ ! -e "$mid" ]] || {
+    echo "a failed build left a $(stat -c %s "$mid")-byte image behind, which a user could dd"
+    return 1
+  }
   return 0
 }
 
@@ -810,6 +835,54 @@ test_the_test_image_cannot_be_described_as_bootable() {
   return 0
 }
 
+test_the_artefact_carries_its_own_provenance() {
+  # A run is green for 30 days; the artefact outlives the summary. Without this
+  # file nobody can say which Alpine, which kernel blob and which commit
+  # produced the image they are holding.
+  local wf="$ROOT/.github/workflows/build.yml"
+  for field in 'commit      :' 'alpine      :' 'alpine sha  :' 'kernel      :' 'kernel sha  :'; do
+    grep -qF "$field" "$wf" || { echo "PROVENANCE.txt does not record: $field"; return 1; }
+  done
+  grep -q 'PROVENANCE.txt' "$wf" || { echo "no PROVENANCE.txt is written"; return 1; }
+  # and it must be shipped with the image, not left on the runner
+  awk '/name: usb-image/,/retention-days/' "$wf" | grep -q 'PROVENANCE.txt' \
+    || { echo "PROVENANCE.txt is not uploaded with the image"; return 1; }
+  # every field it claims must be produced by some earlier step, or the line
+  # is just "(not recorded)" forever
+  grep -q 'apk-tools-version.txt' "$wf" || { echo "the apk-tools version is never recorded"; return 1; }
+  grep -q 'dist/kernel-origin.txt' "$wf" || { echo "the kernel origin is never recorded"; return 1; }
+  # the digest line must cover it, so tampering is visible
+  grep -q 'PROVENANCE.txt > SHA256SUMS' "$wf" || { echo "SHA256SUMS does not cover PROVENANCE.txt"; return 1; }
+  return 0
+}
+
+test_the_image_core_is_byte_reproducible() {
+  # Two builds from the same inputs must agree on everything the firmware
+  # looks at: the protective MBR, the GPT and the kernel partition. They do
+  # NOT agree across the ext4 metadata of p2 (inode timestamps carry the build
+  # second, and mke2fs re-shuffles its inode hash seed), so the image as a
+  # whole is not byte-identical, and this test says so by checking the core
+  # only. A claim of "reproducible" that covered the whole file would be false.
+  #
+  # Skipped when the fixture cannot be built (no root, no sgdisk/mke2fs).
+  (( EUID == 0 )) || { echo "needs root to build an image"; exit 77; }
+  command -v mke2fs >/dev/null 2>&1 || { echo "no mke2fs"; exit 77; }
+  local a="$TMP/r1.img" b="$TMP/r2.img"
+  make_image "$a" || { echo "could not build the first fixture"; return 1; }
+  sleep 1   # if anything depends on the wall clock, this exposes it
+  make_image "$b" || { echo "could not build the second fixture"; return 1; }
+  # bytes 0 .. p2 start are the table and the kernel: 139264 sectors
+  local core=$(( 139264 * 512 ))
+  dd if="$a" of="$TMP/c1.bin" bs=1M count=$(( core / 1048576 )) status=none
+  dd if="$b" of="$TMP/c2.bin" bs=1M count=$(( core / 1048576 )) status=none
+  cmp -s "$TMP/c1.bin" "$TMP/c2.bin" \
+    || { echo "two builds disagree in the partition table or the kernel partition"; \
+         cmp -l "$TMP/c1.bin" "$TMP/c2.bin" | head -5 | sed 's/^/        /'; return 1; }
+  return 0
+}
+
+t_run "the image core is byte-reproducible"                test_the_image_core_is_byte_reproducible
+t_run "the artefact carries its own provenance"             test_the_artefact_carries_its_own_provenance
 t_run "a bare Image is not a bootable kernel partition"     test_a_bare_image_is_not_a_bootable_kernel_partition
 t_run "the test image cannot be called bootable"            test_the_test_image_cannot_be_described_as_bootable
 t_run "the FIT config names nodes that exist"              test_fit_config_names_nodes_that_exist

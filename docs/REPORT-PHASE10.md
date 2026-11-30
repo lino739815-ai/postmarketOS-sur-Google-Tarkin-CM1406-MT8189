@@ -158,6 +158,11 @@ An instruction nobody can follow is worse than none, because it looks like one.
 | the same layout is what the image builder produces | shared constants, plus a builder test that forbids a second copy |
 | an interrupt is reported as a failure, not a success | test |
 | the closing advice names a tool the image does not ship | test, in the docs and the script |
+| the published FIT configuration names nodes that resolve | test, and a negative control: the old line is rejected |
+| a bare `Image` in p1 is refused unless `--allow-unsigned` | test, both directions, on a real assembled image |
+| a failed build removes its half-written image | test, as root, with a simulated `mke2fs` failure |
+| two builds agree on the MBR, the GPT and the kernel partition | test, as root; the ext4 metadata is known to differ |
+| the artefact records which inputs produced it | test, and the step's body was run against a fixture `dist/` |
 
 ## F. What is still not claimed
 
@@ -174,7 +179,95 @@ An instruction nobody can follow is worse than none, because it looks like one.
   flags and no longer implies the tool is present. Which Alpine package would
   provide it has not been established, and the flags' effect on this firmware
   version is documented ChromeOS behaviour, not something observed here.
+* **The image is not byte-reproducible.** Measured: 1398 bytes differ between
+  two builds of identical inputs, all of them ext4 metadata inside p2. The
+  partition table and the entire kernel partition are byte-identical. What a
+  user can check is the sha256 published with each artefact, not a rebuild.
 * **The stage-9 checklist is not a boot test.** Nothing in this document moves
   the project's central claim: postmarketOS has not been booted on a CM1406.
+
+## G. The compatibility audit, against the method that is known to work
+
+The reference project,
+`codebutnotnerd/boot-arch-linux-on-CM1406-asus-without-using-ssh` (v1.60), boots
+Arch on this exact board. Its notes record what it took. Comparing them with
+what this repository builds gives three findings, in order of how much they
+matter:
+
+### G1. The published image is not bootable, by construction
+
+The image CI produces has, in p1, a **4 MiB synthetic payload**: `dd` from
+`/dev/zero` with the arm64 `Image` magic at offset 56 and plausible
+`text_offset`/`image_size`. Everything about the GPT is real — type GUID,
+priority 15, tries 1, successful bit, partition sizes — and the root partition
+is a real ext4 filesystem. But:
+
+* there is no kernel in it, so there is nothing to run;
+* there is no vboot signature, so depthcharge would refuse p1 even if there
+  were;
+* the synthetic bytes are not a FIT, so there is no device tree for the board.
+
+It is published as `usb-image` with a `VALIDATION.md` that says `real=no`, and
+the label, the README in the artefact and the workflow all say it is not
+bootable. That is honest, and it is still the most important thing to
+understand about that artefact: **it demonstrates the pipeline, not a system.**
+
+### G2. A signed repack is mandatory, and the docs did not say so
+
+CI cannot produce a bootable p1: the signing keys are the Chromebook's
+(`/usr/share/vboot/devkeys/`). What a real build needs is the stock kernel
+partition, repacked:
+
+```
+futility vbutil_kernel --repack out.bin --oldblob stock.bin \
+    --keyblock kernel.keyblock --signprivate kernel_data_key.vbprivk \
+    --config cmdline --flags 0
+```
+
+`docs/PHASE9-BUILD.md` used to describe taking the partition with `dd` and
+handing the result to the assembler, and the verifier used to accept a bare
+arm64 `Image` as a valid p1. Both are now fixed: the doc says plainly that a
+`dd` copy is not enough and why, and the verifier refuses a bare `Image` unless
+`--allow-unsigned` is given, which exists only for the CI test image. `--flags 0`
+matters: the reference project records that `--flags 0x1` froze the board right
+after "jumping to kernel".
+
+### G3. The FIT must hold the board's device tree, and ours did not name it
+
+The stock kernel partition on this board is a FIT containing
+`mt8189-skywalker-tarkin.dtb` plus overlays (`tarkin-touchscreen`,
+`tarkin-kb-cm1406`, `tarkin-kb-cm1406-backlight`, `tarkin-ca-kb-cm1406`,
+`tarkin-ca-kb-cm1406-backlight`). Our `.its` described those, but its
+configuration listed the images' **descriptions** where node names belong, so
+five of the six names resolved to nothing and depthcharge would have skipped the
+configuration. Fixed in the generator, and the validator now checks that every
+name resolves — a check it did not have, which is why the defect survived phase
+9.
+
+Without this, a correctly signed kernel would boot without a device tree: no
+display, no keyboard, no eMMC. With it, the payload is at least the shape the
+reference project boots.
+
+### G4. What this does not settle
+
+* **The DTB is not in this repository.** `fit-prepare.sh` expects
+  `dtbs/mt8189-skywalker-tarkin.dtb`; the MT8189 device tree is still pending
+  upstream (the series that adds Tarkin was posted 2026-11-28, tested on a
+  CM1405, and a reviewer says it does not apply). The `.itb` is therefore not
+  built by CI, and `mkimage` is skipped with a message rather than faked.
+* **The ChromeOS kernel version.** The reference project booted a 6.6.147
+  ChromeOS kernel. The image our own rootfs targets (Alpine 3.22, modules built
+  for whatever kernel the stock blob carries) must match the module vermagic or
+  the system boots without modules — no Wi-Fi, no display driver, no sound. The
+  reference project added a check for exactly this ("ChromeOS now runs kernel
+  $kv, but the stick only has modules for ..."). We do not have that check; our
+  `check-usb.sh` verifies the module set against the *running* kernel, which is
+  the right thing on the board but cannot be run here.
+* **Whether the resulting image boots.** Nothing in this document says it does.
+  See §A of `docs/PHASE9-BOOT.md` for the procedure, and `docs/HARDWARE_TESTING.md`.
+
+---
+
+---
 
 No byte was written to a Chromebook in the making of this document.

@@ -252,6 +252,19 @@ say "   image          : $(tarkin_human "$IMG_BYTES")"
 rm -f "$OUT"
 truncate -s "$IMG_BYTES" "$OUT" || die "cannot create $OUT"
 
+# From here on the file exists, and any failure -- a backend that cannot write
+# the table, mke2fs dying half way, a verification that finds the result wrong
+# -- must not leave it behind. A half-written image is worse than no image: it
+# is gigabytes of plausible-looking file that a user can `dd` to a stick.
+BUILD_OK=0
+cleanup_partial_image() {
+  (( BUILD_OK == 1 )) && return 0
+  [[ -n "$OUT" && -e "$OUT" ]] || return 0
+  rm -f "$OUT"
+  printf '[-] build failed: removed the partial image %s\n' "$OUT" >&2
+}
+trap cleanup_partial_image EXIT
+
 # GPT. The kernel partition carries the ChromeOS attribute bits, because that is
 # what depthcharge reads to decide whether a partition is bootable. The 64-bit
 # attribute word is laid out by the ChromeOS disk format as:
@@ -335,6 +348,7 @@ if [[ -n "${TARKIN_VERIFY_MOUNT:-}" ]]; then
 fi
 
 step "Artefact"
+BUILD_OK=1
 say "   $OUT"
 say "   size   : $(tarkin_human "$(stat -c %s "$OUT")")"
 say "   sha256 : $(sha256sum "$OUT" | awk '{print $1}')"

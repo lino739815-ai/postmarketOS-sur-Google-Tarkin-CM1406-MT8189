@@ -77,6 +77,23 @@ Then download that file from ChromeOS to your computer, and either
 The blob is never committed. A workflow check fails the build if key material
 appears in the tree.
 
+> **A kernel partition from `dd` is not enough.** Running `dd` on `/dev/mmcblk0p2`
+> gives you the 64 MiB partition, most of it padding and a **vboot-signed FIT**
+> (the stock kernel partition holds the kernel Image *and* the device tree, plus
+> overlays, inside that signed blob). What p1 on the stick must contain is a
+> blob that `futility vbutil_kernel --verify` accepts. Without a signature it is
+> not a ChromeOS kernel partition, whatever the arm64 magic at offset 56 says,
+> and depthcharge refuses it before it looks for a root filesystem.
+>
+> So the sequence is: take the partition contents, **repack** them with the
+> developer keys and the new command line (`scripts/set-cmdline.sh`, which runs
+> `futility vbutil_kernel --repack ... --flags 0`), verify the result, and use
+> *that* file as `--kernel`. Flags must be `0`: `--flags 0x1` froze this board
+> (see the reference project's notes, and `docs/BOOT.md`).
+>
+> The image verifier enforces this. A bare arm64 `Image` in p1 is refused unless
+> `--allow-unsigned` is given, and that flag exists only for the CI test image.
+
 ### If the blob needs re-signing
 
 The command line is what makes the stock kernel boot a postmarketOS rootfs, so
@@ -145,10 +162,32 @@ stick in place and refuses anything that is not a USB disk (phase 8).
 | kernel partition geometry | `scripts/lib-tarkin.sh` (`TARKIN_KPART_START`, `TARKIN_KPART_SECTORS`, `TARKIN_ROOT_START`) |
 | package set | `packages/manifest.sh`, resolved to `dist/rootfs/etc/tarkin/packages.list` |
 
-Not reproducible, and known to be: the APT-installed tool versions
-(`cgpt`, `mke2fs`) and the `mkfs.ext4` UUIDs inside the root filesystem. Two
-builds of the same commit will not be byte-identical for those reasons. The
-rootfs *tree* is identical; the image is not.
+**Measured, not assumed.** Two builds of the same rootfs and kernel blob in the
+development sandbox produced images that differ in **1398 bytes**, every one of
+them inside p2's ext4 metadata:
+
+| Region | Two builds |
+| --- | --- |
+| bytes 0 .. p2 start (MBR, GPT, whole 64 MiB kernel partition) | **identical** |
+| file data blocks inside p2 | identical |
+| ext4 superblock `s_wtime`/`s_mtime`/`s_lastcheck`, inode timestamps, and per-group block/inode bitmaps | differ |
+
+The causes are the build second (inode and superblock timestamps) and
+`mke2fs`'s randomly seeded directory hash. `tests/test-phase9-build.sh` checks
+the partition table and the kernel partition byte for byte, and says in its
+comment that the whole image is *not* reproducible rather than pretending
+otherwise:
+
+```
+cmp -l img1 img2 | wc -l   →   1398
+```
+
+To narrow this further one would pass `-U`, `-E hash_seed=…` and
+`SOURCE_DATE_EPOCH` to `mke2fs`, and set the timestamps of the staged tree.
+That is not done, because the build's own timestamps are not what makes a boot
+fail, and a half-pinned build that still differs is worse than one documented
+as differing. Not reproducible, and known to be: APT tool versions and the ext4
+UUID/timestamps. The rootfs *tree* is identical; the image is not.
 
 ---
 
@@ -156,8 +195,8 @@ rootfs *tree* is identical; the image is not.
 
 | Symptom | Cause |
 | --- | --- |
-| `p1 does not start with an arm64 Image header` | the kernel blob is not an arm64 `Image`, or it was read from the wrong partition |
-| `refusing an unverifiable kernel partition` | `futility` is absent *and* `--allow-unsigned` was not given. Correct for a real build; the test build passes the flag explicitly |
+| `p1 holds a bare arm64 Image with no vboot signature` | the blob is a raw `Image`, not a repacked/signed kernel partition. depthcharge refuses it. See "The kernel blob" above |
+| `refusing an unverifiable kernel partition` | `futility` is absent *and* `--allow-unsigned` was not given, so nothing could verify p1. Correct for a real build; the test build passes the flag explicitly |
 | `no /sbin/init` in the rootfs job | the minirootfs download failed and an empty tree was staged — the job fails rather than publishing it |
 | `package installation incomplete` | the Alpine mirror moved; re-run, and pin `ALPINE_VERSION` if it persists. The build continues, but the rootfs is *not* complete: check the log before using the artefact |
 
@@ -172,11 +211,11 @@ Any of these means the artefact is not to be written to a stick.
 | `bash -n` on every script | CI `static` | yes |
 | offline suite, 18 suites / 273 tests | CI `static`, and locally | yes |
 | image verification (MBR, GPT, arm64 magic, ext4 superblock) | CI `image`, against the image just built | yes — byte reads, no assumptions |
-| image verification | locally, in this development sandbox | **no** — the sandbox has no `cgpt`/`mke2fs`, so the layout builder has never run here; only the verifier, against synthetic images |
+| image verification | locally, in this development sandbox, on images built here | **yes** — `mke2fs` is present, `cgpt` was replaced by the `sgdisk` backend through a shim, and a 6.1 GiB image was assembled and read back. The `cgpt` backend itself has still never executed anywhere |
 | anything involving boot | nowhere | no |
 
-The last row is the important one. `scripts/build/assemble-usb-image.sh` builds
-an image with `cgpt` and `mke2fs`; neither exists in the sandbox this branch was
-developed in. Its logic is tested against images constructed byte by byte
-(`tests/test-phase9-build.sh`), and its first real execution is the CI job. That
-is stated here rather than glossed over.
+The last row is the important one, and it applies to everything after this
+document: no image described here has been booted. The assembler has now been
+run for real locally (sgdisk backend, real `mke2fs`, real ext4, verifier reading
+the result back), so the layout logic is no longer untested — but the `cgpt`
+backend and everything the firmware does with the result remain unexecuted.

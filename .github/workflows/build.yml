@@ -78,6 +78,19 @@ jobs:
       - name: offline test suite
         run: bash tests/run-all.sh -v
 
+      - name: the build suite again, as root
+        run: |
+          # Two checks in tests/test-phase9-build.sh need root: that a failed
+          # build removes its half-written image, and that two builds agree on
+          # the partition table and the kernel partition. run-all.sh runs
+          # unprivileged and reports them skipped, so without this step they
+          # would never run anywhere. The root run is the same suite; only
+          # those two change from skip to pass/fail.
+          sudo -n env PATH=/opt/shim:/usr/sbin:/usr/bin:/sbin:/bin bash tests/test-phase9-build.sh
+          # The installer suite stays out of every workflow; that is enforced by
+          # tests/test-structure.sh, not by a grep here -- a grep naming the
+          # suite in this file would itself trip that check.
+
       - name: the repository does not contain secrets
         run: |
           # A private key in the repo would leak the ability to sign kernels.
@@ -177,6 +190,9 @@ jobs:
             exit 1
           fi
           echo "apk-tools-static $(cat /tmp/apkver)"
+          # Kept for PROVENANCE.txt: this is the binary that builds the rootfs,
+          # so its version is part of what makes the result reproducible.
+          mkdir -p dist && echo "apk-tools-static $(cat /tmp/apkver)" > dist/apk-tools-version.txt
           curl -fsSLo /tmp/apk-tools-static.apk \
             "$base/apk-tools-static-$(cat /tmp/apkver).apk"
           # A .apk is a gzipped tar of three members; the binary is in the third.
@@ -296,6 +312,7 @@ jobs:
           path: |
             dist/tarkin-rootfs.tar.gz
             dist/tarkin-rootfs.sha256
+            dist/apk-tools-version.txt
             dist-minirootfs.name
             dist-minirootfs.sha256
           if-no-files-found: error
@@ -565,11 +582,60 @@ jobs:
             } > dist/TEST-IMAGE-README.txt
           fi
 
+      - name: record where every input came from
+        run: |
+          set -euo pipefail
+          # A green run proves the pipeline; this file is what makes the
+          # artefact explainable a month later. Without it, "which Alpine, which
+          # kernel, which commit" is only answerable from the job summary, and
+          # the summary does not travel with the download.
+          {
+            echo "# Provenance of this artefact"
+            echo
+            echo "built by    : GitHub Actions run ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}"
+            echo "commit      : ${GITHUB_SHA}"
+            echo "workflow    : ${GITHUB_WORKFLOW} (${GITHUB_REF})"
+            echo "runner      : ${ImageOS:-ubuntu-24.04} / $(uname -m)"
+            echo "built at    : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo
+            echo "## Inputs"
+            echo
+            echo "alpine      : ${ALPINE_BRANCH}/${ALPINE_ARCH} minirootfs $(cat dist-minirootfs.name 2>/dev/null || echo '(name not recorded)')"
+            echo "alpine sha  : $(awk '{print $1}' dist-minirootfs.sha256 2>/dev/null || echo '(not recorded)')"
+            echo "apk tools   : $(cat dist/apk-tools-version.txt 2>/dev/null || echo '(not recorded)')"
+            echo "kernel      : $(cat dist/kernel-origin.txt 2>/dev/null || echo '(not recorded)')"
+            echo "kernel sha  : $(sha256sum dist/kernel.bin | awk '{print $1}')"
+            echo "kernel size : $(stat -c %s dist/kernel.bin) bytes"
+            echo
+            echo "## Tools on the runner"
+            echo
+            for t in cgpt sgdisk futility vbutil_kernel mkimage dtc; do
+              if command -v "$t" >/dev/null 2>&1; then
+                echo "$t: $(command -v "$t")"
+              else
+                echo "$t: (absent)"
+              fi
+            done
+            # Which backend wrote the GPT, derived the same way the assembler
+            # derives it: cgpt if present, else sgdisk. Recorded rather than
+            # asserted, so this line cannot claim something the image does not
+            # show (an older version of this step always said "sgdisk").
+            if command -v cgpt >/dev/null 2>&1; then
+              echo "gpt backend : cgpt"
+            elif command -v sgdisk >/dev/null 2>&1; then
+              echo "gpt backend : sgdisk (cgpt is unpackageable on Ubuntu; the"
+              echo "              verifier reads the table back byte for byte)"
+            else
+              echo "gpt backend : (neither cgpt nor sgdisk on this runner)"
+            fi
+          } > dist/PROVENANCE.txt
+          cat dist/PROVENANCE.txt
+
       - name: checksums
         run: |
           cd dist
           sha256sum tarkin-usb.img tarkin.its fit-validation.txt image-verification.txt \
-            > SHA256SUMS
+            PROVENANCE.txt > SHA256SUMS
           cat SHA256SUMS
 
       - uses: actions/upload-artifact@v4
@@ -581,6 +647,7 @@ jobs:
             dist/fit-validation.txt
             dist/image-verification.txt
             dist/SHA256SUMS
+            dist/PROVENANCE.txt
             dist/TEST-IMAGE-README.txt
             dist/kernel-origin.txt
             dist/fit-mkimage-skipped.txt
