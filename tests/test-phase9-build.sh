@@ -705,6 +705,69 @@ t_run "an oversized kernel blob is refused"                test_assembler_refuse
 t_run "the assembler never writes to a device"             test_assembler_never_writes_a_device
 t_run "the ITS names a kernel and a DTB"                   test_its_names_kernel_and_dtb
 t_run "the FIT covers the Tarkin DTB and all overlays"     test_its_includes_the_tarkin_dtb_and_overlays
+test_fit_config_names_nodes_that_exist() {
+  # The configuration used to name "mt8189-skywalker-tarkin", "tarkin-touchscreen"
+  # etc. under fdt: -- those are the descriptions the images carry, and only the
+  # first half of one overlays node. depthcharge resolves a configuration by
+  # name and skips one whose fdt it cannot find, so that FIT would have been
+  # valid, well-typed, and ignored by the firmware.
+  local its out
+  its="$(mktemp)"; out="$(mktemp)"
+  if ! bash "$ROOT/scripts/build/fit-prepare.sh" --its --out "$its" >/dev/null 2>&1; then
+    rm -f "$its" "$out"; echo "could not generate the .its"; return 1
+  fi
+  if ! bash "$ROOT/scripts/build/fit-prepare.sh" --validate "$its" >"$out" 2>&1; then
+    rm -f "$its" "$out"
+    echo "the generated .its does not pass its own validation"
+    grep -E 'FAIL' "$out" | head -3
+    return 1
+  fi
+  grep -q 'images/fdt-1 resolves' "$out" \
+    || { rm -f "$its" "$out"; echo "the configuration does not name images/fdt-1"; return 1; }
+  grep -q 'images/fdt-overlay-1 resolves' "$out" \
+    || { rm -f "$its" "$out"; echo "the configuration does not name the first overlay node"; return 1; }
+  if grep -q 'does NOT exist' "$out"; then
+    rm -f "$its" "$out"; echo "a name in the configuration resolves to nothing"; return 1
+  fi
+  rm -f "$its" "$out"
+  return 0
+}
+
+test_the_validator_catches_an_unresolvable_name() {
+  # And the check must be able to fail: a configuration naming a description
+  # instead of a node must be rejected.
+  local its out
+  its="$(mktemp)"; out="$(mktemp)"
+  bash "$ROOT/scripts/build/fit-prepare.sh" --its --out "$its" >/dev/null 2>&1 || return 1
+  sed -i 's/^\t\t\tfdt = .*/\t\t\tfdt = "mt8189-skywalker-tarkin";/' "$its"
+  if bash "$ROOT/scripts/build/fit-prepare.sh" --validate "$its" >"$out" 2>&1; then
+    rm -f "$its" "$out"; echo "a configuration naming a non-existent node was accepted"; return 1
+  fi
+  grep -q 'does NOT exist' "$out" \
+    || { rm -f "$its" "$out"; echo "the rejection does not say which name fails"; return 1; }
+  rm -f "$its" "$out"
+  return 0
+}
+
+test_a_comment_does_not_break_the_fit_parser() {
+  # The .its carries /* */ notes that mention braces and equals signs. Feeding
+  # them to the node parser made every path "/" and every reference "missing".
+  local its out
+  its="$(mktemp)"; out="$(mktemp)"
+  bash "$ROOT/scripts/build/fit-prepare.sh" --its --out "$its" >/dev/null 2>&1 || return 1
+  grep -q '/\*' "$its" || { rm -f "$its" "$out"; echo "the generated .its has no comment to test"; return 1; }
+  bash "$ROOT/scripts/build/fit-prepare.sh" --validate "$its" >"$out" 2>&1
+  grep -q '\[FAIL\].*no fdt' "$out" \
+    && { rm -f "$its" "$out"; echo "a comment was parsed as structure"; return 1; }
+  grep -q 'images/kernel-1 resolves' "$out" \
+    || { rm -f "$its" "$out"; echo "the comment broke node resolution"; return 1; }
+  rm -f "$its" "$out"
+  return 0
+}
+
+t_run "the FIT config names nodes that exist"              test_fit_config_names_nodes_that_exist
+t_run "an unresolvable name is rejected"                   test_the_validator_catches_an_unresolvable_name
+t_run "a comment does not break the FIT parser"            test_a_comment_does_not_break_the_fit_parser
 t_run "an ITS whose config names no fdt is rejected"       test_validate_rejects_its_without_fdt
 t_run "an ITS whose config names no kernel is rejected"    test_validate_rejects_its_without_kernel
 t_run "validating a missing ITS fails"                     test_validate_reports_a_missing_file

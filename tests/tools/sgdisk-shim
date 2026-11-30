@@ -9,7 +9,7 @@ machine without gdisk cannot provide the real one.
 This shim implements only the calls the installer makes, on top of
 tests/tools/gpt.py:
 
-    sgdisk -Z <dev>                              zero the table
+    sgdisk -Z <dev> / sgdisk --zap-all <dev>     zero the table
     sgdisk -o <dev>                              start a fresh GPT
     sgdisk -n N:start:end -t N:GUID -c N:NAME <dev>
     sgdisk -A N:set:BIT <dev>                    set one attribute bit
@@ -130,7 +130,7 @@ def main(argv):
         if a == dev:
             i += 1
             continue
-        if a == "-Z":
+        if a in ("-Z", "--zap-all"):
             # zeroing means "there is no table"; gpt.py cannot express that, so
             # an empty table over the same device is the closest true thing.
             gpt("create", dev, str(sectors(dev)))

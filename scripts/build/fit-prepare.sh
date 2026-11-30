@@ -67,9 +67,18 @@ done
 # --its : the description
 # ---------------------------------------------------------------------------
 write_its() {
-  local fdt_refs="\"$DTB_BASE\""
-  local ov
-  for ov in "${DTB_OVERLAYS[@]}"; do fdt_refs+=", \"$ov\""; done
+  # The `fdt = ...` line lists the NODE NAMES under /images, not the
+  # descriptions they carry. This used to be built from the DTB filenames,
+  # producing "fdt = \"mt8189-skywalker-tarkin\", \"tarkin-touchscreen\", ...":
+  # five of those name no node at all, and they do not even match the overlay
+  # nodes they were meant to select. depthcharge resolves a configuration by
+  # name and skips one it cannot resolve, so the payload would have been a
+  # valid FIT that the firmware ignored.
+  local fdt_refs="\"fdt-1\""
+  local i=1
+  for ((i = 1; i <= ${#DTB_OVERLAYS[@]}; i++)); do
+    fdt_refs+=", \"fdt-overlay-$i\""
+  done
 
   cat <<ITS
 /dts-v1/;
