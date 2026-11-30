@@ -251,28 +251,25 @@ jobs:
       - name: pack the rootfs
         run: |
           set -uo pipefail
-          # No output redirection here: a process-substituted tee made the step
-          # report status in ways that hid where it stopped, and the annotations
-          # (the only channel reachable from every environment) did not carry
-          # what the step said. Every fact that matters is put in one message.
-          report() {
-            printf '::error::pack rootfs: %s\n' "$*"
-          }
-          tar --numeric-owner --warning=no-file-changed \
+          # tar runs as root: an extracted Alpine rootfs has files the workflow's
+          # user cannot read (/etc/shadow is root:shadow 0640), and tar exits 2
+          # with "Cannot open: Permission denied" the moment it meets one. That
+          # is what broke this step when the sudo was dropped.
+          sudo tar --numeric-owner --warning=no-file-changed \
               -C dist/rootfs -czf dist/tarkin-rootfs.tar.gz . 2>/tmp/tar.err
           rc=$?
-          size="$(stat -c %s dist/tarkin-rootfs.tar.gz 2>/dev/null || echo missing)"
-          err="$(tr '\n' ';' < /tmp/tar.err | cut -c1-600)"
-          report "tar status=$rc archive=$size stderr=${err:-none}"
+          size="$(stat -c %s dist/tarkin-rootfs.tar.gz 2>/dev/null || echo 0)"
           if (( rc != 0 )); then
+            echo "::error::pack rootfs: tar status $rc, archive $size bytes"
+            head -n 5 /tmp/tar.err | while IFS= read -r l; do echo "::error::tar: $l"; done
             if (( rc == 1 )) && ! grep -qE 'Cannot open|Permission denied|No space|Cannot stat' /tmp/tar.err; then
-              echo "continuing: tar status 1 for changed files only"
+              echo "continuing: tar status 1 for files changed while reading"
             else
               exit 1
             fi
           fi
-          if [[ "$size" == missing || "$size" -lt 1000000 ]]; then
-            report "the archive is missing or implausibly small ($size bytes)"
+          if (( size < 1000000 )); then
+            echo "::error::pack rootfs: archive is implausibly small ($size bytes)"
             exit 1
           fi
           sha256sum dist/tarkin-rootfs.tar.gz | tee dist/tarkin-rootfs.sha256
