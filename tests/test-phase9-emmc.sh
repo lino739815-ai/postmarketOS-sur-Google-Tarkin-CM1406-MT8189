@@ -21,6 +21,8 @@ ROOT="$(cd "$HERE/.." && pwd)"
 . "$ROOT/scripts/lib-target.sh"
 
 INSTALLER="$ROOT/install/install-emmc.sh"
+# Phase 12: the kernel verification lives in the shared recovery library.
+RECOVERY_LIB="$ROOT/scripts/lib-kernel-recovery.sh"
 DOC="$ROOT/docs/EMMC_INSTALLATION.md"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/tarkin-emmc-test.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
@@ -293,9 +295,14 @@ test_installer_never_touches_the_firmware() {
   # `set -o pipefail` as soon as the output is bigger than the pipe buffer,
   # because grep exits on the first match and awk is killed by SIGPIPE. That
   # makes the test pass or fail according to the installer's length.
-  local code; code="$(strip_heredocs "$INSTALLER")"
-  grep -q 'vbutil_kernel --verify' <<<"$code" \
+  # Phase 12 moved the verification into scripts/lib-kernel-recovery.sh, which
+  # the installer sources; what matters is that the code path it actually runs
+  # verifies the blob, not which file the call is spelled in.
+  local code; code="$(strip_heredocs "$INSTALLER"; strip_heredocs "$RECOVERY_LIB" 2>/dev/null)"
+  grep -qE 'vbutil_kernel --verify|tarkin_verify_kernel' <<<"$code" \
     || { bad=1; echo "the installer never verifies the kernel blob it wrote"; }
+  grep -q 'tarkin_verify_kernel' <<<"$(strip_heredocs "$INSTALLER")" \
+    || { bad=1; echo "the installer does not call the shared verifier"; }
   return $bad
 }
 

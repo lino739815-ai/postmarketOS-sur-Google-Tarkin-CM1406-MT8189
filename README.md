@@ -190,6 +190,29 @@ que si un blob qu'elle a **vérifié** lui est fourni.
 Voir [docs/PHASE11-VBOOT.md](docs/PHASE11-VBOOT.md) pour le format exact et ce
 qui reste impossible ici.
 
+## Sans PC Linux : installer depuis le Chromebook lui-même
+
+La phase 12 supprime le PC Linux intermédiaire. Le noyau n'est **pas** dans ce
+dépôt et n'est **pas** publié par la CI : il est lu sur le Chromebook, dans la
+partition de noyau ChromeOS en cours d'exécution, puis re-signé sur place avec
+les devkeys de la machine.
+
+La procédure complète, en français, est ici :
+**[docs/INSTALLATION-SANS-PC.md](docs/INSTALLATION-SANS-PC.md)**.
+Le détail technique et le tableau des refus sont dans
+[docs/PHASE12-ON-DEVICE.md](docs/PHASE12-ON-DEVICE.md), et les chemins exacts
+cités dans [docs/PHASE12-REFERENCE-AUDIT.md](docs/PHASE12-REFERENCE-AUDIT.md).
+
+Les quatre commandes, depuis un VT2 du CM1406 (pas depuis Crosh : Crosh n'a ni
+`sudo` ni `futility`) :
+
+```sh
+sudo bash scripts/chromeos/extract-kernel.sh      # lit le noyau ChromeOS
+sudo bash scripts/chromeos/repack-kernel.sh       # re-signe, --flags 0
+sudo bash install/install-usb.sh --device /dev/sdX
+sudo bash scripts/check-usb.sh --device /dev/sdX  # ne modifie rien
+```
+
 Voir [docs/PHASE9-BUILD.md](docs/PHASE9-BUILD.md) et, pour l'essai physique,
 [docs/PHASE9-BOOT.md](docs/PHASE9-BOOT.md).
 

@@ -1,0 +1,60 @@
+#!/bin/bash
+# cgpt mock. Enough for the diagnostic paths:
+#   cgpt show <disk>                     -> a fake table
+#   cgpt show -i N -t <disk>             -> the type GUID of partition N
+#   cgpt show -i N -u <disk>             -> a stable UUID for N
+#   cgpt show -i N -P|-S|-T <disk>       -> attribute values
+#   cgpt add ...                         -> recorded, not applied
+#
+# The type GUID per partition comes from MOCK_GPT_TYPES ("1:kernel,2:root").
+types="${MOCK_GPT_TYPES:-1:kernel,2:root,3:root,4:kernel,5:root,12:efi}"
+KERNEL_GUID=fe3a2a5d-4f32-41a7-b725-accc3285a309
+ROOT_GUID=3cb8e202-3b7e-47dd-8a3c-7ff2a13cfcec
+type_of() {
+  local n="$1" pair
+  for pair in ${types//,/ }; do
+    case "$pair" in "$n":*) printf '%s' "${pair#*:}"; return 0 ;; esac
+  done
+  printf 'unknown'
+}
+if [[ "${1:-}" == "show" ]]; then
+  shift
+  idx=""; attr=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -i) idx="${2:-}"; shift 2 ;;
+      -t|-u|-l|-P|-S|-T) attr="$1"; shift ;;
+      *) shift ;;
+    esac
+  done
+  if [[ -z "$idx" ]]; then
+    if [[ "${MOCK_NO_TABLE:-0}" == 1 ]]; then exit 1; fi
+    printf '    PMBR     size 1\n'
+    printf '    GPT      size 1\n'
+    for n in $(printf '%s' "$types" | tr ',' ' ' | cut -d: -f1); do
+      printf '    %s        %-8s %s\n' "$n" "$(type_of "$n")" "0x1000"
+    done
+    exit 0
+  fi
+  case "$attr" in
+    -t) t="$(type_of "$idx")"
+        case "$t" in
+          kernel) printf '%s\n' "$KERNEL_GUID" ;;
+          root)   printf '%s\n' "$ROOT_GUID" ;;
+          efi)    printf 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b\n' ;;
+          *)      printf '%s\n' "${MOCK_UNKNOWN_GUID:-deadbeef-0000-0000-0000-000000000000}" ;;
+        esac ;;
+    -u) printf '11111111-2222-3333-4444-55555555555%s\n' "$idx" ;;
+    -l) printf 'P%s\n' "$idx" ;;
+    -P) printf '15\n' ;;
+    -S) printf '1\n' ;;
+    -T) printf '1\n' ;;
+    *)  exit 0 ;;
+  esac
+  exit 0
+fi
+if [[ "${1:-}" == "add" ]]; then
+  printf '%s\n' "$*" >> "${MOCK_CGPT_LOG:-/dev/null}"
+  exit 0
+fi
+exit 1

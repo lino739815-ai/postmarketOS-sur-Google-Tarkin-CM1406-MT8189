@@ -108,7 +108,12 @@ jobs:
           # The installer rewrites internal storage. It must never be reachable
           # from automation. This is asserted by the test suite too; repeated
           # here because it is the one mistake with no recovery.
-          if awk '/^ *(-|run:)/' .github/workflows/*.yml | grep -q 'install-emmc\.sh'; then
+          # Matches an INVOCATION (bash/sh/source + the path), not a mention:
+          # this step's own message names the file, and so do the artefact path
+          # lists further down. Comments are stripped first, so a line that
+          # merely explains the rule cannot trip it.
+          if sed 's/[[:space:]]*#.*$//' .github/workflows/*.yml \
+               | grep -nE '(^|[;&|(]|[[:space:]])(sudo[[:space:]]+)?(bash|sh|source|\.)[[:space:]]+[^ ]*install-emmc\.sh'; then
             echo "::error::a workflow step invokes install/install-emmc.sh"; exit 1
           fi
           echo "install/install-emmc.sh is not reachable from CI"
@@ -438,6 +443,34 @@ jobs:
           ls -l dist/input || true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: the on-device path is not simulated here
+        run: |
+          set -euo pipefail
+          # Phase 12 moved kernel acquisition onto the Chromebook: the installer
+          # reads the running ChromeOS kernel from its own partition, repacks it
+          # with --flags 0 and signs it with /usr/share/vboot/devkeys.
+          #
+          # This runner has none of that -- no ChromeOS kernel partition, no
+          # depthcharge, no devkeys -- so there is nothing here to run and
+          # nothing here to fake. Everything below this step operates on a blob
+          # someone supplied, and refuses to build an image without one.
+          #
+          # The one thing this job must never do is invoke the eMMC installer:
+          # it writes to an internal disk, and that is a decision for a person
+          # at a keyboard on the machine, not for a container. A test asserts it
+          # (tests/test-structure.sh, "CI never simulates the Chromebook").
+          for f in scripts/lib-kernel-recovery.sh \
+                   scripts/chromeos/extract-kernel.sh \
+                   scripts/chromeos/repack-kernel.sh \
+                   scripts/chromeos/inspect-fit.sh \
+                   scripts/chromeos/fdt.awk \
+                   install/install-usb.sh; do
+            test -s "$f" || { echo "::error::missing $f"; exit 1; }
+          done
+          echo "on-device scripts are present and are not exercised here."
+          echo "The kernel is acquired on the Chromebook; see docs/INSTALLATION-SANS-PC.md."
+          echo "Never invoked from CI: install/install-emmc.sh (writes an internal disk)."
 
       - name: require a real, verifiable kernel partition
         run: |

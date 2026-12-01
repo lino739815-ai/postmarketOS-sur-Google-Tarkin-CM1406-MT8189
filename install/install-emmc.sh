@@ -46,6 +46,10 @@ REPO_ROOT="$(dirname "$HERE")"
 . "$REPO_ROOT/scripts/lib-target.sh"
 # shellcheck source=../scripts/lib-modules.sh
 . "$REPO_ROOT/scripts/lib-modules.sh"
+# shellcheck source=../scripts/lib-chromeos.sh
+. "$REPO_ROOT/scripts/lib-chromeos.sh"
+# shellcheck source=../scripts/lib-kernel-recovery.sh
+. "$REPO_ROOT/scripts/lib-kernel-recovery.sh"
 
 DRY_RUN=0
 TARGET=""
@@ -520,17 +524,15 @@ dd if="$src_part1" of="$part1" bs=1M conv=fsync status=none \
 # close. There is no --allow-unsigned here and there must never be one: a test
 # image belongs on a stick, not on the internal disk.
 {
+  # One verifier, shared with the USB installer, the recovery script and the
+  # diagnostics: scripts/lib-kernel-recovery.sh. The eMMC must get exactly the
+  # format the USB path validated -- a vboot2 kernel partition, not a bare
+  # Image -- and there is no --allow-unsigned here and never will be. A test
+  # image belongs on a stick, not on the internal disk.
   tmpk="$(mktemp)"; dd if="$part1" of="$tmpk" bs=1M count=64 status=none
-  VB="$HERE/../scripts/vboot/vboot_kernel.py"
-  blob_ok=0
-  if command -v futility >/dev/null 2>&1; then
-    futility vbutil_kernel --verify "$tmpk" >/dev/null 2>&1 && blob_ok=1
-  fi
-  if (( ! blob_ok )) && [[ -f "$VB" ]]; then
-    python3 "$VB" verify "$tmpk" --min-size 1048576 >/tmp/tarkin-emmc-vboot.log 2>&1 && blob_ok=1
-  fi
-  if (( ! blob_ok )); then
-    sed 's/^/          /' /tmp/tarkin-emmc-vboot.log 2>/dev/null | grep -E 'FAIL|\[-\]' | head -3 >&2 || true
+  VBOOT_MIN_SIZE=1
+  if ! tarkin_verify_kernel "$tmpk"; then
+    printf '%s\n' "$RC_MSG" | grep -E 'FAIL|\[-\]' | head -3 >&2 || true
     rm -f "$tmpk"
     die "the kernel on $part1 is not a valid vboot2 kernel partition. Do not reboot: the eMMC is unbootable (docs/EMMC_RECOVERY.md)."
   fi
@@ -540,19 +542,9 @@ dd if="$src_part1" of="$part1" bs=1M conv=fsync status=none \
   # the eMMC the root has to be found with PARTNROFF=1, because the root is
   # "the partition after me" and this script puts it there. A blob built for a
   # fixed root= (or root=/dev/sda2 from an older layout) boots the stick's
-  # root, or nothing. This is the difference between an install that works and
+  # root, or nothing. That is the difference between an install that works and
   # one that looks finished and hangs at boot, so it is checked, not assumed.
-  # The command line is read with whichever tool verified the blob, so this
-  # works on a system without futility too.
-  blob_cmdline=""
-  if command -v futility >/dev/null 2>&1; then
-    blob_cmdline="$(futility vbutil_kernel --verify "$tmpk" --verbose 2>/dev/null \
-      | awk '/Kernel command line/ { getline; sub(/^[ \t]+/, ""); print; exit }')"
-  fi
-  if [[ -z "$blob_cmdline" && -f "$VB" ]]; then
-    blob_cmdline="$(python3 "$VB" verify "$tmpk" 2>/dev/null \
-      | awk '/command line:/ { sub(/^.*command line: */, ""); print; exit }')"
-  fi
+  blob_cmdline="$(tarkin_kernel_cmdline "$tmpk" 2>/dev/null || true)"
   rm -f "$tmpk"
   if grep -q 'PARTNROFF=1' <<<"$blob_cmdline"; then
     say "   [ok]   the kernel command line finds the root with PARTNROFF=1"

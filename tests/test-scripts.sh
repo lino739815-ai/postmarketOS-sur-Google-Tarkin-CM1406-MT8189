@@ -151,9 +151,18 @@ test_set_cmdline_show_only() {
 test_no_write_to_internal_in_any_script() {
   local f rc=0
   while IFS= read -r f; do
-    # a literal write to the internal disk would be a catastrophic bug
-    if grep -nE '(dd|mkfs[^ ]*|wipefs).*(/dev/mmcblk[0-9]|/dev/nvme)' "$f" >/dev/null 2>&1; then
+    # A literal write to the internal disk would be a catastrophic bug. The
+    # direction matters: `dd if=/dev/mmcblk0p2 of=stock.bin` READS the kernel
+    # (which phase 12's recovery does, and must be able to do), while
+    # `dd of=/dev/mmcblk0` writes. So the match is on of=, not on the device
+    # appearing anywhere in the line.
+    if grep -nE '(dd[^|;]*of=|mkfs[^ ]*|wipefs[^|;]*)[[:space:]]*(/dev/)?(mmcblk[0-9]|nvme)' "$f" >/dev/null 2>&1; then
       echo "${f#"$ROOT"/} writes to an internal disk path"; rc=1
+    fi
+    # `->` in a comment is an arrow, not a redirect; comments are not code.
+    if grep -nE '(^|[^-])>[[:space:]]*/dev/(mmcblk|nvme)' "$f" 2>/dev/null \
+         | grep -vE ':[0-9]+:[[:space:]]*#' >/dev/null; then
+      echo "${f#"$ROOT"/} redirects into an internal disk path"; rc=1
     fi
   done < <(find "$ROOT" -name '*.sh' -not -path '*/.git/*' -not -path "$ROOT/tests/*")
   return $rc

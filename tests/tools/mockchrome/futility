@@ -1,0 +1,75 @@
+#!/bin/bash
+# futility mock: models the only two subcommands the project uses.
+#
+#   futility vbutil_kernel --repack OUT --oldblob STOCK --keyblock KB
+#                          --signprivate SK --config CFG --flags N
+#   futility vbutil_kernel --verify BLOB [--verbose]
+#
+# The repack is NOT a real vboot signature -- it cannot be, without a vboot
+# implementation. It copies the oldblob and records the config and flags in a
+# sidecar, so tests can check WHAT WAS ASKED FOR (flags, cmdline, keys) and can
+# exercise every failure path. Tests that need a genuinely signed partition use
+# the real one in tests/test-phase11-vboot.sh, which builds it with the Phase 11
+# signer; this mock is only for control flow.
+#
+# Failure injection:
+#   MOCK_FUTILITY_REPACK_FAIL=1   repack exits 1
+#   MOCK_FUTILITY_VERIFY_FAIL=1   verify rejects
+#   MOCK_FUTILITY_IGNORE_CMD=1    repack writes the oldblob's config, not the new
+#   MOCK_FUTILITY_DROP_BODY=1     repack writes an empty body
+set -u
+[[ "${1:-}" == "vbutil_kernel" ]] || { echo "mock futility: only vbutil_kernel" >&2; exit 1; }
+shift
+mode=""; out=""; old=""; kb=""; sk=""; cfg=""; flags=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --repack) mode=repack; out="$2"; shift 2 ;;
+    --verify) mode=verify; out="$2"; shift 2 ;;
+    --oldblob) old="$2"; shift 2 ;;
+    --keyblock) kb="$2"; shift 2 ;;
+    --signprivate) sk="$2"; shift 2 ;;
+    --config) cfg="$2"; shift 2 ;;
+    --flags) flags="$2"; shift 2 ;;
+    --verbose) shift ;;
+    *) shift ;;
+  esac
+done
+if [[ "$mode" == repack ]]; then
+  [[ "${MOCK_FUTILITY_REPACK_FAIL:-0}" == 1 ]] && { echo "mock: repack failed" >&2; exit 1; }
+  [[ -r "$old" ]] || { echo "mock: no oldblob $old" >&2; exit 1; }
+  [[ -r "$kb" ]] || { echo "mock: no keyblock $kb" >&2; exit 1; }
+  [[ -r "$sk" ]] || { echo "mock: no signing key $sk" >&2; exit 1; }
+  if [[ "${MOCK_FUTILITY_DROP_BODY:-0}" == 1 ]]; then
+    : > "$out"
+  else
+    cp "$old" "$out"
+  fi
+  # Record what was requested next to the output, for assertions.
+  {
+    echo "flags=$flags"
+    echo "keyblock=$kb"
+    echo "signprivate=$sk"
+    if [[ "${MOCK_FUTILITY_IGNORE_CMD:-0}" == 1 ]]; then
+      echo "cmdline=(ignored)"
+    else
+      echo "cmdline=$(cat "$cfg" 2>/dev/null)"
+    fi
+  } > "$out.meta"
+  exit 0
+fi
+if [[ "$mode" == verify ]]; then
+  [[ "${MOCK_FUTILITY_VERIFY_FAIL:-0}" == 1 ]] && { echo "mock: signature invalid" >&2; exit 1; }
+  [[ -s "$out" ]] || { echo "mock: empty blob" >&2; exit 1; }
+  meta="$out.meta"
+  if [[ -f "$meta" ]]; then
+    cl="$(sed -n 's/^cmdline=//p' "$meta")"
+    echo "Kernel command line:"
+    echo "  $cl"
+    echo "Body verification succeeded."
+    echo "Flags:      $(sed -n 's/^flags=//p' "$meta")"
+  else
+    echo "Body verification succeeded."
+  fi
+  exit 0
+fi
+exit 1

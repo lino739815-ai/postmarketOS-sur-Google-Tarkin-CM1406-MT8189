@@ -19,8 +19,11 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib-chromeos.sh
 . "$HERE/lib-chromeos.sh"
+# shellcheck source=lib-kernel-recovery.sh
+. "$HERE/lib-kernel-recovery.sh"
 
-CMDLINE='console= loglevel=7 init=/sbin/init root=PARTUUID=%U/PARTNROFF=1 rootwait rw noinitrd net.ifnames=0 lsm=capability,landlock,yama,bpf cpuidle.governor=teo irqchip.gicv3_pseudo_nmi=1'
+# The one definition, in scripts/lib-kernel-recovery.sh.
+CMDLINE="$TARKIN_DEFAULT_CMDLINE"
 KB=/usr/share/vboot/devkeys/kernel.keyblock
 SK=/usr/share/vboot/devkeys/kernel_data_key.vbprivk
 KVER="$(uname -r)"
@@ -79,9 +82,13 @@ dd if="$running_kern" of="$tmp/stock.bin" bs=1M status=none
 printf '%s\n' "$CMDLINE" > "$tmp/cmdline"
 
 echo "-- Re-signing it with the developer keys (flags 0)"
-futility vbutil_kernel --repack "$tmp/kernel.bin" --oldblob "$tmp/stock.bin" \
-  --keyblock "$KB" --signprivate "$SK" --config "$tmp/cmdline" --flags 0
-futility vbutil_kernel --verify "$tmp/kernel.bin" >/dev/null || die "The re-signed kernel does not verify."
+# The repack and its verification live in scripts/lib-kernel-recovery.sh, so
+# there is one definition of what a bootable kernel partition is (flags 0 there:
+# 0x1 freezes this board).
+tarkin_repack_kernel "$tmp/stock.bin" "$tmp/kernel.bin" "$CMDLINE" >/dev/null \
+  || die "The re-signed kernel does not verify: $(rc_last)"
+VBOOT_MIN_SIZE=1 tarkin_verify_kernel "$tmp/kernel.bin" \
+  || die "The re-signed kernel does not verify: $(rc_last)"
 
 echo "-- Writing it to $part1"
 dd if="$tmp/kernel.bin" of="$part1" bs=1M conv=fsync status=none
@@ -89,7 +96,8 @@ sync
 dd if="$part1" of="$tmp/readback.bin" bs=1M count=$(( ($(stat -c %s "$tmp/kernel.bin") + 1048575) / 1048576 )) status=none
 head -c "$(stat -c %s "$tmp/kernel.bin")" "$tmp/readback.bin" > "$tmp/readback.trim"
 cmp -s "$tmp/readback.trim" "$tmp/kernel.bin" || die "Read-back differs: try another USB port or stick."
-futility vbutil_kernel --verify "$tmp/readback.trim" >/dev/null || die "The kernel on $part1 does not verify."
+VBOOT_MIN_SIZE=1 tarkin_verify_kernel "$tmp/readback.trim" \
+  || die "The kernel on $part1 does not verify: $RC_MSG"
 cgpt add -i 1 -S 1 -T 1 -P 15 "$DEV"
 echo "   kernel written, verified and marked successful."
 

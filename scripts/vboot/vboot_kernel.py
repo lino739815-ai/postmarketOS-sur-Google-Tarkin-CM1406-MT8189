@@ -76,9 +76,25 @@ def report(kp, path, verified_with, expect_flags, min_size):
         problems.append("the command line uses PARTNROFF without a PARTUUID "
                         "to be relative to")
 
+    # The payload the firmware hands over is one of two things, and depthcharge
+    # accepts both:
+    #
+    #   a bare arm64 Image   -- the magic at offset 56 identifies it;
+    #   a FIT (device tree)  -- the magic 0xd00dfeed at offset 0 identifies it,
+    #                           and the kernel Image is one of its image nodes.
+    #
+    # The FIT case is the one that matters on a CM1406: the stock ChromeOS
+    # kernel partition carries the kernel AND the board device tree AND the
+    # overlays inside a FIT. An earlier version of this check demanded the
+    # offset-56 magic unconditionally, which rejected every real ChromeOS kernel
+    # partition. That was found by running the check against a FIT with the
+    # Tarkin DTB in it (tests/test-phase12-recovery.sh), not by reading the code.
     kernel = kp.blob.kernel
+    is_fit = len(kernel) >= 4 and kernel[0:4] == b"\xd0\x0d\xfe\xed"
     if len(kernel) < 64:
         problems.append("the kernel in the blob is %d bytes" % len(kernel))
+    elif is_fit:
+        pass
     else:
         if kernel[56:60] != b"ARM\x64":
             problems.append(
@@ -141,8 +157,12 @@ def cmd_verify(args):
              kp.preamble.body_load_address, kp.preamble.flags))
     print("[ok]   kernel blob: %d bytes (kernel %d, bootloader %d)"
           % (kp.blob.size, len(kp.blob.kernel), kp.blob.bootloader_size))
-    print("[ok]   kernel: arm64 Image magic at offset 56, %d bytes"
-          % len(kp.blob.kernel))
+    if kp.blob.kernel[0:4] == b"\xd0\x0d\xfe\xed":
+        print("[ok]   kernel: FIT (device tree blob), %d bytes; the kernel Image "
+              "is one of its image nodes" % len(kp.blob.kernel))
+    else:
+        print("[ok]   kernel: arm64 image magic at offset 56, %d bytes"
+              % len(kp.blob.kernel))
     print("[ok]   command line: %s" % (cmdline or "(empty)"))
     if args.key:
         print("[ok]   keyblock signature verified against %s" % args.key)
