@@ -34,7 +34,10 @@ t_run() {
     return 0
   fi
   rm -f "$TMP/.failed"
-  if "$@" 2>"$TMP/err" && [[ ! -e "$TMP/.failed" ]]; then
+  # Both streams: fail() prints its reason to stdout, and stderr carries the
+  # errors from the commands a test runs. Capturing only stderr gave an empty
+  # reason for every failure, which is a diagnosis with the diagnosis removed.
+  if "$@" >"$TMP/err" 2>&1 && [[ ! -e "$TMP/.failed" ]]; then
     PASS=$((PASS + 1)); printf '  %-56s ok\n' "$name"
   else
     FAIL=$((FAIL + 1)); printf '  %-56s FAILED\n' "$name"
