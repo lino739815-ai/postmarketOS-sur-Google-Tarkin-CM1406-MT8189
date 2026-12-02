@@ -83,7 +83,8 @@ t_run() {
     # usually "the installer refused for a different reason than expected", and
     # that reason is in the installer's own first line, not in the assertion.
     printf 'SAID|%s|%s\n' "$name" \
-      "$(grep -E '^\[-\]|^== |^! ' "$TMP/err" | head -4 | tr '\n' ' ' | cut -c1-400)"
+      "$(grep -E '^\[-\]|^== |^! |^Exit code|^Error on line|^Stages' "$TMP/err" \
+           | head -5 | tr '\n' ' ' | cut -c1-500)"
   fi
 }
 fail() { echo "$*"; : > "$TMP/.failed"; return 1; }
@@ -167,8 +168,15 @@ setup_machine() {
   # signed it, so the installer's own verification succeeds for the right
   # reason rather than because verification was skipped.
   rm -rf "$W/keys"
+  # A fixture that cannot be built must stop the suite, not quietly leave the
+  # tests to run against a missing kernel. That is what happened in CI: every
+  # test that expects the installer to make progress failed at the kernel stage,
+  # while every test that expects a REFUSAL passed for the wrong reason, and the
+  # suite looked like eight installer bugs instead of one missing fixture.
   make_signed_stock "$W/kern.bin" "$W/keys" "$W/mksigned.log" \
-    || { echo "fixture: could not build the signed kernel"; return 1; }
+    || { SKIP_REASON="the signed-kernel fixture could not be built: $(tail -4 "$W/mksigned.log" 2>/dev/null | tr '\n' ' ')"
+         fail "fixture: could not build the signed kernel: $(tail -4 "$W/mksigned.log" 2>/dev/null)"
+         SKIP_ALL=1; return 1; }
   # The kernel partition lives at the path a CM1406 uses for it. A symlink, not
   # a copy: the installer reads it once and the fixture must not be duplicated
   # (a stale copy is how a test passes on the previous test's data).
@@ -377,7 +385,7 @@ set_kernel_body() {
 # These run against the real recovery library through the installer's own
 # stage 4. Each is a separate failure mode the user can hit on the machine.
 test_extraction_failure_stops_before_the_write() {
-  setup_machine
+  setup_machine || return 1
   # rootdev reports a root partition whose kernel partition does not exist: the
   # extract fails, which is exactly what happens on a Chromebook whose kernel
   # partition layout is not what we expect.
@@ -406,7 +414,7 @@ test_fit_without_the_tarkin_dtb_is_refused() {
   # the format is fine, the repack succeeds; the stick would boot to a black
   # screen. This is the case the payload gate exists for, and nothing before it
   # catches it.
-  setup_machine
+  setup_machine || return 1
   set_kernel_body no-dtb || return 1
   local out rc
   out="$(run_install /dev/sda)"; rc=$?
@@ -422,7 +430,7 @@ test_fit_without_the_tarkin_dtb_is_refused() {
 test_a_bare_image_is_refused_before_the_write() {
   # The other shape of "wrong payload": a signed blob whose body is a bare arm64
   # Image rather than a FIT. It cannot boot this board either.
-  setup_machine
+  setup_machine || return 1
   set_kernel_body bare || return 1
   local out rc
   out="$(run_install /dev/sda)"; rc=$?
@@ -434,7 +442,7 @@ test_a_bare_image_is_refused_before_the_write() {
 }
 
 test_signing_failure_stops_before_the_write() {
-  setup_machine
+  setup_machine || return 1
   # A machine with the devkeys removed: ChromeOS builds without them exist, and
   # then no stick can be made here at all.
   rm -f "$W/keys/kernel_data_key.vbprivk"
@@ -448,7 +456,7 @@ test_signing_failure_stops_before_the_write() {
 }
 
 test_missing_utility_stops_before_the_write() {
-  setup_machine
+  setup_machine || return 1
   # Remove futility from the mock bin: the preflight must catch it.
   rm -f "$W/bin/futility"
   local out rc
@@ -461,7 +469,7 @@ test_missing_utility_stops_before_the_write() {
 }
 
 test_unsupported_chromebook_is_refused() {
-  setup_machine
+  setup_machine || return 1
   printf 'google,kukui\0mediatek,mt8183\0' > "$W/dt/compatible"
   local out rc
   out="$(run_install /dev/sda)"; rc=$?
@@ -473,7 +481,7 @@ test_unsupported_chromebook_is_refused() {
 }
 
 test_running_from_the_target_is_refused() {
-  setup_machine
+  setup_machine || return 1
   # A stick you booted from: rootdev says the root partition is sda3, which is
   # the ChromeOS layout (p2 kernel, p3 root) on a USB disk. That is deliberately
   # a realistic layout, so the refusal has to come from the target rules and not
@@ -513,7 +521,7 @@ test_a_mounted_stick_is_unmounted_first() {
   # run must either unmount it and then proceed, or stop; in both cases the
   # mount must be gone before any write, and if it cannot be released the run
   # must stop with a message that names what holds it.
-  setup_machine
+  setup_machine || return 1
   local mm out rc
   mm="$(cat "$W/fs/sys/block/sda/sda1/dev")"
   fake_sysfs_mount "$W/fs" "${mm% *}:${mm#* }" "/media/STICK"
@@ -538,7 +546,7 @@ test_a_mounted_stick_is_unmounted_first() {
 }
 
 test_cancellation_before_the_confirmation_writes_nothing() {
-  setup_machine
+  setup_machine || return 1
   local out rc
   # No CONFIRM_ERASE, and the answer is not the device path.
   out="$(sudo -n env PATH="$W/bin:$PATH" TARKIN_VBOOT_REPO="$ROOT" TARKIN_SYS="$W/fs/sys" TARKIN_PROC="$W/fs/proc" \
@@ -565,7 +573,7 @@ test_the_emmc_is_refused_in_every_mode() {
   # counts as a legal target.
   local mode out rc
   for mode in "" "--dry-run" "--resume" "--fresh" "--select-only" "--yes"; do
-    setup_machine
+    setup_machine || return 1
     # shellcheck disable=SC2086
     out="$(run_install $mode /dev/mmcblk0)"; rc=$?
     (( rc != 0 )) || { fail "mode '$mode' accepted the internal eMMC"; return 1; }
@@ -579,7 +587,7 @@ test_the_emmc_is_refused_in_every_mode() {
 test_dry_run_writes_nothing() {
   # A dry run goes through the chooser, the preflight and the kernel stage, and
   # must stop before the first write. The recorder is the proof.
-  setup_machine
+  setup_machine || return 1
   local out rc
   out="$(run_install --dry-run /dev/sda)"; rc=$?
   wrote_stick && { fail "the dry run wrote to the stick: $(cat "$W/rec/calls" | head -3)"; return 1; }
@@ -610,7 +618,7 @@ make_partition_nodes() {
 }
 
 test_a_failed_kernel_write_says_the_stick_is_half_written() {
-  setup_machine
+  setup_machine || return 1
   make_partition_nodes
   # dd is stubbed to fail for the kernel write only: writing to /dev/sda1.
   # Everything else about the run is normal.
@@ -646,7 +654,7 @@ DD
 }
 
 test_a_failed_final_verification_is_reported() {
-  setup_machine
+  setup_machine || return 1
   make_partition_nodes
   # The write succeeds but the read-back differs: the classic flaky-stick case.
   rm -f "$W/bin/dd"
@@ -684,7 +692,7 @@ test_an_interrupted_run_leaves_an_honest_report() {
   # SIGTERM during the write, the way a shutdown or a closed lid arrives. The
   # requirement is a report, a non-zero exit and no claim of success -- not a
   # clean stick, which is impossible once partitioning has started.
-  setup_machine
+  setup_machine || return 1
   make_partition_nodes
   # dd that stalls on the kernel write, so the signal lands mid-write.
   rm -f "$W/bin/dd"
