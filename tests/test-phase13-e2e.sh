@@ -160,8 +160,20 @@ setup_machine() {
   # The running system's module and firmware trees, as fixtures. A CM1406 has
   # /lib/modules/6.6.147 and a populated /lib/firmware; this sandbox has neither,
   # and the installer legitimately refuses to build a stick without drivers.
-  mkdir -p "$W/lib/modules/6.1.158+/kernel/drivers/net" "$W/lib/firmware/mediatek"
-  printf 'fake module\0' > "$W/lib/modules/6.1.158+/kernel/drivers/net/fake.ko"
+  # The version must be THE RUNNING ONE, not a literal. This fixture used to
+  # hardcode 6.1.158+ -- the version of the machine it was written on -- so it
+  # passed there and failed everywhere else: on the CI runner (7.0.0-1020-azure)
+  # the preflight looked for lib/modules/$(uname -r), found nothing, and every
+  # test that needed the installer to make progress failed on a missing fixture
+  # while every test that expected a refusal passed for the wrong reason.
+  KVER="$(uname -r)"
+  [[ -n "$KVER" ]] || { fail "fixture: cannot determine the running kernel version"; SKIP_ALL=1; return 1; }
+  mkdir -p "$W/lib/modules/$KVER/kernel/drivers/net" "$W/lib/firmware/mediatek"
+  printf 'fake module\0' > "$W/lib/modules/$KVER/kernel/drivers/net/fake.ko"
+  # Assert it, rather than trusting the mkdir: a fixture that silently makes the
+  # wrong directory is how the hardcoded version survived this long.
+  [[ -d "$W/lib/modules/$KVER" ]] \
+    || { fail "fixture: lib/modules/$KVER was not created"; SKIP_ALL=1; return 1; }
   printf 'fake firmware' > "$W/lib/firmware/mediatek/fake.bin"
 
   mkdir -p "$W/dt"
