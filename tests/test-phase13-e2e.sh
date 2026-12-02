@@ -45,16 +45,25 @@ SKIP_ALL=0
 INSTALLER="$ROOT/install/install-usb.sh"
 MOCK="$HERE/tools/mockchrome"
 
-PASS=0; FAIL=0
+PASS=0; FAIL=0; SKIPPED=0
+SKIP_ALL=0
+SKIP_REASON=""
 t_run() {
   local name="$1"; shift
-  if (( SKIP_ALL )); then printf '  %-56s SKIPPED (cannot write /dev)\n' "$name"; return 0; fi
+  if (( SKIP_ALL )); then printf '  %-56s SKIPPED (%s)\n' "$name" "${SKIP_REASON:-cannot write /dev}"; return 0; fi
   # Every test gets its own stick file: a leftover from the previous test is
   # how a suite starts passing on what the last one wrote.
   sudo -n rm -f /dev/sda 2>/dev/null || true
   rm -f "$TMP/.failed"
   if "$@" 2>"$TMP/err" && [[ ! -e "$TMP/.failed" ]]; then
     PASS=$((PASS + 1)); printf '  %-56s ok\n' "$name"
+  elif (( SKIP_ALL )); then
+    # The fixture could not be built (no writable /dev, no space, no sudo), so
+    # this test never ran. Reporting it as a failure would be blaming the
+    # installer for the machine, and reporting it as a pass would be inventing
+    # evidence. It is neither.
+    SKIPPED=$((SKIPPED + 1))
+    printf '  %-56s SKIPPED (%s)\n' "$name" "${SKIP_REASON:-fixture unavailable}"
   else
     FAIL=$((FAIL + 1)); printf '  %-56s FAILED\n' "$name"
     sed 's/^/      /' "$TMP/err" | head -20
@@ -100,6 +109,7 @@ setup_machine() {
   # writes anything, and a 0-byte fixture would be rejected as too small.
   if ! truncate -s 16000000000 "$W/stick/sda" 2>/dev/null; then
     fail "fixture: could not create the stick file (no space?)"
+    SKIP_REASON="no space for a 16 GB sparse stick file"
     SKIP_ALL=1
     return 0
   fi
@@ -107,8 +117,17 @@ setup_machine() {
   # makes the installer refuse with "too small", and a test would then "pass"
   # while exercising nothing.
   [[ "$(stat -c %s "$W/stick/sda")" == 16000000000 ]] \
-    || { fail "fixture: the stick file is $(stat -c %s "$W/stick/sda" 2>&1) bytes, not 16 GB"; SKIP_ALL=1; return 0; }
+    || { fail "fixture: the stick file is $(stat -c %s "$W/stick/sda" 2>&1) bytes, not 16 GB"
+         SKIP_REASON="the 16 GB stick file is the wrong size"; SKIP_ALL=1; return 0; }
+  # A runner without passwordless sudo, or with a read-only /dev, cannot host
+  # this fixture at all. Say which, so a skipped suite is diagnosable.
+  if ! sudo -n true 2>/dev/null; then
+    SKIP_REASON="no passwordless sudo"
+    SKIP_ALL=1
+    return 0
+  fi
   if ! sudo -n ln -sf "$W/stick/sda" /dev/sda 2>/dev/null; then
+    SKIP_REASON="cannot write /dev/sda"
     SKIP_ALL=1
     return 0
   fi
@@ -696,6 +715,19 @@ DD
 # Report the results
 # ---------------------------------------------------------------------------
 echo "== phase 13: the installer, end to end against a mock Chromebook"
+
+# The fixture needs passwordless sudo and a writable /dev. Establish that ONCE,
+# before any test, so the diagnosis is one line rather than one per test, and so
+# no test can start against half a machine.
+if ! sudo -n true 2>/dev/null; then
+  SKIP_REASON="no passwordless sudo"
+  SKIP_ALL=1
+elif ! { sudo -n touch /dev/.tarkin-e2e-probe && sudo -n rm -f /dev/.tarkin-e2e-probe; } 2>/dev/null; then
+  SKIP_REASON="cannot write /dev"
+  SKIP_ALL=1
+fi
+(( SKIP_ALL )) && echo "   the mock Chromebook cannot be built here: $SKIP_REASON"
+
 t_run "kernel extraction failure stops the run"       test_extraction_failure_stops_before_the_write
 t_run "a FIT without the Tarkin DTB is refused"        test_fit_without_the_tarkin_dtb_is_refused
 t_run "a bare Image is refused before the write"      test_a_bare_image_is_refused_before_the_write
@@ -712,5 +744,13 @@ t_run "a dry run writes nothing"                      test_dry_run_writes_nothin
 t_run "cancelling writes nothing"                      test_cancellation_before_the_confirmation_writes_nothing
 
 echo
-echo "== $((PASS + FAIL)) test(s): $PASS passed, $FAIL failed"
-[[ $FAIL -eq 0 ]]
+if (( SKIPPED )); then
+  echo "== $((PASS + FAIL + SKIPPED)) test(s): $PASS passed, $FAIL failed, $SKIPPED skipped"
+else
+  echo "== $((PASS + FAIL)) test(s): $PASS passed, $FAIL failed"
+fi
+(( FAIL == 0 )) || exit 1
+# Nothing ran: the machine cannot host the fixture. 77 is "skipped" to
+# run-all.sh, and must never be read as a green run.
+(( PASS > 0 )) || exit 77
+exit 0

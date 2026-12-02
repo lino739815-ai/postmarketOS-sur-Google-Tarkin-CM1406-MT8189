@@ -77,7 +77,22 @@ jobs:
           fi
 
       - name: offline test suite
-        run: bash tests/run-all.sh -v
+        # The failing test is echoed to stdout, and also raised as an annotation:
+        # a red run whose log cannot be downloaded is a red run nobody can act
+        # on, and that has already cost this project a debugging session.
+        run: |
+          set +e
+          bash tests/run-all.sh -v > /tmp/suite.log 2>&1
+          rc=$?
+          tail -400 /tmp/suite.log
+          if (( rc != 0 )); then
+            grep -E 'FAILED|== FAILED|\[-\]' /tmp/suite.log | head -40 | \
+              sed 's/%/%25/g; s/\r//g' | while IFS= read -r line; do
+                echo "::error::$line"
+              done
+            echo "::error::the offline suite failed (exit $rc); the failing lines are above"
+          fi
+          exit $rc
 
       - name: the build suite again, as root
         run: |
