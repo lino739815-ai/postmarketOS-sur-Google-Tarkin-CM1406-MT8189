@@ -101,14 +101,20 @@ jobs:
             # verdict: the test names, the reasons printed under a FAILED name,
             # and the fixture/skip diagnostics. Raising the first 45 lines would
             # stop inside a list of passing tests, which is what happened before.
-            # The whole failing output, in chunks. Not a grep: a filter has
-            # twice now annotated the verdict while dropping the diagnosis,
-            # because the useful line was the one nobody thought to keep. The
-            # block is a few kilobytes, and a chunked annotation carries all of
-            # it through an API that can be reached -- which the job log cannot,
-            # from some environments.
-            tr '\r' ' ' < /tmp/failed.log | sed 's/%/%25/g' | fold -w 900 | \
-              awk 'NF {print "::error::" $0}' | head -40
+            # One annotation per failing test, built by the suite itself: the
+            # test's name and the first line of its reason. Annotations are
+            # capped at about 7 per step, and dumping the failing block spends
+            # that budget on passing tests -- three attempts at a filter all did
+            # exactly that. FAILURE|name|reason is one line, so it fits.
+            grep '^FAILURE|' /tmp/failed.log | head -20 | \
+              while IFS='|' read -r _ name reason; do
+                esc="${name//'%'/'%25'} -- ${reason//'%'/'%25'}"
+                echo "::error::$esc"
+              done
+            # Anything the suites did not label (a fixture that died, a crash)
+            # still needs to be visible, so keep the last few raw lines too.
+            tail -3 /tmp/failed.log | tr '\r' ' ' | sed 's/%/%25/g' | \
+              while IFS= read -r line; do [[ -n "$line" ]] && echo "::error::$line"; done
             echo "::error::the offline suite failed (exit $rc)"
             echo
             echo "################ full failing output ################"

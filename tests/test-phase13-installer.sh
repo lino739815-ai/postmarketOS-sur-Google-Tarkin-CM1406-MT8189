@@ -39,6 +39,8 @@ t_run() {
   else
     FAIL=$((FAIL + 1)); printf '  %-56s FAILED\n' "$name"
     sed 's/^/      /' "$TMP/err" | head -14
+    printf 'FAILURE|%s|%s\n' "$name" \
+      "$(tr '\n' ' ' < "$TMP/err" | cut -c1-300)"
   fi
 }
 fail() { echo "$*"; : > "$TMP/.failed"; return 1; }
