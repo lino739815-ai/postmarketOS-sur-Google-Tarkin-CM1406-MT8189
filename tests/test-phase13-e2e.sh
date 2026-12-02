@@ -59,6 +59,12 @@ t_run() {
   # how a suite starts passing on what the last one wrote.
   sudo -n rm -f /dev/sda 2>/dev/null || true
   rm -f "$TMP/.failed"
+  # What the installer says, kept separately: a test captures it with $(...),
+  # so it never reaches this file's stdout and a failure would report only the
+  # assertion, never the installer's own reason.
+  LAST_INSTALL_OUT="$TMP/last.out"
+  : > "$LAST_INSTALL_OUT"
+  export LAST_INSTALL_OUT
   # Both streams: fail() prints its reason to stdout, and stderr carries the
   # errors from the commands a test runs. Capturing only stderr gave an empty
   # reason for every failure, which is a diagnosis with the diagnosis removed.
@@ -83,8 +89,8 @@ t_run() {
     # usually "the installer refused for a different reason than expected", and
     # that reason is in the installer's own first line, not in the assertion.
     printf 'SAID|%s|%s\n' "$name" \
-      "$(grep -E '^\[-\]|^== |^! |^Exit code|^Error on line|^Stages' "$TMP/err" \
-           | head -5 | tr '\n' ' ' | cut -c1-500)"
+      "$(grep -E '^\[-\]|^! |^Error on line' "$TMP/last.out" 2>/dev/null \
+           | head -4 | tr '\n' ' ' | cut -c1-500)"
   fi
 }
 fail() { echo "$*"; : > "$TMP/.failed"; return 1; }
@@ -347,7 +353,11 @@ run_install() {
     CONFIRM_ERASE=/dev/sda ALLOW_NO_WIFI=1 ALLOW_NO_PKGS=1 \
     TARKIN_PASSWORD_FILE="$W/pw" \
     PMOS_ARCHIVE="$W/alpine.tar.gz" \
-    bash "$INSTALLER" "$@" 2>&1
+    bash "$INSTALLER" "$@" 2>&1 | tee "${LAST_INSTALL_OUT:-/dev/null}"
+  # tee, not a redirect: the interruption test watches the output WHILE the
+  # installer runs, so the stream has to be live. PIPESTATUS rather than $?,
+  # because a pipe reports the last command's status and tee always succeeds.
+  return "${PIPESTATUS[0]}"
 }
 
 # wrote_stick: did anything touch the stick? Every command in the recorder is a
