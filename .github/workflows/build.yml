@@ -26,9 +26,10 @@ on:
     inputs:
       kernel_blob:
         description: >-
-          Optional artifact name containing a real kernel blob (kernel.bin) taken
-          from the Chromebook. Leave empty to build a test image with a signed
-          placeholder.
+          Artifact name containing the kernel partition (kernel.bin) taken from
+          the Chromebook and repacked with scripts/set-cmdline.sh. Leave empty
+          and NO image is built: nothing in this repository can produce a
+          kernel partition depthcharge will accept.
         required: false
         default: ''
 
@@ -107,7 +108,12 @@ jobs:
           # The installer rewrites internal storage. It must never be reachable
           # from automation. This is asserted by the test suite too; repeated
           # here because it is the one mistake with no recovery.
-          if awk '/^ *(-|run:)/' .github/workflows/*.yml | grep -q 'install-emmc\.sh'; then
+          # Matches an INVOCATION (bash/sh/source + the path), not a mention:
+          # this step's own message names the file, and so do the artefact path
+          # lists further down. Comments are stripped first, so a line that
+          # merely explains the rule cannot trip it.
+          if sed 's/[[:space:]]*#.*$//' .github/workflows/*.yml \
+               | grep -nE '(^|[;&|(]|[[:space:]])(sudo[[:space:]]+)?(bash|sh|source|\.)[[:space:]]+[^ ]*install-emmc\.sh'; then
             echo "::error::a workflow step invokes install/install-emmc.sh"; exit 1
           fi
           echo "install/install-emmc.sh is not reachable from CI"
@@ -438,52 +444,94 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: make a test kernel when none was supplied
+      - name: the on-device path is not simulated here
         run: |
           set -euo pipefail
+          # Phase 12 moved kernel acquisition onto the Chromebook: the installer
+          # reads the running ChromeOS kernel from its own partition, repacks it
+          # with --flags 0 and signs it with /usr/share/vboot/devkeys.
+          #
+          # This runner has none of that -- no ChromeOS kernel partition, no
+          # depthcharge, no devkeys -- so there is nothing here to run and
+          # nothing here to fake. Everything below this step operates on a blob
+          # someone supplied, and refuses to build an image without one.
+          #
+          # The one thing this job must never do is invoke the eMMC installer:
+          # it writes to an internal disk, and that is a decision for a person
+          # at a keyboard on the machine, not for a container. A test asserts it
+          # (tests/test-structure.sh, "CI never simulates the Chromebook").
+          for f in scripts/lib-kernel-recovery.sh \
+                   scripts/chromeos/extract-kernel.sh \
+                   scripts/chromeos/repack-kernel.sh \
+                   scripts/chromeos/inspect-fit.sh \
+                   scripts/chromeos/fdt.awk \
+                   install/install-usb.sh; do
+            test -s "$f" || { echo "::error::missing $f"; exit 1; }
+          done
+          echo "on-device scripts are present and are not exercised here."
+          echo "The kernel is acquired on the Chromebook; see docs/INSTALLATION-SANS-PC.md."
+          echo "Never invoked from CI: install/install-emmc.sh (writes an internal disk)."
+
+      - name: require a real, verifiable kernel partition
+        run: |
+          set -euo pipefail
+          # There is deliberately no synthetic-kernel fallback any more.
+          #
+          # A ChromeOS kernel partition is a vboot2 vblock (keyblock + preamble)
+          # followed by a kernel blob, signed with the board's devkeys. Those
+          # keys live on the Chromebook and nowhere else, so this job cannot
+          # manufacture one, and an unsigned arm64 Image is not a substitute:
+          # depthcharge verifies the keyblock before it looks at anything else.
+          #
+          # Until now the job `dd`-ed 4 MiB of zeros with the arm64 magic and
+          # published the result as `usb-image`. That image could not boot, and
+          # a magic number is exactly what made it look plausible. So: no blob,
+          # no image. The FIT description, its validation and the rootfs are
+          # still built and published, because those are real.
           mkdir -p dist
-          # A 4 MiB file whose bytes 56..60 are the arm64 Image magic, so the
-          # assembler's layout checks run for real. It is NOT a kernel and the
-          # resulting image is explicitly labelled a test image below.
-          if [[ -s dist/input/kernel.bin ]]; then
-            cp dist/input/kernel.bin dist/kernel.bin
-            echo "real=yes" > dist/kernel-origin.txt
-          else
-            # Written with dd instead of a python here-document on purpose: a
-            # here-document inside a YAML block scalar needs its body indented
-            # like everything else, and `<<-` strips tabs only, so a delimiter
-            # indented with spaces is never recognised. `bash -n` on the step
-            # body (a test) is what caught that version of the mistake.
-            dd if=/dev/zero of=dist/kernel.bin bs=1M count=4 status=none
-            # arm64 Image magic at offset 56: "ARM" + 0x64
-            printf 'ARM\x64' | dd of=dist/kernel.bin bs=1 seek=56 conv=notrunc status=none
-            # text_offset at 16 (0x80080000) and image_size at 32 (2 MiB), both
-            # little-endian, which is what the loader reads.
-            # 0x80080000 little-endian is 00 00 08 80 00 00 00 00 (writing the
-            # bytes in reading order gives 0x880000000, which is not an address).
-            printf '\x00\x00\x08\x80\x00\x00\x00\x00' \
-              | dd of=dist/kernel.bin bs=1 seek=16 conv=notrunc status=none
-            printf '\x00\x00\x20\x00\x00\x00\x00\x00' \
-              | dd of=dist/kernel.bin bs=1 seek=32 conv=notrunc status=none
-            echo "real=no" > dist/kernel-origin.txt
-            echo "::warning::no kernel blob supplied: the image uses a test payload and is NOT bootable"
+          if [[ ! -s dist/input/kernel.bin ]]; then
+            {
+              echo "No kernel partition was supplied, so no image was built."
+              echo
+              echo "A bootable image needs the kernel partition from the Chromebook:"
+              echo "  dd if=/dev/mmcblk0p2 of=kernel.bin   (or the active KERN slot)"
+              echo "  scripts/set-cmdline.sh --reset       (repacks and re-signs it)"
+              echo
+              echo "then re-run this workflow with kernel_blob set to an artifact"
+              echo "containing kernel.bin. docs/PHASE11-VBOOT.md explains why."
+              echo
+              echo "What IS published from this run: the Alpine rootfs tarball, the"
+              echo "FIT description and its validation, and the installer."
+            } > dist/NO-IMAGE.txt
+            cat dist/NO-IMAGE.txt
+            echo "no-image-built" > dist/image-status.txt
+            exit 0
+          fi
+          cp dist/input/kernel.bin dist/kernel.bin
+          echo "real=yes" > dist/kernel-origin.txt
+          # Verify before anything else touches it. This is the check that a
+          # magic number cannot pass.
+          python3 scripts/vboot/vboot_kernel.py verify dist/kernel.bin \
+            --min-size 1048576 | tee dist/kernel-vboot.txt
+          if grep -q '\[FAIL\]' dist/kernel-vboot.txt; then
+            echo "::error::the supplied kernel blob failed vboot verification"
+            exit 1
           fi
 
       - name: assemble the USB image
+        if: hashFiles('dist/kernel.bin') != ''
         run: |
           set -uo pipefail
-          extra=()
-          if [[ "$(cat dist/kernel-origin.txt)" == "real=no" ]]; then
-            extra+=(--allow-unsigned)     # test payload: no vboot signature
-          fi
+          # No --allow-unsigned here, ever. CI either has a kernel partition
+          # that really verifies, or it builds no image at all.
+          #
           # The script's own output is the record of what it did. It is captured
           # and, on failure, replayed as annotations, because the step log is not
           # reachable from every environment.
           if ! sudo bash scripts/build/assemble-usb-image.sh \
                  --rootfs dist/rootfs \
                  --kernel dist/kernel.bin \
-                 --out dist/tarkin-usb.img \
-                 "${extra[@]}" > /tmp/assemble.log 2>&1; then
+                 --out dist/tarkin-usb.img > /tmp/assemble.log 2>&1; then
             echo "::error::assemble-usb-image.sh failed"
             tail -n 8 /tmp/assemble.log | while IFS= read -r l; do echo "::error::  $l"; done
             exit 1
@@ -497,12 +545,11 @@ jobs:
           echo "image: $(du -h dist/tarkin-usb.img | cut -f1)"
 
       - name: verify the image by reading it back
+        if: hashFiles('dist/kernel.bin') != ''
         run: |
           set -uo pipefail
-          extra=()
-          [[ "$(cat dist/kernel-origin.txt)" == "real=no" ]] && extra=(--allow-unsigned)
           if ! bash scripts/build/assemble-usb-image.sh --verify-only \
-                 --out dist/tarkin-usb.img "${extra[@]}" > dist/image-verification.txt 2>&1; then
+                 --out dist/tarkin-usb.img > dist/image-verification.txt 2>&1; then
             echo "::error::the image failed verification; it will not be published as a deliverable"
             tail -n 10 dist/image-verification.txt | while IFS= read -r l; do echo "::error::  $l"; done
             exit 1
@@ -515,6 +562,7 @@ jobs:
           fi
 
       - name: write the validation report
+        if: hashFiles('dist/kernel.bin') != ''
         run: |
           set -euo pipefail
           {
@@ -532,7 +580,7 @@ jobs:
             echo "| package count | $(grep -c '^P:' dist/rootfs/lib/apk/db/installed 2>/dev/null || echo '?') |"
             echo "| FIT description | validated (kernel + DTB + overlays) |"
             echo "| FIT payload (.itb) | $([[ -s dist/tarkin.itb ]] && echo "built, $(du -h dist/tarkin.itb | cut -f1)" || echo "not built: no arm64 Image/DTB in the tree") |"
-            echo "| kernel blob | $(cat dist/kernel-origin.txt | cut -d= -f2) |"
+            echo "| kernel partition | supplied, vboot-verified (see kernel-vboot.txt) |"
             echo "| USB image | $(du -h dist/tarkin-usb.img | cut -f1) |"
             echo
             echo "## Image verification (read back from the image itself)"
@@ -557,30 +605,15 @@ jobs:
             echo
             echo "It does **not** prove the image boots. Nothing here has run on a"
             echo "CM1406. See docs/PHASE9-BOOT.md for the physical procedure."
-            if [[ "$(cat dist/kernel-origin.txt)" == "real=no" ]]; then
-              echo
-              echo "**This image carries a synthetic kernel payload and will not boot.**"
-              echo "It exists to prove the layout. Take a kernel from the Chromebook and"
-              echo "rebuild with it (docs/PHASE9-BUILD.md)."
-            fi
+            echo
+            echo "It also cannot prove that this Chromebook's firmware *trusts* the"
+            echo "key that signed the supplied blob: that key is the root key in the"
+            echo "device's GBB, and no tool run off the device can read it. What is"
+            echo "checked is that the partition is a well-formed vboot2 kernel"
+            echo "partition whose keyblock, preamble and body signatures all verify."
+            echo "See docs/PHASE11-VBOOT.md."
           } > dist/VALIDATION.md
           cat dist/VALIDATION.md
-
-      - name: label a test image unmistakably
-        run: |
-          if [[ "$(cat dist/kernel-origin.txt)" == "real=no" ]]; then
-            {
-              echo "THIS IMAGE IS A BUILD TEST, NOT A BOOTABLE SYSTEM."
-              echo
-              echo "Its kernel partition contains a synthetic payload, because the"
-              echo "real ChromeOS kernel blob lives on the Chromebook and is not in"
-              echo "this repository. Write it to a stick only to prove that the"
-              echo "image layout is right; it will not boot."
-              echo
-              echo "To build a bootable image, take the kernel from the device:"
-              echo "  docs/PHASE9-BUILD.md, section 'The kernel blob'."
-            } > dist/TEST-IMAGE-README.txt
-          fi
 
       - name: record where every input came from
         run: |
@@ -603,9 +636,14 @@ jobs:
             echo "alpine      : ${ALPINE_BRANCH}/${ALPINE_ARCH} minirootfs $(cat dist-minirootfs.name 2>/dev/null || echo '(name not recorded)')"
             echo "alpine sha  : $(awk '{print $1}' dist-minirootfs.sha256 2>/dev/null || echo '(not recorded)')"
             echo "apk tools   : $(cat dist/apk-tools-version.txt 2>/dev/null || echo '(not recorded)')"
-            echo "kernel      : $(cat dist/kernel-origin.txt 2>/dev/null || echo '(not recorded)')"
-            echo "kernel sha  : $(sha256sum dist/kernel.bin | awk '{print $1}')"
-            echo "kernel size : $(stat -c %s dist/kernel.bin) bytes"
+            if [[ -s dist/kernel.bin ]]; then
+              echo "kernel      : supplied by the caller, vboot-verified"
+              echo "kernel sha  : $(sha256sum dist/kernel.bin | awk '{print $1}')"
+              echo "kernel size : $(stat -c %s dist/kernel.bin) bytes"
+              echo "kernel flags: $(sed -n 's/.*flags \(0x[0-9a-f]*\).*/\1/p' dist/kernel-vboot.txt | head -1)"
+            else
+              echo "kernel      : none supplied -- no image was built"
+            fi
             echo
             echo "## Tools on the runner"
             echo
@@ -632,6 +670,7 @@ jobs:
           cat dist/PROVENANCE.txt
 
       - name: checksums
+        if: hashFiles('dist/kernel.bin') != ''
         run: |
           cd dist
           sha256sum tarkin-usb.img tarkin.its fit-validation.txt image-verification.txt \
@@ -639,6 +678,7 @@ jobs:
           cat SHA256SUMS
 
       - uses: actions/upload-artifact@v4
+        if: hashFiles('dist/kernel.bin') != ''
         with:
           name: usb-image
           path: |
@@ -646,17 +686,36 @@ jobs:
             dist/tarkin.its
             dist/fit-validation.txt
             dist/image-verification.txt
+            dist/kernel-vboot.txt
             dist/SHA256SUMS
             dist/PROVENANCE.txt
-            dist/TEST-IMAGE-README.txt
-            dist/kernel-origin.txt
             dist/fit-mkimage-skipped.txt
             dist/VALIDATION.md
             install/install-emmc.sh
             docs/PHASE9-BOOT.md
+            docs/PHASE11-VBOOT.md
             docs/EMMC_INSTALLATION.md
             docs/EMMC_RECOVERY.md
           if-no-files-found: error
+          retention-days: 30
+
+      # Published whether or not an image was built: these are the parts of the
+      # run that are real without a Chromebook -- the FIT description, its
+      # validation, and (when there is no blob) the reason there is no image.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boot-chain
+          path: |
+            dist/tarkin.its
+            dist/fit-validation.txt
+            dist/fit-mkimage-skipped.txt
+            dist/NO-IMAGE.txt
+            dist/kernel-vboot.txt
+            dist/PROVENANCE.txt
+            install/install-emmc.sh
+            scripts/vboot/
+            docs/PHASE11-VBOOT.md
+          if-no-files-found: ignore
           retention-days: 30
 
       - uses: actions/upload-artifact@v4
@@ -673,16 +732,20 @@ jobs:
         run: |
           {
             echo "## Build result"
-            if [[ "$(cat dist/kernel-origin.txt)" == "real=yes" ]]; then
-              echo "Kernel: **real blob supplied** -- image is a candidate for physical testing."
+            if [[ -s dist/kernel.bin ]]; then
+              echo "A kernel partition was supplied and it passed vboot verification."
+              echo "\`usb-image\` holds the image, its validation and its checksums."
             else
-              echo "Kernel: **synthetic test payload** -- the image proves the layout and"
-              echo "does not boot. This is not a failure; it is what CI can do without"
-              echo "the Chromebook."
+              echo "**No image was built**: no kernel partition was supplied, and this"
+              echo "repository cannot make one. A ChromeOS kernel partition must be"
+              echo "signed with the board's devkeys, which live on the Chromebook."
+              echo
+              echo "See \`boot-chain/NO-IMAGE.txt\` and \`docs/PHASE11-VBOOT.md\`."
             fi
             echo
-            echo "Artefacts: \`usb-image\` (image, ITS, verification, checksums) and"
-            echo "\`rootfs\` (rootfs tar, Alpine release pin)."
+            echo "Artefacts: \`rootfs\` (rootfs tar, Alpine release pin), \`boot-chain\`"
+            echo "(FIT description, its validation, the vboot tools), and \`usb-image\`"
+            echo "only when an image was actually built."
             echo
             echo "CI has not booted anything. See \`docs/PHASE9-BOOT.md\` for the"
             echo "physical test procedure."

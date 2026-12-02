@@ -46,6 +46,10 @@ REPO_ROOT="$(dirname "$HERE")"
 . "$REPO_ROOT/scripts/lib-target.sh"
 # shellcheck source=../scripts/lib-modules.sh
 . "$REPO_ROOT/scripts/lib-modules.sh"
+# shellcheck source=../scripts/lib-chromeos.sh
+. "$REPO_ROOT/scripts/lib-chromeos.sh"
+# shellcheck source=../scripts/lib-kernel-recovery.sh
+. "$REPO_ROOT/scripts/lib-kernel-recovery.sh"
 
 DRY_RUN=0
 TARGET=""
@@ -465,8 +469,8 @@ else
   sgdisk -n "1:${TARKIN_KPART_START}:$(( TARKIN_KPART_START + TARKIN_KPART_SECTORS - 1 ))" \
          -t "1:${TARKIN_KERNEL_TYPE_GUID}" -c "1:KERN-A" "$TARGET" >/dev/null \
     || die "cannot create p1"
-  local b
-  for b in "${KERNEL_ATTR_PRIORITY_BITS[@]}" "$KERNEL_ATTR_TRIES_BIT" "$KERNEL_ATTR_SUCCESSFUL_BIT"; do
+  kattr_bits=("${KERNEL_ATTR_PRIORITY_BITS[@]}" "$KERNEL_ATTR_TRIES_BIT" "$KERNEL_ATTR_SUCCESSFUL_BIT")
+  for b in "${kattr_bits[@]}"; do
     sgdisk -A "1:set:$b" "$TARGET" >/dev/null || die "cannot set kernel attribute bit $b"
   done
   sgdisk -n "2:${TARKIN_ROOT_START}:$(( total_sectors - TARKIN_GP_TAIL - 1 ))" \
@@ -477,6 +481,24 @@ sync
 blockdev --flushbufs "$TARGET" 2>/dev/null || true
 partx -u "$TARGET" 2>/dev/null || partprobe "$TARGET" 2>/dev/null || true
 sleep 1
+# The kernel names the partition nodes after the device it knows, which is not
+# necessarily the name this script was given: a /dev/mmcblk0 that is a symlink
+# to a loop device gets its partitions as loopNpM, because that is what the
+# kernel created them for. Both names are the same bytes, so fall back to the
+# resolved device rather than stopping at "nodes did not appear".
+if [[ ! -b "$part1" || ! -b "$part2" ]]; then
+  real_target="$(readlink -f "$TARGET" 2>/dev/null || true)"
+  if [[ -n "$real_target" && "$real_target" != "$TARGET" ]]; then
+    partx -u "$real_target" 2>/dev/null || true
+    sleep 1
+    if [[ -b "$(tarkin_part_name "$real_target" 1)" && -b "$(tarkin_part_name "$real_target" 2)" ]]; then
+      say "   [note] $TARGET resolves to $real_target: using that device's partition nodes"
+      say "          (same bytes; the kernel named them after the device it created)"
+      part1="$(tarkin_part_name "$real_target" 1)"
+      part2="$(tarkin_part_name "$real_target" 2)"
+    fi
+  fi
+fi
 [[ -b "$part1" && -b "$part2" ]] || die "partition nodes did not appear for $TARGET (p1=$part1 p2=$part2)"
 if [[ "$GPT_TOOL" == cgpt ]]; then
   cgpt show "$TARGET"
@@ -491,22 +513,38 @@ src_part1="$(tarkin_part_name "$SOURCE_DISK" 1)"
 blob_cmdline=""
 dd if="$src_part1" of="$part1" bs=1M conv=fsync status=none \
   || die "copying the kernel blob from $src_part1 to $part1 failed"
-if command -v futility >/dev/null 2>&1; then
+#
+# The same check as the image builder, so the eMMC gets exactly the format the
+# USB path validated: a vboot2 kernel partition, not a bare Image. futility is
+# used when present (reference implementation) and scripts/vboot/vboot_kernel.py
+# otherwise, so this gate cannot silently disappear.
+#
+# A bare arm64 Image written here would make the eMMC unbootable *and* would
+# pass a magic-number check, which is exactly the mistake this phase exists to
+# close. There is no --allow-unsigned here and there must never be one: a test
+# image belongs on a stick, not on the internal disk.
+{
+  # One verifier, shared with the USB installer, the recovery script and the
+  # diagnostics: scripts/lib-kernel-recovery.sh. The eMMC must get exactly the
+  # format the USB path validated -- a vboot2 kernel partition, not a bare
+  # Image -- and there is no --allow-unsigned here and never will be. A test
+  # image belongs on a stick, not on the internal disk.
   tmpk="$(mktemp)"; dd if="$part1" of="$tmpk" bs=1M count=64 status=none
-  if futility vbutil_kernel --verify "$tmpk" >/dev/null 2>&1; then
-    say "   [ok]   kernel verifies on p1"
-  else
+  VBOOT_MIN_SIZE=1
+  if ! tarkin_verify_kernel "$tmpk"; then
+    printf '%s\n' "$RC_MSG" | grep -E 'FAIL|\[-\]' | head -3 >&2 || true
     rm -f "$tmpk"
-    die "the kernel blob does not verify on $part1. Do not reboot: the eMMC is unbootable (docs/EMMC_RECOVERY.md)."
+    die "the kernel on $part1 is not a valid vboot2 kernel partition. Do not reboot: the eMMC is unbootable (docs/EMMC_RECOVERY.md)."
   fi
+  say "   [ok]   kernel verifies on p1 (vboot2 kernel partition)"
+
   # The blob came from the stick, and it carries the stick's command line. On
   # the eMMC the root has to be found with PARTNROFF=1, because the root is
   # "the partition after me" and this script puts it there. A blob built for a
-  # fixed root= (or with root=/dev/sda2 from an older layout) boots the stick's
-  # root, or nothing. This is the difference between an install that works and
+  # fixed root= (or root=/dev/sda2 from an older layout) boots the stick's
+  # root, or nothing. That is the difference between an install that works and
   # one that looks finished and hangs at boot, so it is checked, not assumed.
-  blob_cmdline="$(futility vbutil_kernel --verify "$tmpk" --verbose 2>/dev/null \
-    | awk '/Kernel command line/ { getline; sub(/^[ \t]+/, ""); print; exit }')"
+  blob_cmdline="$(tarkin_kernel_cmdline "$tmpk" 2>/dev/null || true)"
   rm -f "$tmpk"
   if grep -q 'PARTNROFF=1' <<<"$blob_cmdline"; then
     say "   [ok]   the kernel command line finds the root with PARTNROFF=1"
@@ -520,10 +558,8 @@ if command -v futility >/dev/null 2>&1; then
    Re-run 'scripts/set-cmdline.sh --reset' on the USB stick (which sets the standard line), then run this again.
    Nothing else was changed on $TARGET. If you know what the line says and want it anyway: --keep-stock-kernel."
   fi
-else
-  warn "   futility is not available: the signature could not be verified here."
-  warn "   Verify before rebooting:  futility vbutil_kernel --verify /dev/...p1"
-fi
+}
+
 # Re-arm the kernel attributes now the blob is in place, with whatever tool
 # exists: this was a bare `cgpt add`, which on a system without cgpt printed a
 # misleading "could not re-arm" warning after an install that had in fact set

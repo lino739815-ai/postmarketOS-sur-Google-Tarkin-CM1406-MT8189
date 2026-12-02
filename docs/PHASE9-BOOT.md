@@ -21,10 +21,11 @@ You need:
    the internal storage is ever involved. For a USB-only test it is not needed,
    but make it anyway: it costs ten minutes and the day it is needed it cannot
    be made.
-4. The `usb-image` artefact from the CI run, and — if you want a bootable
-   result — a **real kernel blob** (`docs/PHASE9-BUILD.md`, "The kernel blob").
-   An image built with the synthetic payload will not boot. Check for
-   `TEST-IMAGE-README.txt` in the artefact: if it is there, stop.
+4. The `usb-image` artefact from a CI run that had a **kernel partition
+   supplied and verified** (`docs/PHASE9-BUILD.md`, "The kernel blob"). If the
+   run published only `boot-chain`, there is no image: that run had no kernel
+   partition, and an image cannot be built without one. Read
+   `NO-IMAGE.txt` there for what to supply.
 
 Record, before touching anything:
 

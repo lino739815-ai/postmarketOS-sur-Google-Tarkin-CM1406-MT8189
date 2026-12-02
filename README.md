@@ -173,11 +173,45 @@ l'est dans **GitHub Actions** (`.github/workflows/build.yml`) : tests, rootfs
 Alpine aarch64, description FIT, image USB, vérification de l'image, sommes de
 contrôle. Les artefacts se téléchargent depuis l'onglet *Actions* du dépôt.
 
-Ce que CI ne peut pas fabriquer : **le noyau**. Il est signé par Google et lié à
-la machine ; il s'extrait du Chromebook. Sans lui, l'image est construite avec un
-noyau de test et livrée avec un fichier `TEST-IMAGE-README.txt` qui dit qu'elle
-ne démarrera pas — et c'est volontaire : une image verte n'est pas une image
-démarrable.
+Ce que CI ne peut pas fabriquer : **la partition noyau**. Sur cette machine,
+Depthcharge ne lance pas « un fichier noyau » : il lance une partition noyau
+ChromeOS, c'est-à-dire un *keyblock* vboot, un *préambule*, puis un blob qui
+contient le noyau **et l'arbre de périphériques** de la carte. Le keyblock doit
+être signé avec les devkeys de la machine, qui sont sur le Chromebook
+(`/usr/share/vboot/devkeys/`) et nulle part ailleurs.
+
+**Donc, sans blob fourni, aucune image n'est construite.** C'était le défaut de
+la phase 10 : CI fabriquait 4 Mio de zéros avec la signature `ARMd` à l'offset
+56 et publiait le résultat comme une image. Elle ne pouvait pas démarrer, et un
+simple nombre magique suffisait à la faire passer pour plausible. La CI publie
+maintenant le rootfs, la description FIT et sa validation ; l'image n'apparaît
+que si un blob qu'elle a **vérifié** lui est fourni.
+
+Voir [docs/PHASE11-VBOOT.md](docs/PHASE11-VBOOT.md) pour le format exact et ce
+qui reste impossible ici.
+
+## Sans PC Linux : installer depuis le Chromebook lui-même
+
+La phase 12 supprime le PC Linux intermédiaire. Le noyau n'est **pas** dans ce
+dépôt et n'est **pas** publié par la CI : il est lu sur le Chromebook, dans la
+partition de noyau ChromeOS en cours d'exécution, puis re-signé sur place avec
+les devkeys de la machine.
+
+La procédure complète, en français, est ici :
+**[docs/INSTALLATION-SANS-PC.md](docs/INSTALLATION-SANS-PC.md)**.
+Le détail technique et le tableau des refus sont dans
+[docs/PHASE12-ON-DEVICE.md](docs/PHASE12-ON-DEVICE.md), et les chemins exacts
+cités dans [docs/PHASE12-REFERENCE-AUDIT.md](docs/PHASE12-REFERENCE-AUDIT.md).
+
+Les quatre commandes, depuis un VT2 du CM1406 (pas depuis Crosh : Crosh n'a ni
+`sudo` ni `futility`) :
+
+```sh
+sudo bash scripts/chromeos/extract-kernel.sh      # lit le noyau ChromeOS
+sudo bash scripts/chromeos/repack-kernel.sh       # re-signe, --flags 0
+sudo bash install/install-usb.sh --device /dev/sdX
+sudo bash scripts/check-usb.sh --device /dev/sdX  # ne modifie rien
+```
 
 Voir [docs/PHASE9-BUILD.md](docs/PHASE9-BUILD.md) et, pour l'essai physique,
 [docs/PHASE9-BOOT.md](docs/PHASE9-BOOT.md).

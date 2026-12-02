@@ -33,8 +33,13 @@ DRY_RUN=0
 RESUMABLE=0
 PASS_MIN=8
 
-CMDLINE='console= loglevel=7 init=/sbin/init root=PARTUUID=%U/PARTNROFF=1 rootwait rw noinitrd net.ifnames=0 lsm=capability,landlock,yama,bpf cpuidle.governor=teo irqchip.gicv3_pseudo_nmi=1'
+# The command line has ONE definition, in scripts/lib-kernel-recovery.sh, next
+# to the repack that writes it. It used to be copied into three scripts, and
+# copies drift: a stuck PARTNROFF or a missing init= is a stick that hangs.
+# Assigned after the sources below, because sourcing is what defines it.
 
+# shellcheck source=../scripts/lib-kernel-recovery.sh
+. "$REPO_ROOT/scripts/lib-kernel-recovery.sh"
 # shellcheck source=../scripts/lib-chromeos.sh
 . "$REPO_ROOT/scripts/lib-chromeos.sh"
 # shellcheck source=../scripts/lib-tarkin.sh
@@ -43,6 +48,8 @@ CMDLINE='console= loglevel=7 init=/sbin/init root=PARTUUID=%U/PARTNROFF=1 rootwa
 . "$REPO_ROOT/scripts/lib-modules.sh"
 # shellcheck source=../packages/manifest.sh
 . "$REPO_ROOT/packages/manifest.sh"
+
+CMDLINE="$TARKIN_DEFAULT_CMDLINE"
 
 SAVED_SYSCTL=()
 save_sysctl() {
@@ -229,17 +236,12 @@ safe_why="$(tarkin_is_safe_usb_disk "$DEV" 2>&1)" || die "Refusing $DEV: $safe_w
 for c in cgpt futility blockdev mkfs.ext4 bsdtar sha256sum blkid dd findmnt mountpoint chroot crossystem curl unshare awk od; do
   command -v "$c" >/dev/null 2>&1 || die "Required command is missing: $c"
 done
-KB=/usr/share/vboot/devkeys/kernel.keyblock
-SK=/usr/share/vboot/devkeys/kernel_data_key.vbprivk
-[[ -f "$KB" && -f "$SK" ]] || die "ChromeOS developer signing keys are missing ($KB, $SK)."
-
-running_disk="$(rootdev -s -d)"
-running_root="$(rootdev -s)"
-root_num="${running_root##*[!0-9]}"
-[[ "$root_num" == 3 || "$root_num" == 5 ]] || die "Unexpected ChromeOS root partition: $running_root (expected p3 or p5)."
-kern_num=$((root_num - 1))
-part_kern="$(tarkin_part "$running_disk" "$kern_num")"
-[[ -b "$part_kern" ]] || die "Active ChromeOS kernel partition not found: $part_kern"
+# The signing keys, the kernel partition and the command line are all decided
+# in scripts/lib-kernel-recovery.sh, so the installer, the recovery script and
+# the diagnostics cannot disagree about which partition is the kernel. That
+# disagreement is exactly how a build ends up signing the wrong bytes.
+tarkin_vboot_ready || die "cannot sign a kernel on this machine: $(rc_last)"
+part_kern="$(tarkin_stock_kernel_partition)" || die "$(rc_last)"
 
 KVER="$(uname -r)"
 [[ -d "/lib/modules/$KVER" ]] || die "ChromeOS kernel modules not found in /lib/modules/$KVER."
@@ -715,13 +717,18 @@ state_set KERNEL_SLOT "$KERNEL_SLOT"
 save_sysctl
 throttle_writeback
 
-echo "== Repacking the stock kernel with the developer keys..."
+echo "== Repacking the running ChromeOS kernel with the developer keys..."
 KERNEL_TMP_DIR="$(mktemp -d "$WORK/tarkin-kernel.XXXXXX")"
-dd if="$part_kern" of="$KERNEL_TMP_DIR/stock.bin" bs=1M status=none
+# One implementation, in lib-kernel-recovery.sh: it reads the partition, checks
+# that the body is the Tarkin FIT (a repack cannot add a DTB that is not there),
+# repacks with --flags 0, and verifies the result.
+tarkin_recover_kernel "$KERNEL_TMP_DIR" "$CMDLINE" || die "kernel recovery failed: $(rc_last)"
+mv "$KERNEL_TMP_DIR/chromeos/stock.bin" "$KERNEL_TMP_DIR/stock.bin"
+mv "$KERNEL_TMP_DIR/chromeos/kernel.bin" "$KERNEL_TMP_DIR/kernel.bin"
 printf '%s\n' "$CMDLINE" > "$KERNEL_TMP_DIR/cmdline"
-futility vbutil_kernel --repack "$KERNEL_TMP_DIR/kernel.bin" --oldblob "$KERNEL_TMP_DIR/stock.bin" \
-  --keyblock "$KB" --signprivate "$SK" --config "$KERNEL_TMP_DIR/cmdline" --flags 0
-futility vbutil_kernel --verify "$KERNEL_TMP_DIR/kernel.bin"
+cp "$KERNEL_TMP_DIR/chromeos/recovery.txt" "$KERNEL_TMP_DIR/recovery.txt" 2>/dev/null || true
+echo "   stock : $TARKIN_STOCK_SHA256"
+echo "   signed: $TARKIN_REPACK_SHA256 (verified: $TARKIN_VERIFY_METHOD)"
 (( $(stat -c %s "$KERNEL_TMP_DIR/kernel.bin") <= 64 * 1024 * 1024 )) || die "Signed kernel exceeds the 64 MiB kernel partition."
 
 echo "== Enabling developer-mode USB boot..."
@@ -1194,7 +1201,13 @@ dd if="$part1" of="$KERNEL_TMP_DIR/readback.bin" bs=1M count=$(( (ksize + 104857
 head -c "$ksize" "$KERNEL_TMP_DIR/readback.bin" > "$KERNEL_TMP_DIR/readback.trim"
 [[ "$(sha256sum < "$KERNEL_TMP_DIR/readback.trim" | awk '{print $1}')" == "$(sha256sum < "$KERNEL_TMP_DIR/kernel.bin" | awk '{print $1}')" ]] \
   || die "The kernel read back from $part1 differs from what was written. Try another USB port or stick."
-futility vbutil_kernel --verify "$KERNEL_TMP_DIR/readback.trim" >/dev/null || die "The kernel on $part1 does not verify."
+# Verify the bytes that are actually on the stick, with the same verifier that
+# passed the file -- not with futility alone, which only says the signature
+# parses. No partition-size floor here: this is a blob read back from p1, and
+# its size is the vblob's.
+VBOOT_MIN_SIZE=1
+tarkin_verify_kernel "$KERNEL_TMP_DIR/readback.trim" \
+  || die "The kernel read back from $part1 does not verify: $(rc_last)"
 cgpt add -i 1 -S 1 -T 1 -P 15 "$DEV"
 cgpt show "$DEV"
 echo "   Kernel on $part1: written and verified."

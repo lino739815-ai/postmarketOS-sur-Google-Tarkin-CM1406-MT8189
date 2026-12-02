@@ -322,9 +322,37 @@ need_source() {
   describe_loop_as "$SOURCE_LOOP" usb || return 1
   local kp="${SOURCE_LOOP}p1"
   [[ -b "$kp" ]] || { echo "the source disk has no p1"; return 1; }
-  dd if=/dev/zero of="$kp" bs=512 count=64 status=none
-  printf 'ARM\x64' | dd of="$kp" bs=1 seek=56 conv=notrunc status=none
-  printf 'KERNEL-BLOB-FOR-TESTS\n' | dd of="$kp" bs=1 seek=1024 conv=notrunc status=none
+  # A *genuinely signed* vboot kernel partition, not a blob with the right
+  # magic. The installer now verifies p1 with the real vboot checks before it
+  # copies anything, so a fabricated blob would (correctly) stop an install
+  # that has already passed the point of no return. The key is a throwaway
+  # generated here: the board's own devkeys never exist outside the Chromebook,
+  # and this suite is about the install path, not about key custody.
+  local key="$WORK/source-signing.pem" kernel="$WORK/source-kernel.bin"
+  local cmdline="$WORK/source-cmdline"
+  [[ -s "$key" ]] || openssl genrsa -out "$key" 2048 2>/dev/null || {
+    echo "cannot generate a test signing key"; return 1; }
+  if [[ ! -s "$kernel" ]]; then
+    python3 - "$kernel" <<'PY2'
+import sys
+d = bytearray(1024 * 1024)
+d[56:60] = b"ARM\x64"
+d[16:24] = (0x80080000).to_bytes(8, "little")
+open(sys.argv[1], "wb").write(d)
+PY2
+  fi
+  printf 'console= root=PARTUUID=%%U/PARTNROFF=1 rootwait rw\n' > "$cmdline"
+  TARKIN_VBOOT_REPO="$ROOT" python3 - "$key" "$key" "$kernel" "$cmdline" "$WORK/source.part" <<'PY2' || return 1
+import sys, os
+sys.path.insert(0, "%s/scripts/vboot" % os.environ["TARKIN_VBOOT_REPO"])
+import vboot_blob as V
+dk, sk, kernel, cmd, out = sys.argv[1:6]
+part = V.sign_kernel_partition(open(kernel, "rb").read(),
+                               open(cmd, "rb").read().strip(), dk, sk, flags=0)
+open(out, "wb").write(part)
+PY2
+  dd if="$WORK/source.part" of="$kp" bs=1M conv=fsync status=none || {
+    echo "writing the signed partition to $kp failed"; return 1; }
   return 0
 }
 
@@ -371,9 +399,46 @@ make_emmc() {
 make_payload() {
   local f="$WORK/payload.tar.gz"
   [[ -s "$f" ]] && { printf '%s\n' "$f"; return 0; }
-  mkdir -p "$WORK/fakeroot/sbin" "$WORK/fakeroot/etc"
+  mkdir -p "$WORK/fakeroot/sbin" "$WORK/fakeroot/etc" \
+           "$WORK/fakeroot/lib/modules/$(uname -r)" \
+           "$WORK/fakeroot/lib/firmware/updates"
   printf '#!/bin/sh\n' > "$WORK/fakeroot/sbin/init"; chmod +x "$WORK/fakeroot/sbin/init"
   printf 'tarkin\n' > "$WORK/fakeroot/etc/hostname"
+  # The installer verifies the root it just wrote holds modules for the running
+  # kernel. A payload with no /lib/modules/$(uname -r) makes that check fail --
+  # correctly -- so the fixture carries one, which is what the real rootfs has.
+  printf 'kernel modules for the test\n' \
+    > "$WORK/fakeroot/lib/modules/$(uname -r)/modules.dep"
+  : > "$WORK/fakeroot/lib/modules/$(uname -r)/modules.alias"
+  : > "$WORK/fakeroot/lib/modules/$(uname -r)/modules.order"
+  printf '#!/bin/sh\n' > "$WORK/fakeroot/lib/firmware/updates/.tarkin-runtime-test"
+  # One aarch64 module with the right vermagic: the identity check reads the
+  # ELF machine and the vermagic string, and refuses a tree with no *.ko at all.
+  python3 - "$WORK/fakeroot/lib/modules/$(uname -r)/tarkin-test.ko" "$(uname -r)" <<'PY3'
+import struct, sys
+path, rel = sys.argv[1], sys.argv[2]
+vermagic = ("vermagic=%s SMP preempt mod_unload aarch64" % rel).encode() + b"\0"
+shstr = b"\0.modinfo\0.shstrtab\0"
+name_off = shstr.index(b".modinfo")
+str_off = shstr.index(b".shstrtab")
+# ELF64 header, 2 section headers, no program headers
+ehsize, shentsize = 64, 64
+modinfo_off = ehsize
+shstr_off = modinfo_off + len(vermagic)
+shoff = shstr_off + len(shstr)
+eh = b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\0" * 8
+eh += struct.pack("<HHIQQQIHHHHHH", 2, 183, 1, 0, 0, shoff, 0,
+                  ehsize, 0, 0, shentsize, 2, 1)
+def sh(name, typ, flags, addr, off, size, link, info, align, entsize):
+    return struct.pack("<IIQQQQIIQQ", name, typ, flags, addr, off, size,
+                       link, info, align, entsize)
+secs = b"\0" * 64
+secs += struct.pack("<IIQQQQIIQQ", name_off, 1, 0, 0, modinfo_off,
+                    len(vermagic), 0, 0, 1, 0)
+secs += struct.pack("<IIQQQQIIQQ", str_off, 3, 0, 0, shstr_off,
+                    len(shstr), 0, 0, 1, 0)
+open(path, "wb").write(eh + vermagic + shstr + secs)
+PY3
   tar -C "$WORK/fakeroot" -czf "$f" . || return 1
   printf '%s\n' "$f"
 }
@@ -498,16 +563,27 @@ test_completes_with_sgdisk_and_verifies() {
     || { echo "p2 is not the data partition: $shown"; return 1; }
   grep -q '0x011f000000000000' <<<"$shown" \
     || { echo "the kernel attributes are not priority 15 / tries 1 / successful: $shown"; return 1; }
-  # the root filesystem really is there, and it really contains an init
-  local p2; p2="$(ls "${emmc}"p2 2>/dev/null | head -1)"
+  # The root filesystem really is there, and it really contains an init. The
+  # partition nodes are named after the device the kernel created them for, not
+  # after the /dev/mmcblk0 symlink: the installer resolves that (and says so),
+  # so the test resolves it the same way rather than assuming the link's name.
+  local p2=""
+  p2="$(ls "${emmc}"p2 2>/dev/null | head -1)"
+  if [[ ! -b "$p2" ]]; then
+    local real; real="$(readlink -f "$emmc")"
+    p2="$(ls "${real}"p* 2>/dev/null | sed -n '2p')"
+  fi
   [[ -b "$p2" ]] || { echo "p2 did not appear"; return 1; }
   mkdir -p "$WORK/mnt"
   mount -o ro "$p2" "$WORK/mnt" || { echo "p2 does not mount"; return 1; }
   local ok=1
   [[ -e "$WORK/mnt/sbin/init" ]] || { echo "no /sbin/init on the new root"; ok=0; }
   [[ -e "$WORK/mnt/etc/fstab" ]] || { echo "no /etc/fstab on the new root"; ok=0; }
-  grep -q 'PARTNROFF=1' "$WORK/mnt/etc/fstab" 2>/dev/null \
-    || { echo "fstab does not use PARTNROFF=1: $([[ -r $WORK/mnt/etc/fstab ]] && cat "$WORK/mnt/etc/fstab")"; ok=0; }
+  # fstab gets the explicit PARTUUID of the partition that was just made (the
+  # kernel command line is the one that uses PARTNROFF=1). An fstab that said
+  # PARTNROFF=1 would be wrong: fstab has no such syntax.
+  grep -qE '^PARTUUID=[0-9a-f-]{36}[[:space:]]+/[[:space:]]+ext4' "$WORK/mnt/etc/fstab" 2>/dev/null \
+    || { echo "fstab does not address the root by an explicit PARTUUID: $([[ -r $WORK/mnt/etc/fstab ]] && cat "$WORK/mnt/etc/fstab")"; ok=0; }
   umount "$WORK/mnt"
   return $(( ok == 1 ? 0 : 1 ))
 }

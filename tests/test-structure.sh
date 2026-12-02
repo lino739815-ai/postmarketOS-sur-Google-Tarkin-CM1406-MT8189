@@ -88,6 +88,83 @@ test_documentation_set() {
            VS-ARCH.md REPORT-PHASE3.md; do
     [[ -s "$ROOT/docs/$f" ]] || { echo "missing docs/$f"; rc=1; }
   done
+  # Phase 11's documents, and the reason they exist: the boot format is stated
+  # once, in English, and linked from the French entry point.
+  for f in PHASE11-VBOOT.md REPORT-PHASE11.md CHaine-de-demarrage.md \
+           PHASE12-REFERENCE-AUDIT.md PHASE12-ON-DEVICE.md INSTALLATION-SANS-PC.md; do
+    [[ -s "$ROOT/docs/$f" ]] || { echo "missing docs/$f"; rc=1; }
+  done
+  grep -q 'PHASE11-VBOOT.md' "$ROOT/docs/CHaine-de-demarrage.md" \
+    || { echo "the French guide does not link the format document"; rc=1; }
+  grep -q 'PHASE11-VBOOT.md' "$ROOT/README.md" \
+    || { echo "the README does not link the format document"; rc=1; }
+  grep -q 'INSTALLATION-SANS-PC.md' "$ROOT/README.md" \
+    || { echo "the README does not link the no-Linux-PC procedure"; rc=1; }
+  return $rc
+}
+
+# Phase 12: CI has no Chromebook, and must never act as though it does. The one
+# thing worse than no image is an image built from a kernel CI cannot have.
+#
+# The rule lives in its own function so it can be tested against a file known to
+# violate it. A guard that is only ever run on a clean tree is indistinguishable
+# from `true`: it passes whether or not it works. Both directions are asserted.
+ci_forbidden_invocations() {
+  # stdin: workflow YAML. stdout: offending lines. Exit 0 if any.
+  #
+  # What counts is an invocation: a shell command. A comment, an `echo` that
+  # reports the guard, and an artefact path list are not invocations --
+  # build.yml uses all three, and a check that flagged them would have to be
+  # deleted to pass, which is how a guard becomes a formality.
+  sed 's/[[:space:]]*#.*$//' \
+    | grep -nE '(^|[;&|(]|[[:space:]])(sudo[[:space:]]+)?(bash|sh|source|\.)[[:space:]]+[^ ]*install-emmc\.sh'
+}
+
+test_ci_never_simulates_the_device() {
+  local rc=0 wf="$ROOT/.github/workflows/build.yml" f
+  if grep -nE 'mkdir .*devkeys|genrsa|openssl gen' "$wf" >/dev/null 2>&1; then
+    echo "a CI job creates key material"; rc=1
+  fi
+  for f in scripts/lib-kernel-recovery.sh scripts/chromeos/extract-kernel.sh \
+           scripts/chromeos/repack-kernel.sh scripts/chromeos/inspect-fit.sh \
+           scripts/chromeos/fdt.awk install/install-usb.sh; do
+    [[ -s "$ROOT/$f" ]] || { echo "missing $f"; rc=1; }
+  done
+
+  # Direction 1: the real workflows must be clean.
+  local hits
+  hits="$(cat "$ROOT"/.github/workflows/*.yml 2>/dev/null | ci_forbidden_invocations || true)"
+  if [[ -n "$hits" ]]; then
+    echo "a workflow invokes the eMMC installer:"; echo "$hits"; rc=1
+  fi
+
+  # Direction 2: the guard must actually fire. Three lines that must be caught
+  # and three that must not -- including the workflow's own guard `echo`, which
+  # is the exact false positive that made the first draft useless.
+  local tmp; tmp="$(mktemp)"
+  cat > "$tmp" <<'WFBAD'
+      - name: install
+        run: |
+          sudo bash install/install-emmc.sh --device /dev/mmcblk0 --yes
+          bash -c 'cd . && sh ./install/install-emmc.sh'
+WFBAD
+  local caught; caught="$(ci_forbidden_invocations < "$tmp" || true)"
+  rm -f "$tmp"
+  [[ "$(grep -c . <<<"$caught")" -ge 2 ]] \
+    || { echo "the CI guard does not fire on a real invocation: it cannot protect anything"; rc=1; }
+
+  tmp="$(mktemp)"
+  cat > "$tmp" <<'WFOK'
+      - name: guard
+        run: |
+          echo "Never invoked from CI: install/install-emmc.sh (internal disk)."
+          # bash install/install-emmc.sh is never run here
+          cp dist/x dist/install-emmc.sh.notes
+WFOK
+  local quiet; quiet="$(ci_forbidden_invocations < "$tmp" || true)"
+  rm -f "$tmp"
+  [[ -z "$quiet" ]] \
+    || { echo "the CI guard flags a comment or a path mention:"; echo "$quiet"; rc=1; }
   return $rc
 }
 
@@ -225,6 +302,7 @@ t_run "OpenRC services use #!/sbin/openrc-run" test_openrc_services
 t_run "no CRLF line endings" test_no_crlf
 t_run "required directories exist" test_required_dirs
 t_run "README, LICENSE and VERSION are present" test_metadata_files
+t_run "CI never simulates the Chromebook" test_ci_never_simulates_the_device
 t_run "documentation set is complete" test_documentation_set
 t_run "packages/manifest.sh parses and is non-empty" test_manifest
 t_run "scripts/lib-tarkin.sh constants are consistent" test_lib_constants

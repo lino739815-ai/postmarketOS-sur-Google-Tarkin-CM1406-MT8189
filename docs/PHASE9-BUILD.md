@@ -17,9 +17,11 @@ Artefacts, kept 30 days:
 
 - `rootfs` — `tarkin-rootfs.tar.gz`, its sha256, and the exact Alpine
   minirootfs filename and digest the build used.
-- `usb-image` — `tarkin-usb.img`, `tarkin.its` (the FIT source), the
-  verification report, `SHA256SUMS`, and `TEST-IMAGE-README.txt` when the image
-  carries a synthetic kernel.
+- `boot-chain` — `tarkin.its` (the FIT source), its validation, the vboot
+  tools, and `NO-IMAGE.txt` when no kernel partition was supplied.
+- `usb-image` — **only when a verified kernel partition was supplied**:
+  `tarkin-usb.img`, the verification report, `kernel-vboot.txt`, `SHA256SUMS`,
+  `PROVENANCE.txt`. There is no synthetic-payload image any more.
 - `build-logs` — the FIT and image verification reports, even on failure.
 
 ---
@@ -33,11 +35,13 @@ MBR, a GPT header at LBA 1, an arm64 kernel blob in p1 and an ext4 superblock in
 p2; and 273 offline tests pass.
 
 **It does not mean the system boots.** Nothing in CI boots anything. The one
-thing CI cannot produce is the kernel blob, because it is Google-signed and
-device-bound — see the next section. When that blob is missing, the image is
-built with a synthetic 4 MiB payload and shipped with `TEST-IMAGE-README.txt`
-saying so. That image proves the *layout*. It will not boot, and the project
-treats any reading of "CI green" as "bootable" as a defect.
+thing CI cannot produce is the kernel partition, because it must be signed with
+the board's devkeys — see the next section. When no such partition is supplied,
+**no image is built at all**: the run publishes the rootfs, the FIT description
+and its validation, and `NO-IMAGE.txt` explaining what is missing. That is
+deliberate. An earlier design fabricated a 4 MiB payload with the arm64 magic
+and published it as an image; it could not boot, and the magic made it look as
+though it might. See `docs/PHASE11-VBOOT.md`.
 
 ---
 
@@ -51,9 +55,9 @@ downloaded: it is extracted from the machine.
 On the Chromebook, in the ChromeOS developer shell:
 
 ```sh
-# The running kernel partition. "-b 2" reads the main (not the backup) copy.
-sudo dd if=/dev/mmcblk0p2 of=/home/chronos/user/Downloads/kernel.bin bs=1M
-sha256sum /home/chronos/user/Downloads/kernel.bin
+# The running kernel partition. This is the *input* to the repack, not the
+# thing you feed to CI.
+sudo dd if=/dev/mmcblk0p2 of=/home/chronos/user/Downloads/stock.bin bs=1M
 ```
 
 > The exact partition number depends on the slot ChromeOS booted from. Confirm
@@ -67,7 +71,18 @@ sha256sum /home/chronos/user/Downloads/kernel.bin
 >
 > A kernel blob taken from the wrong slot boots nothing. If unsure, stop.
 
-Then download that file from ChromeOS to your computer, and either
+Then repack it with the new command line, on the Chromebook, which is where the
+developer keys are:
+
+```sh
+# from the reference project; /dev/sdX is the USB stick, never the internal disk
+sudo bash scripts/set-cmdline.sh /dev/sdX --normal
+```
+
+`set-cmdline.sh` reads the stock partition, repacks it with
+`--flags 0`, verifies the result, and writes it to p1. Copy the verified result
+off the stick as `kernel.bin` — that is the file CI wants. Download it to your
+computer, and either
 
 - **attach it to the run** — Actions → *build* → *Run workflow* → put the
   artifact name containing `kernel.bin` in `kernel_blob`, or
@@ -91,8 +106,10 @@ appears in the tree.
 > *that* file as `--kernel`. Flags must be `0`: `--flags 0x1` froze this board
 > (see the reference project's notes, and `docs/BOOT.md`).
 >
-> The image verifier enforces this. A bare arm64 `Image` in p1 is refused unless
-> `--allow-unsigned` is given, and that flag exists only for the CI test image.
+> The image verifier enforces this. A bare arm64 `Image` in p1 is refused
+> outright by CI, and by `install-emmc.sh` there is no way to override it. The
+> `--allow-unsigned` flag still exists in `assemble-usb-image.sh` for local
+> experiments; it prints `[warn] test image only` and CI never passes it.
 
 ### If the blob needs re-signing
 

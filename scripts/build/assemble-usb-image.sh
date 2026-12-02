@@ -100,39 +100,48 @@ verify_image() {
     say "   [FAIL] no GPT header at LBA 1"; rc=1
   fi
 
-  # p1 content: an arm64 kernel blob. Two accepted shapes:
-  #   - a vboot2 blob (the production case): keyblock + preamble, from futility
-  #   - a bare arm64 Image (only with --allow-unsigned, for tests)
-  local magic
-  magic="$(dd if="$img" bs=1 skip=$(( p1off + 56 )) count=4 status=none | od -An -tx1 | tr -s ' ' | sed 's/^ //')"
-  if [[ "$magic" == "41 52 4d 64" ]]; then
-    # A bare Image is a kernel, not a bootable ChromeOS kernel partition.
-    # depthcharge verifies the blob in p1 against the keyblock inside it and
-    # refuses a partition that holds no signature. Accepting this shape without
-    # --allow-unsigned would let an image that cannot boot pass verification as
-    # a deliverable, which is the one thing this verifier exists to prevent.
-    if (( ALLOW_UNSIGNED )); then
-      say "   [ok]   p1 starts with an arm64 Image header (unsigned: test image only)"
-    else
+  # p1 content: a ChromeOS kernel partition -- a vboot2 vblock followed by a
+  # kernel blob (kernel | config | params | bootloader). This is what
+  # depthcharge verifies before it runs anything, and a bare arm64 Image is NOT
+  # it: the firmware looks for the keyblock, not for the Image magic. A raw
+  # Image is therefore refused unless --allow-unsigned says this is a test
+  # image, and even then it is reported as what it is.
+  #
+  # The check runs scripts/vboot/vboot_kernel.py, which verifies the signatures
+  # for real (RSA PKCS#1 v1.5 over the keyblock, the preamble and the body),
+  # rather than trusting a magic number.
+  local tmpblob
+  tmpblob="$(mktemp)"
+  dd if="$img" of="$tmpblob" bs=1 skip="$p1off" count="$p1len" status=none
+  local vboot_rc=0 vboot_out
+  vboot_out="$(python3 "$REPO_ROOT/scripts/vboot/vboot_kernel.py" verify "$tmpblob" \
+      --min-size $(( 1024 * 1024 )) 2>&1)" || vboot_rc=$?
+  if (( vboot_rc == 0 )); then
+    say "   [ok]   p1 is a vboot2 kernel partition and its signatures verify"
+    printf '%s\n' "$vboot_out" | sed 's/^\[ok\]   /          /' | head -6
+  else
+    # Distinguish the shapes, because the fix differs: a bare Image means "the
+    # blob was never repacked"; a truncated or unverifiable vboot blob means
+    # "the repack went wrong".
+    local magic
+    magic="$(dd if="$img" bs=1 skip=$(( p1off + 56 )) count=4 status=none \
+      | od -An -v -tx1 | tr -s ' ' | sed 's/^ //')"
+    if [[ "$magic" == "41 52 4d 64" ]] && (( ALLOW_UNSIGNED )); then
+      say "   [warn] p1 holds a bare arm64 Image, not a vboot kernel partition"
+      say "          (--allow-unsigned: test image only; this will NOT boot)"
+    elif [[ "$magic" == "41 52 4d 64" ]]; then
       say "   [FAIL] p1 holds a bare arm64 Image with no vboot signature:"
-      say "          depthcharge would refuse it. Re-sign the stock kernel partition with"
-      say "          scripts/set-cmdline.sh (futility vbutil_kernel --repack) and use that."
+      say "          depthcharge would refuse it before it looks for a root filesystem."
+      say "          Repack the stock kernel partition with scripts/set-cmdline.sh"
+      say "          (futility vbutil_kernel --repack ... --flags 0) and use that as --kernel."
+      rc=1
+    else
+      say "   [FAIL] p1 is not a valid vboot2 kernel partition:"
+      printf '%s\n' "$vboot_out" | sed 's/^/          /' | head -4
       rc=1
     fi
-  elif command -v futility >/dev/null 2>&1; then
-    local tmp
-    tmp="$(mktemp)"
-    dd if="$img" of="$tmp" bs=1 skip="$p1off" count="$p1len" status=none
-    if futility vbutil_kernel --verify "$tmp" >/dev/null 2>&1; then
-      say "   [ok]   p1 holds a vboot2 blob that verifies"
-    else
-      say "   [FAIL] p1 holds neither an arm64 Image nor a verifying vboot2 blob"; rc=1
-    fi
-    rm -f "$tmp"
-  else
-    say "   [info] p1 is not a bare Image and futility is absent: signature unchecked"
-    (( ALLOW_UNSIGNED )) || { say "   [FAIL] refusing an unverifiable kernel partition"; rc=1; }
   fi
+  rm -f "$tmpblob"
 
   # The kernel partition's GPT entry: type GUID and attribute word, read from
   # the primary partition array (LBA 2 onwards, 128 bytes per entry). This is
@@ -227,15 +236,34 @@ KERNEL_BYTES="$(stat -c %s "$KERNEL")"
   || die "the kernel blob is $(tarkin_human "$KERNEL_BYTES"), larger than the $(tarkin_human $(( TARKIN_KPART_SECTORS * 512 ))) partition"
 say "   kernel blob: $(tarkin_human "$KERNEL_BYTES")"
 
+# The input blob is checked here, before the image exists, with the same
+# verifier the finished image is checked with. futility is used when present
+# (it is the reference implementation), and the Python verifier otherwise, so
+# the check does not silently disappear on a machine without vboot-utils.
+BLOB_OK=0
 if command -v futility >/dev/null 2>&1; then
   if futility vbutil_kernel --verify "$KERNEL" >/dev/null 2>&1; then
-    say "   [ok]   the blob verifies"
-  else
-    (( ALLOW_UNSIGNED )) || die "the kernel blob does not verify with futility. An image with an unverifiable kernel is not a deliverable (use --allow-unsigned only for tests)."
-    say "   [warn] the blob does not verify (allowed for this build)"
+    BLOB_OK=1
+    say "   [ok]   the blob verifies with futility"
   fi
-else
-  say "   [info] futility is not available: the signature was not checked here"
+fi
+if (( ! BLOB_OK )); then
+  local vboot_input_log
+  vboot_input_log="$(mktemp)"
+  if python3 "$REPO_ROOT/scripts/vboot/vboot_kernel.py" verify "$KERNEL" \
+       --min-size $(( 1024 * 1024 )) >"$vboot_input_log" 2>&1; then
+    BLOB_OK=1
+    say "   [ok]   the blob is a valid vboot2 kernel partition"
+    sed 's/^\[ok\]   /          /' "$vboot_input_log" | head -4
+  else
+    (( ALLOW_UNSIGNED )) || {
+      say "   [FAIL] this is not a vboot kernel partition depthcharge will accept:"
+      sed 's/^/          /' "$vboot_input_log" | grep -E 'FAIL|\[-\]' | head -4
+      die "refusing to build an image around an unverifiable kernel. Use the repacked stock partition (docs/PHASE9-BUILD.md); --allow-unsigned exists only for test images."
+    }
+    say "   [warn] the blob is not a vboot kernel partition (--allow-unsigned: test image only)"
+  fi
+  rm -f "$vboot_input_log"
 fi
 
 step "Creating the image"

@@ -73,24 +73,49 @@ test_cmdline_content() {
 }
 
 test_resign_flags_zero() {
-  # --flags 0 boots; --flags 0x1 freezes the board after "jumping to kernel"
-  assert_grep '\-\-flags 0$' "$INSTALLER" "installer must repack with --flags 0"
-  assert_grep '\-\-flags 0$' "$ROOT/scripts/repair-boot.sh" "repair must repack with --flags 0"
-  assert_grep '\-\-flags 0$' "$ROOT/scripts/set-cmdline.sh" "set-cmdline must repack with --flags 0"
-  if grep -q -- '--flags 0x1' "$INSTALLER" "$ROOT/scripts"/*.sh 2>/dev/null; then
+  # --flags 0 boots; --flags 0x1 freezes the board after "jumping to kernel".
+  #
+  # Phase 12 collapsed four copies of the repack into one function, so the flag
+  # is asserted where it is now written, and every caller is asserted to go
+  # through that function rather than reimplementing it.
+  local lib="$ROOT/scripts/lib-kernel-recovery.sh"
+  assert_grep '\-\-flags 0' "$lib" "lib-kernel-recovery.sh must repack with --flags 0"
+  local f
+  for f in "$INSTALLER" "$ROOT/scripts/repair-boot.sh" "$ROOT/scripts/set-cmdline.sh" \
+           "$ROOT/scripts/chromeos/repack-kernel.sh"; do
+    grep -qE 'tarkin_repack_kernel|tarkin_recover_kernel' "$f" \
+      || { echo "${f#"$ROOT"/} does not repack through the shared function"; return 1; }
+    if grep -qE 'vbutil_kernel +--repack' "$f"; then
+      echo "${f#"$ROOT"/} still calls futility --repack directly"; return 1
+    fi
+  done
+  # A comment explaining that 0x1 freezes the board is fine; a *call* with it
+  # is not. Strip comments, then look.
+  local hit
+  hit="$(cat "$lib" "$INSTALLER" "$ROOT/scripts"/*.sh "$ROOT/scripts/chromeos"/*.sh 2>/dev/null \
+         | sed 's/[[:space:]]*#.*$//' | grep -- '--flags 0x1' || true)"
+  if [[ -n "$hit" ]]; then
     echo "--flags 0x1 found: it freezes this board"; return 1
   fi
 }
 
 test_cmdline_single_source() {
-  # three scripts need the same command line: they must not drift apart
-  local a b c
-  a="$(grep -m1 -o "console= loglevel=7.*pseudo_nmi=1" "$INSTALLER")"
-  b="$(grep -m1 -o "console= loglevel=7.*pseudo_nmi=1" "$ROOT/scripts/repair-boot.sh")"
-  c="$(grep -m1 -o "console= loglevel=7.*pseudo_nmi=1" "$ROOT/scripts/set-cmdline.sh")"
-  [[ -n "$a" && "$a" == "$b" && "$a" == "$c" ]] \
-    || { echo "the kernel command line differs between scripts"; return 1; }
-  [[ "$a" == "$TARKIN_CMDLINE" ]] || { echo "the hardcoded line differs from scripts/lib-tarkin.sh"; return 1; }
+  # The command line used to be copied into three scripts and compared. Since
+  # phase 12 there is one definition, in lib-kernel-recovery.sh, and the test
+  # asserts that none of the callers has grown its own copy again.
+  local lib="$ROOT/scripts/lib-kernel-recovery.sh" canon
+  canon="$(grep -m1 -o "console= loglevel=7.*pseudo_nmi=1" "$lib")"
+  [[ -n "$canon" ]] || { echo "no command line in $lib"; return 1; }
+  [[ "$canon" == "$TARKIN_CMDLINE" ]] \
+    || { echo "the library's line differs from scripts/lib-tarkin.sh"; return 1; }
+  local f
+  for f in "$INSTALLER" "$ROOT/scripts/repair-boot.sh" "$ROOT/scripts/set-cmdline.sh"; do
+    if grep -q 'console= loglevel=7' "$f"; then
+      echo "${f#"$ROOT"/} carries its own copy of the command line"; return 1
+    fi
+  done
+  grep -q 'TARKIN_DEFAULT_CMDLINE' "$ROOT/scripts/set-cmdline.sh" \
+    || { echo "set-cmdline.sh does not use the shared default line"; return 1; }
 }
 
 test_devkeys_present_check() {

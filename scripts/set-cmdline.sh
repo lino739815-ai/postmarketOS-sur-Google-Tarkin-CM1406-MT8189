@@ -8,8 +8,11 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib-chromeos.sh
 . "$HERE/lib-chromeos.sh"
+# shellcheck source=lib-kernel-recovery.sh
+. "$HERE/lib-kernel-recovery.sh"
 
-DEFAULT_CMDLINE='console= loglevel=7 init=/sbin/init root=PARTUUID=%U/PARTNROFF=1 rootwait rw noinitrd net.ifnames=0 lsm=capability,landlock,yama,bpf cpuidle.governor=teo irqchip.gicv3_pseudo_nmi=1'
+# The one definition, in scripts/lib-kernel-recovery.sh (sourced below).
+DEFAULT_CMDLINE="$TARKIN_DEFAULT_CMDLINE"
 KB=/usr/share/vboot/devkeys/kernel.keyblock
 SK=/usr/share/vboot/devkeys/kernel_data_key.vbprivk
 die() { echo "[-] $*" >&2; exit 1; }
@@ -77,9 +80,12 @@ echo "New command line:"
 printf '  %s\n' "$new"
 
 printf '%s\n' "$new" > "$tmp/cmdline"
-futility vbutil_kernel --repack "$tmp/kernel.bin" --oldblob "$tmp/blob.bin" \
-  --keyblock "$KB" --signprivate "$SK" --config "$tmp/cmdline" --flags 0
-futility vbutil_kernel --verify "$tmp/kernel.bin" >/dev/null || die "The re-signed kernel does not verify."
+# One repack implementation, in scripts/lib-kernel-recovery.sh (flags 0 there:
+# 0x1 freezes this board).
+tarkin_repack_kernel "$tmp/blob.bin" "$tmp/kernel.bin" "$new" >/dev/null \
+  || die "The re-signed kernel does not verify: $(rc_last)"
+VBOOT_MIN_SIZE=1 tarkin_verify_kernel "$tmp/kernel.bin" \
+  || die "The re-signed kernel does not verify: $(rc_last)"
 dd if="$tmp/kernel.bin" of="$part1" bs=1M conv=fsync status=none
 sync
 cgpt add -i 1 -S 1 -T 1 -P 15 "$DEV"
