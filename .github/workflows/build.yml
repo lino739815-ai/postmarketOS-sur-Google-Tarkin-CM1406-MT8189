@@ -67,14 +67,16 @@ jobs:
           exit $fail
 
       - name: shellcheck
+        # A gate, not a comment. It was `|| true` (informational) and it had
+        # drifted to a real error in scripts/build/assemble-usb-image.sh --
+        # `local` at top level -- which nobody saw because the step could not
+        # fail. Errors only: the suites are the gate, and shellcheck's opinion on
+        # intentional word splitting over sysfs paths is noise.
         run: |
-          # Informational for now: the suites are the gate, and shellcheck's
-          # opinion on intentional patterns (word splitting in loops over sysfs
-          # paths) is noisy. Errors only.
-          if command -v shellcheck >/dev/null; then
-            shellcheck -S error -e SC1091,SC2034 \
-              $(find scripts install tests -name '*.sh') || true
+          if ! command -v shellcheck >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
           fi
+          shellcheck -S error -e SC1091,SC2034 $(find scripts install tests -name '*.sh')
 
       - name: offline test suite
         # The failing suite's own output is raised as annotations: this project

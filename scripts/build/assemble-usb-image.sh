@@ -248,7 +248,9 @@ if command -v futility >/dev/null 2>&1; then
   fi
 fi
 if (( ! BLOB_OK )); then
-  local vboot_input_log
+  # Not `local`: this is top-level script code, not a function. shellcheck's
+  # SC2168 was an error in a script that CI only reports as informational, so
+  # it had been sitting there unchecked.
   vboot_input_log="$(mktemp)"
   if python3 "$REPO_ROOT/scripts/vboot/vboot_kernel.py" verify "$KERNEL" \
        --min-size $(( 1024 * 1024 )) >"$vboot_input_log" 2>&1; then
