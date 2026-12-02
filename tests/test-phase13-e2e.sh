@@ -89,8 +89,8 @@ t_run() {
     # usually "the installer refused for a different reason than expected", and
     # that reason is in the installer's own first line, not in the assertion.
     printf 'SAID|%s|%s\n' "$name" \
-      "$(grep -E '^\[-\]|^! |^Error on line' "$TMP/last.out" 2>/dev/null \
-           | head -4 | tr '\n' ' ' | cut -c1-500)"
+      "$(grep -E '^\[-\]|^! |^Error on line|^  \[FAIL\]|^  \[warn\]' "$TMP/last.out" 2>/dev/null \
+           | head -6 | tr '\n' ' ' | cut -c1-600)"
   fi
 }
 fail() { echo "$*"; : > "$TMP/.failed"; return 1; }
