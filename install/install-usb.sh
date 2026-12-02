@@ -14,7 +14,10 @@ USER_PASS=""
 WIFI_SSID="${WIFI_SSID:-}"
 WIFI_PASS="${WIFI_PASS:-}"
 MNT="/usr/local/tarkin_pmos_root"
-WORK="/var/tmp"
+# Where the log and the prepared kernel live. /var/tmp survives a reboot, which
+# is the point: the log is the only record of an install that killed the
+# machine. Overridable so a test does not write to the machine's /var/tmp.
+WORK="${TARKIN_WORK_DIR:-/var/tmp}"
 STATE_DIR="${TARKIN_STATE_DIR:-/var/tmp/tarkin-install}"
 STATE="$STATE_DIR/state"
 DL_DIR="$STATE_DIR/download"
@@ -32,6 +35,19 @@ KERNEL_SLOT="${TARKIN_KERNEL_SLOT:-0}"
 DRY_RUN=0
 RESUMABLE=0
 PASS_MIN=8
+# Phase 13: the whole preparation runs here, so these are no longer separate
+# scripts the user has to remember.
+SELECT_ONLY=0        # --select-only: list the candidate sticks and stop
+FRESH=0              # --fresh: ignore an interrupted install and start over
+DIE_DEFERRED=0       # 1 while die's message is being captured, not printed
+DEFERRED_DIE=""      # the captured message
+ASSUME_YES=0         # --yes: non-interactive (still needs CONFIRM_ERASE)
+DEV_GIVEN=0          # was a device named on the command line?
+STAGES_DONE=()       # stages that finished, for the failure report
+STAGES_RUN=0         # has any destructive stage started?
+HAVE_TTY=0           # is stdin a terminal? decided after argument parsing
+TARKIN_PF_KERNEL_PART=""
+TARKIN_TEST_ALLOW_REGULAR="${TARKIN_TEST_ALLOW_REGULAR:-0}"   # tests: allow a plain file as the stick
 
 # The command line has ONE definition, in scripts/lib-kernel-recovery.sh, next
 # to the repack that writes it. It used to be copied into three scripts, and
@@ -42,6 +58,10 @@ PASS_MIN=8
 . "$REPO_ROOT/scripts/lib-kernel-recovery.sh"
 # shellcheck source=../scripts/lib-chromeos.sh
 . "$REPO_ROOT/scripts/lib-chromeos.sh"
+# shellcheck source=../scripts/lib-usb-select.sh
+. "$REPO_ROOT/scripts/lib-usb-select.sh"
+# shellcheck source=../scripts/lib-preflight.sh
+. "$REPO_ROOT/scripts/lib-preflight.sh"
 # shellcheck source=../scripts/lib-tarkin.sh
 . "$REPO_ROOT/scripts/lib-tarkin.sh"
 # shellcheck source=../scripts/lib-modules.sh
@@ -126,8 +146,63 @@ state_del() {
 }
 step_done() { [[ "$(state_get "STEP_$1")" == "done" ]]; }
 mark_done() { state_set "STEP_$1" "done"; echo "   [step '$1' recorded as done]"; }
-STICK_STEPS=(STEP_partition STEP_extract STEP_packages STEP_password STEP_wifi STEP_complete MODULES_KVER STICK_PARTUUID KEYMAP KERNEL_SLOT)
+STICK_STEPS=(STEP_partition STEP_kernel STEP_extract STEP_packages STEP_password STEP_wifi STEP_complete MODULES_KVER STICK_PARTUUID KEYMAP KERNEL_SLOT)
+# A prepared kernel belongs to the ChromeOS build that produced it: if ChromeOS
+# updates, the modules and the blob no longer match. The sha256 of the source
+# partition is recorded with the step, so a resume after an update refuses
+# instead of silently writing the old kernel with new modules.
 FS_STEPS=(STEP_extract STEP_packages STEP_password STEP_wifi STEP_complete MODULES_KVER)
+
+# ===========================================================================
+# Failure reporting (phase 13, section 6)
+# ===========================================================================
+# Every stage that finishes is recorded. When something fails, the report says
+# which stages completed, whether the stick has been written to, and how to
+# restart -- and it never says the stick is bootable, because a failed install
+# is not evidence of anything.
+STAGE_LOG=()
+stage() { STAGE_LOG+=("$1"); echo "   [stage] $1"; }
+
+stick_written() {
+  # Has anything been written to the stick yet? Decided from the state file, not
+  # from a flag in memory: a resumed run may have partitioned on a previous boot.
+  step_done partition
+}
+
+failure_report() {
+  local rc="$1" stages
+  echo
+  echo "=============================== FAILED ==============================="
+  echo "Exit code: $rc"
+  echo
+  echo "Stages completed:"
+  if (( ${#STAGE_LOG[@]} == 0 )); then
+    echo "   none"
+  else
+    printf '   - %s\n' "${STAGE_LOG[@]}"
+  fi
+  echo
+  if stick_written; then
+    echo "The USB stick HAS been written to, partially."
+    echo "   It is NOT bootable as it stands. Do not press Ctrl+U expecting it to"
+    echo "   work: a half-written stick either does nothing or panics."
+    echo "   Keep the same stick plugged in and run the same command again; it"
+    echo "   offers to resume at the first unfinished stage. Or run with --fresh"
+    echo "   to start over (the stick is erased again)."
+  else
+    echo "The USB stick has NOT been written to. It is exactly as it was."
+    echo "   ChromeOS and the internal eMMC were not modified."
+  fi
+  if [[ -n "${KERNEL_TMP_DIR:-}" && -s "${KERNEL_TMP_DIR:-}/stock.bin" ]]; then
+    echo
+    echo "The unmodified ChromeOS kernel was saved as:"
+    echo "   $KERNEL_TMP_DIR/stock.bin"
+    echo "   sha256 $(sha256sum "$KERNEL_TMP_DIR/stock.bin" 2>/dev/null | awk '{ print $1 }')"
+    echo "   (copy it somewhere safe before rebooting: /var/tmp does not survive)"
+  fi
+  [[ -f "$LOG" ]] && echo && echo "Full log: $LOG"
+  echo "====================================================================="
+}
 
 cleanup() {
   local rc=$?
@@ -139,21 +214,62 @@ cleanup() {
     umount "$MNT" || true
   fi
   rmdir "$MNT" 2>/dev/null || true
-  [[ -z "$KERNEL_TMP_DIR" ]] || rm -rf "$KERNEL_TMP_DIR"
-  if (( rc != 0 && RESUMABLE )); then
-    cat >&2 <<EOF
+  # The recovery copy is the one thing worth keeping after a failure, so the
+  # kernel directory is only removed on success. On failure the user is told
+  # exactly where stock.bin is.
+  if (( rc == 0 )); then
+    [[ -z "$KERNEL_TMP_DIR" ]] || rm -rf "$KERNEL_TMP_DIR"
+  fi
+  if (( rc != 0 )); then
+    failure_report "$rc"
+    if (( RESUMABLE )); then
+      cat <<EOF
 
 [-] The install stopped before the end (exit code $rc). What is already done is kept.
-    Fix the problem shown above, keep the same stick plugged in, then run the same command again:
-        sudo bash install.sh
-    It offers to resume where it stopped. Full log: $LOG
+    Fix the problem shown above, keep the same stick plugged in, then run the
+    same command again:
+        sudo bash install/install-usb.sh
+    It offers to resume where it stopped.
 EOF
+    fi
   fi
 }
 trap cleanup EXIT
 trap 'echo "[-] Error on line $LINENO (exit $?): $BASH_COMMAND" >&2' ERR
+# Ctrl+C, SIGHUP (connection lost) and SIGTERM (shutdown) all take the same path
+# as a normal failure: report, keep the recovery copy, tell the user how to
+# restart. ChromeOS closing the VT on a lid close is SIGHUP, and it used to kill
+# the installer silently.
+trap 'echo; echo "[-] Interrupted (signal)." >&2; exit 130' INT
+trap 'echo; echo "[-] Hung up or terminated. The stick may be partially written." >&2; exit 143' TERM HUP
 
-die() { echo "[-] $*" >&2; exit 1; }
+# die: a fatal, user-caused problem. Collected while the target is still being
+# chosen (inside `$(resolve_dev ...)`, a plain exit would leave an empty
+# variable behind and let the caller carry on with no device), thrown as soon
+# as the choice is over.
+die() {
+  if (( DIE_DEFERRED )); then
+    DEFERRED_DIE="$(printf '%s' "$*")"
+    exit 1
+  fi
+  echo "[-] $*" >&2
+  exit 1
+}
+
+# ===========================================================================
+# Choosing the target disk (phase 13)
+# ===========================================================================
+# The user no longer passes a device: the installer lists what it can see, says
+# which disks are usable and why the others are not, and asks. Three rules hold
+# this together:
+#
+#   * a disk is only offered if every check in lib-usb-select.sh passed;
+#   * nothing is ever chosen automatically, not even when there is one stick;
+# The chooser (listing, refusing, asking, confirming) lives in its own file so
+# that the tests drive this exact code. See scripts/lib-choose-usb.sh.
+# shellcheck source=../scripts/lib-choose-usb.sh
+. "$REPO_ROOT/scripts/lib-choose-usb.sh"
+
 CURL_OPTS=(--fail --location --show-error --connect-timeout 20 --retry 3 --retry-delay 3 --speed-time 45 --speed-limit 2000)
 
 while [[ $# -gt 0 ]]; do
@@ -168,10 +284,23 @@ while [[ $# -gt 0 ]]; do
     --wifi-pass|-w) die "Do not pass Wi-Fi passwords on the command line; the installer prompts for it." ;;
     --resume)       RESUME=1; shift ;;
     --dry-run)      DRY_RUN=1; shift ;;
+    --select-only)  SELECT_ONLY=1; shift ;;
+    --fresh)        FRESH=1; shift ;;
+    --yes|-y)       ASSUME_YES=1; shift ;;
     -h|--help)
       cat <<'USAGE'
-Usage: sudo env CONFIRM_ERASE=/dev/sdX bash install/install-usb.sh [options] /dev/sdX
-       (normally started by:  sudo bash install.sh)
+Usage: sudo bash install/install-usb.sh [options] [/dev/sdX]
+
+  With no device, the installer lists the disks it can see, says which ones are
+  usable USB sticks and why the others are not, and asks you to confirm the one
+  to erase. It runs every preparation step itself (board, tools, devkeys, the
+  running ChromeOS kernel, the repack) before it touches the stick: you do not
+  need to run preflight-tarkin.sh, extract-kernel.sh or repack-kernel.sh first.
+
+  Naming a device skips the question, never the checks:
+      sudo bash install/install-usb.sh /dev/sda
+  Scripted runs must also set CONFIRM_ERASE=<the same device>.
+
 Options:
   --pmos,    -p <file|http(s)-url>  root filesystem tarball to use instead of the automatic download
                                   (postmarketOS/Alpine aarch64 rootfs; a matching .sha256 is used when present)
@@ -188,6 +317,9 @@ Options:
                                   p1 keeps priority 15 - see docs/BOOT-SELECTION.md
   --resume                        Continue an interrupted install on the same stick (finished steps are skipped).
   --dry-run                       Run the checks and show the plan; download, write and change nothing.
+  --select-only                   List the disks, say which are usable, and stop. Writes nothing.
+  --fresh                         Ignore an interrupted install on the stick and start over.
+  --yes,          -y              Do not ask again for the final go-ahead (CONFIRM_ERASE is still required).
 Environment:
   CONFIRM_ERASE=/dev/sdX  required, must equal the target device
   TARKIN_PASSWORD_FILE=F  non-interactive runs: the password for user is the first line of this root-only file
@@ -200,7 +332,7 @@ Environment:
 USAGE
       exit 0 ;;
     -*) die "Unknown option: $1" ;;
-    *)  [[ -z "$DEV" ]] || die "Unknown argument: $1"; DEV="$1"; shift ;;
+    *)  [[ -z "$DEV" ]] || die "Unknown argument: $1"; DEV="$1"; DEV_GIVEN=1; shift ;;
   esac
 done
 
@@ -209,43 +341,108 @@ case "$NET_MODE" in
   *) die "--network must be 'wpa' (wpa_supplicant + dhcpcd) or 'nm' (NetworkManager), not '$NET_MODE'." ;;
 esac
 
-[[ -n "$DEV" ]]       || die "Usage: sudo $0 [options] /dev/sdX"
-[[ "$EUID" -eq 0 ]]   || die "Run this script as root."
-[[ -b "$DEV" ]]       || die "Target is not a block device: $DEV"
+[[ "$EUID" -eq 0 ]]   || die "Run this script as root: sudo bash install/install-usb.sh"
 
 echo "=== postmarketOS-sur-Google-Tarkin-CM1406 v$TARKIN_VERSION - target: ASUS Chromebook CM1406 (Google Tarkin, MT8189) ==="
 (( DRY_RUN )) && echo "=== DRY RUN: nothing is downloaded, written or changed ==="
 
-command -v rootdev >/dev/null 2>&1 || die "rootdev not found: run this on the Chromebook, in ChromeOS Developer Mode."
+# Refuse anything that is not a Chromebook before asking the user to choose a
+# stick: on another machine the whole procedure is meaningless, and the kernel
+# partition we would read belongs to a different board.
+command -v rootdev >/dev/null 2>&1 \
+  || die "rootdev not found: run this on the Chromebook, in ChromeOS Developer Mode (VT2), not on a PC and not in a container."
 
-if [[ "${FORCE_BOARD:-0}" != 1 ]]; then
-  compat="$(tr '\0' ' ' 2>/dev/null < /proc/device-tree/compatible || true)"
-  [[ "$compat" == *google,tarkin* ]] \
-    || die "This is not a google,tarkin board (compatible: ${compat:-unreadable}). Set FORCE_BOARD=1 to override."
+# A named device that does not exist is a typo, and the user should hear about a
+# typo at once instead of after a screenful of preflight. This is a read-only
+# existence test; the full validation (whole disk? USB? the running disk?) stays
+# below, where the rules have the information they need to give a reason.
+if (( DEV_GIVEN )); then
+  _d="$DEV"; [[ "$_d" == /dev/* ]] || _d="/dev/$DEV"
+  # A partition is checked first, because /dev/sda1 exists on every machine and
+  # "No such device: /dev/sda1" would be a lie. The base disk is what the user
+  # meant, and the message says so.
+  if ! tarkin_is_whole_disk "$_d"; then
+    _base="$(tarkin_target_base "$_d" 2>/dev/null || true)"
+    if [[ -n "$_base" ]] && tarkin_is_whole_disk "/dev/$_base"; then
+      die "$DEV is a partition of /dev/$_base, not a disk. This installer writes the whole stick; pass /dev/$_base."
+    fi
+  fi
+  [[ -e "$_d" || -L "$_d" ]] || die "No such device: $DEV. Run without a device argument to see the disks."
 fi
 
-name="$(basename "$DEV")"
-[[ "$DEV" =~ mmcblk ]] && die "$DEV looks like internal eMMC. This installer only targets USB drives."
-[[ -d "/sys/block/$name" ]] || die "$DEV is not a whole disk. Pass the device (e.g. /dev/sda), not a partition."
-[[ "$(readlink -f "/sys/class/block/$name")" == *"/usb"* ]] \
-  || die "$DEV is not identified as a USB device by sysfs (USB sticks and USB-connected SSDs are accepted; internal disks are not)."
-[[ "$(rootdev -s -d 2>/dev/null || true)" != "$DEV" ]] \
-  || die "$DEV is the disk ChromeOS is running from."
-safe_why="$(tarkin_is_safe_usb_disk "$DEV" 2>&1)" || die "Refusing $DEV: $safe_why"
+# ---------------------------------------------------------------------------
+# Stage 1 - preflight. Nothing below this line writes to a device until every
+# check has passed, so every failure here can honestly say "nothing changed".
+# ---------------------------------------------------------------------------
+tarkin_preflight || die "Preflight failed. Nothing was written and nothing was changed."
 
-for c in cgpt futility blockdev mkfs.ext4 bsdtar sha256sum blkid dd findmnt mountpoint chroot crossystem curl unshare awk od; do
-  command -v "$c" >/dev/null 2>&1 || die "Required command is missing: $c"
-done
-# The signing keys, the kernel partition and the command line are all decided
-# in scripts/lib-kernel-recovery.sh, so the installer, the recovery script and
-# the diagnostics cannot disagree about which partition is the kernel. That
-# disagreement is exactly how a build ends up signing the wrong bytes.
-tarkin_vboot_ready || die "cannot sign a kernel on this machine: $(rc_last)"
-part_kern="$(tarkin_stock_kernel_partition)" || die "$(rc_last)"
+part_kern="$TARKIN_PF_KERNEL_PART"
+KVER="$(tarkin_running_kernel_version)"
 
-KVER="$(uname -r)"
-[[ -d "/lib/modules/$KVER" ]] || die "ChromeOS kernel modules not found in /lib/modules/$KVER."
-[[ -d /lib/firmware ]]        || die "ChromeOS firmware directory /lib/firmware not found."
+# ---------------------------------------------------------------------------
+# Stage 2 - choose the target
+# ---------------------------------------------------------------------------
+HAVE_TTY=0
+[[ -t 0 ]] && HAVE_TTY=1
+
+if (( SELECT_ONLY )); then
+  echo
+  echo "== Disks (--select-only: nothing is written)"
+  rows="$(tarkin_usb_list_all)"
+  show_disk_table "$rows"
+  mapfile -t _cands < <(awk -F '\t' '$5 == 1 { print $1 }' <<<"$rows")
+  if (( ${#_cands[@]} == 0 )); then
+    echo "No usable USB stick right now. Plug one in and run again."
+    exit 1
+  fi
+  echo "Usable: ${_cands[*]}"
+  exit 0
+fi
+
+if (( DEV_GIVEN )); then
+  # The user named a disk. That skips the question, not the checks: resolve_dev
+  # and the refusal list below are the same ones the interactive path uses.
+  DIE_DEFERRED=1
+  DEV="$(resolve_dev "$DEV")"; rc=$?
+  DIE_DEFERRED=0
+  if (( rc != 0 )); then
+    die "${DEFERRED_DIE:-cannot use $DEV as a target}"
+  fi
+  why="$(tarkin_usb_refusal "$DEV")"
+  if [[ -n "$why" ]]; then
+    {
+      echo "[-] Refusing $DEV:"
+      printf '%s\n' "$why" | sed 's/^/      - /'
+      echo "    Nothing was written."
+      echo "    The internal eMMC is refused even when named explicitly: this"
+      echo "    installer only writes USB sticks, and ChromeOS stays where it is."
+      echo "    Run without a device argument to see what is usable."
+    } >&2
+    exit 1
+  fi
+else
+  # No device argument: list, explain, ask. ask_for_device prints the chosen
+  # path or exits; there is no default and no automatic choice.
+  DIE_DEFERRED=1
+  DEV="$(ask_for_device)"; rc=$?
+  DIE_DEFERRED=0
+  if (( rc != 0 )); then
+    die "${DEFERRED_DIE:-no device chosen}"
+  fi
+  why="$(tarkin_usb_refusal "$DEV")"
+  [[ -z "$why" ]] || die "Refusing $DEV: $(head -n 1 <<<"$why")"
+fi
+
+is_device() { tarkin_is_block "$1"; }
+is_device "$DEV" || die "$DEV is not a block device."
+
+# ---------------------------------------------------------------------------
+# Stage 3 - the target is decided; report what will happen to it
+# ---------------------------------------------------------------------------
+echo
+echo "Target       : $DEV ($(tarkin_usb_size_h "$(tarkin_disk_row_bytes "$DEV")"), $(tarkin_disk_model "$DEV"))"
+echo "ChromeOS stays: $part_kern is only READ; the internal eMMC is never opened for writing."
+echo "Will be erased: everything on $DEV."
 
 part1="$(tarkin_part "$DEV" 1)"; part2="$(tarkin_part "$DEV" 2)"
 
@@ -260,6 +457,12 @@ if (( RESUME )); then
   if [[ "$(state_get KERNEL_SLOT)" == "1" ]] && (( ! KERNEL_SLOT )); then
     die "--resume: this stick was created WITH --kernel-slot. Add the flag again (the slot is already in its partition table and will be reused)."
   fi
+fi
+
+if (( FRESH )); then
+  # A failed install leaves step markers behind. --fresh says "do not trust
+  # them": the next run repartitions and reinstalls from the beginning.
+  state_del "${STICK_STEPS[@]}" 2>/dev/null || true
 fi
 
 if (( RESUMING )); then
@@ -353,6 +556,10 @@ pmos_repo_url() {
 ARCHIVE=""
 ARCHIVE_URL=""
 ROOTFS_READY=0
+# Declared empty up front: get_rootfs tests ${#PMOS_URLS[@]} under `set -u`, and
+# an array that was never assigned is an unbound-variable error there, not an
+# empty array. That turned "no --pmos given" into a crash on every fresh run.
+PMOS_URLS=()
 get_rootfs() {
   local u saved_url want got tried=" " base
   if [[ -n "$PMOS_SOURCE" && "$PMOS_SOURCE" != http* ]]; then
@@ -622,7 +829,27 @@ if (( RESUMING )) && step_done password; then
   echo "== Password for user: set by the interrupted run, kept."
 fi
 
-busy_list() { tarkin_stick_blockers "$DEV" 2>/dev/null || true; }
+# busy_list: what is holding the stick.
+#
+# The `|| true` is not enough on its own. tarkin_stick_blockers ends with a
+# `while ... done < ...` loop, and a loop whose last command failed returns
+# non-zero even though the function's own `return 0` comes after it -- except
+# that an ERR trap fires at the failing command, before that return. Under
+# `set -e` the installer therefore died with "Error on line ... busy_list" on a
+# machine where NOTHING was using the stick, which is every normal run. The
+# helper is correct; running it inside a shell that traps ERR is not. Turning
+# the option off around the call makes the helper's own status the only thing
+# that matters, which is what this function is for.
+busy_list() {
+  local out rc
+  set +e
+  out="$(tarkin_stick_blockers "$DEV" 2>/dev/null)"
+  rc=$?
+  set -e
+  printf '%s\n' "$out"
+  (( rc == 0 )) || true
+  return 0
+}
 show_busy() { printf '%s\n' "$1" | cut -f2- | sed 's/^/      - /'; }
 stop_busy() {
   {
@@ -640,6 +867,7 @@ settle() {
 }
 
 echo "== Checking that nothing uses $DEV..."
+stage "killed-by-user check: nothing is using $DEV"
 for _ in 1 2 3; do
   busy="$(busy_list)"
   hard="$(printf '%s\n' "$busy" | grep -v -e '^mount-here' -e '^mount-other' -e '^$' || true)"
@@ -690,21 +918,83 @@ if (( NEED_PASSWORD )); then
   read_password
 fi
 
-echo "Target USB device : $DEV"
-echo "Stock kernel      : $part_kern ($KVER)"
+# ---------------------------------------------------------------------------
+# Stage 4 - the kernel, before anything is written to the stick
+# ---------------------------------------------------------------------------
+# Order matters: the rootfs download, the repack and the FIT validation all
+# happen here, while the stick is still untouched. If the kernel cannot be
+# recovered this exits with a diagnostic and the stick is exactly as it was --
+# rather than the old behaviour, where a failure after partitioning left a stick
+# with a partition table and nothing in it.
 if (( RESUMING )); then
   echo "Resuming          : finished steps are skipped; unfinished ones are redone on $DEV."
 else
   echo "WARNING: all data on $DEV will be erased."
 fi
-if [[ "${CONFIRM_ERASE:-}" != "$DEV" ]]; then
-  [[ -t 0 ]] || die "Non-interactive run refused. Set CONFIRM_ERASE='$DEV' to confirm."
-  read -r -p "Type '$DEV' to continue: " confirmation
-  [[ "$confirmation" == "$DEV" ]] || die "Confirmation did not match; aborting."
+echo
+
+if (( ! RESUMING )) || ! step_done kernel; then
+  echo "== Preparing the kernel from this Chromebook (read-only on ChromeOS)"
+  KERNEL_TMP_DIR="$(mktemp -d "$WORK/tarkin-kernel.XXXXXX")"
+
+  # 1. Read the running kernel partition and keep the recovery copy. This is the
+  #    only artefact that exists nowhere else, so it is taken first.
+  echo "   reading $part_kern ..."
+  tarkin_recover_kernel "$KERNEL_TMP_DIR" "$CMDLINE" \
+    || die "cannot prepare a bootable kernel: $(rc_last)
+    Nothing was written to $DEV. ChromeOS is untouched."
+  mv "$KERNEL_TMP_DIR/chromeos/stock.bin" "$KERNEL_TMP_DIR/stock.bin"
+  mv "$KERNEL_TMP_DIR/chromeos/kernel.bin" "$KERNEL_TMP_DIR/kernel.bin"
+  cp "$KERNEL_TMP_DIR/chromeos/recovery.txt" "$KERNEL_TMP_DIR/recovery.txt" 2>/dev/null || true
+  printf '%s\n' "$CMDLINE" > "$KERNEL_TMP_DIR/cmdline"
+  echo "   stock  : $TARKIN_STOCK_SHA256"
+  echo "   signed : $TARKIN_REPACK_SHA256 (verified: $TARKIN_VERIFY_METHOD)"
+
+  # 2. Validate the payload that will actually be handed to the firmware: the
+  #    FIT, the kernel node, the board DTB and the five overlays. A repack
+  #    copies the body verbatim, so if the body is wrong, signing it only makes
+  #    a well-formed partition that boots to a black screen.
+  echo "== Validating the kernel payload the firmware will load"
+  if ! bash "$REPO_ROOT/scripts/chromeos/inspect-fit.sh" "$KERNEL_TMP_DIR/stock.bin" \
+        > "$KERNEL_TMP_DIR/fit-report.txt" 2>&1; then
+    sed 's/^/     /' "$KERNEL_TMP_DIR/fit-report.txt" >&2
+    die "the ChromeOS kernel on this machine is not the Tarkin FIT (see above).
+    A repack cannot add a device tree that is not there, so this stick could
+    never boot with a display, a keyboard or eMMC. Nothing was written to $DEV."
+  fi
+  grep -E 'kind|images |board DTB|\[' "$KERNEL_TMP_DIR/fit-report.txt" | sed 's/^/     /'
+  echo "   [ok] the payload carries the Tarkin DTB and all five overlays"
+  echo "   [ok] signature verified against the developer keys on this machine"
+  echo "        (this proves the format and the key use; whether this board's"
+  echo "         GBB trusts the subkey is a property of the machine, not of the file)"
+
+  (( $(stat -c %s "$KERNEL_TMP_DIR/kernel.bin") <= 64 * 1024 * 1024 )) \
+    || die "the signed kernel exceeds the 64 MiB kernel partition. Nothing was written to $DEV."
+  state_set KERNEL_DIR "$KERNEL_TMP_DIR"
+  (( DRY_RUN )) || mark_done kernel
+else
+  echo "== [resume] the kernel was prepared earlier; reading it back from the last run."
+  KERNEL_TMP_DIR="$(state_get KERNEL_DIR)"
+  [[ -s "$KERNEL_TMP_DIR/kernel.bin" ]] \
+    || die "--resume: the prepared kernel is gone from $KERNEL_TMP_DIR (a reboot clears /var/tmp). Run without --resume."
 fi
+
+# ---------------------------------------------------------------------------
+# Stage 5 - the user's decision, asked once, last
+# ---------------------------------------------------------------------------
+# Everything above is read-only on ChromeOS and nothing has touched the stick
+# yet, so this is the last moment at which "no" costs nothing.
+echo
+echo "Target USB device : $DEV"
+echo "Stock kernel      : $part_kern ($KVER)"
+echo "Everything on $DEV will be ERASED. ChromeOS on the internal eMMC is not touched."
+# The one destructive question. Everything above this line is read-only on the
+# stick, and everything that can be checked has been checked.
+confirm_target
 
 exec > >(tee -a "$LOG") 2>&1
 echo "[i] $(date -u +%FT%TZ) v$TARKIN_VERSION $( (( RESUMING )) && echo resume || echo fresh) install on $DEV. Full log: $LOG (survives a reboot; send it if the machine restarts again)"
+STAGES_RUN=1
 RESUMABLE=1
 if (( ! RESUMING )); then
   state_del "${STICK_STEPS[@]}"
@@ -717,20 +1007,14 @@ state_set KERNEL_SLOT "$KERNEL_SLOT"
 save_sysctl
 throttle_writeback
 
-echo "== Repacking the running ChromeOS kernel with the developer keys..."
-KERNEL_TMP_DIR="$(mktemp -d "$WORK/tarkin-kernel.XXXXXX")"
-# One implementation, in lib-kernel-recovery.sh: it reads the partition, checks
-# that the body is the Tarkin FIT (a repack cannot add a DTB that is not there),
-# repacks with --flags 0, and verifies the result.
-tarkin_recover_kernel "$KERNEL_TMP_DIR" "$CMDLINE" || die "kernel recovery failed: $(rc_last)"
-mv "$KERNEL_TMP_DIR/chromeos/stock.bin" "$KERNEL_TMP_DIR/stock.bin"
-mv "$KERNEL_TMP_DIR/chromeos/kernel.bin" "$KERNEL_TMP_DIR/kernel.bin"
-printf '%s\n' "$CMDLINE" > "$KERNEL_TMP_DIR/cmdline"
-cp "$KERNEL_TMP_DIR/chromeos/recovery.txt" "$KERNEL_TMP_DIR/recovery.txt" 2>/dev/null || true
-echo "   stock : $TARKIN_STOCK_SHA256"
-echo "   signed: $TARKIN_REPACK_SHA256 (verified: $TARKIN_VERIFY_METHOD)"
-(( $(stat -c %s "$KERNEL_TMP_DIR/kernel.bin") <= 64 * 1024 * 1024 )) || die "Signed kernel exceeds the 64 MiB kernel partition."
+# The kernel was prepared and validated in stage 4, before the stick was touched.
+echo "== Kernel ready: ${TARKIN_STOCK_SHA256:-(from the previous run)} -> $( [[ -s "$KERNEL_TMP_DIR/kernel.bin" ]] && sha256sum "$KERNEL_TMP_DIR/kernel.bin" | awk '{ print $1 }' || echo '?' )"
+echo "   prepared in $KERNEL_TMP_DIR (stock.bin is the recovery copy; keep the log)"
 
+# Firmware switches come after the kernel exists and after the user said yes --
+# changing them for an install that then failed would leave the machine with USB
+# boot allowed and nothing to boot. This never touches the GBB or write
+# protection: it sets two ChromeOS NVRAM boot switches and reads them back.
 echo "== Enabling developer-mode USB boot..."
 tarkin_enable_usb_boot || die "crossystem did not enable USB boot of developer-signed kernels (see the line above)."
 echo "   $(tarkin_usb_boot_state) dev_boot_signed_only=$(crossystem dev_boot_signed_only)"
@@ -738,7 +1022,7 @@ echo "   $(tarkin_usb_boot_state) dev_boot_signed_only=$(crossystem dev_boot_sig
 unmount_all() {
   local p _
   for p in "$DEV"?*; do
-    [[ -b "$p" ]] || continue
+    is_device "$p" || continue
     for _ in 1 2 3; do
       findmnt -rn -S "$p" >/dev/null 2>&1 || break
       umount "$p" 2>/dev/null \
@@ -782,12 +1066,14 @@ wipe_old_signatures() {
   dd if=/dev/zero of="$DEV" bs=512 seek=139264 count=8192 conv=notrunc,fsync status=none
 }
 echo "== Unmounting existing partitions on $DEV..."
+stage "old partitions released"
 release_stick "partitioned or formatted" "Nothing was written to it."
 
 if (( RESUMING )) && step_done partition; then
   echo "== [resume] Partition table of $DEV already written; kept."
   cgpt show "$DEV"
 else
+  stage "partition table written to $DEV"
   echo "== Partitioning $DEV (ChromeOS GPT: p1 kernel, p2 root)..."
   state_del "${FS_STEPS[@]}" STEP_partition STICK_PARTUUID
   total_sectors="$(blockdev --getsz "$DEV")"
@@ -816,7 +1102,7 @@ else
     sleep 2
   done
   cgpt show "$DEV"
-  [[ -b "$part1" && -b "$part2" ]] || die "Partition device nodes did not appear for $DEV."
+  is_device "$part1" && is_device "$part2" || die "Partition device nodes did not appear for $DEV."
   if (( size2 < expected2 - 4096 )); then
     busy="$(busy_list)"
     [[ -z "$busy" ]] || stop_busy "$busy" "formatted" "The kernel still sees the OLD partition table because of this."
@@ -826,7 +1112,8 @@ else
   state_set STICK_PARTUUID "$(cgpt show -i 2 -u "$DEV" | tr '[:upper:]' '[:lower:]')"
   mark_done partition
 fi
-[[ -b "$part1" && -b "$part2" ]] || die "Partition device nodes $part1 / $part2 are missing. Unplug and replug the stick, then run again."
+is_device "$part1" && is_device "$part2" \
+  || die "Partition device nodes $part1 / $part2 are missing. Unplug and replug the stick, then run again."
 
 STICK_MARK_DIR="$MNT/var/lib/tarkin"
 STICK_MARK="$STICK_MARK_DIR/install-extracted"
@@ -863,6 +1150,7 @@ ROOT_PARTUUID="$(blkid -s PARTUUID -o value "$part2")"
 [[ -n "$ROOT_PARTUUID" ]] || die "Could not read PARTUUID for $part2."
 
 echo "== Installing Tarkin configuration..."
+stage "root filesystem extracted to $part2"
 printf 'PARTUUID=%s / ext4 defaults,noatime 0 1\n' "$ROOT_PARTUUID" > "$MNT/etc/fstab"
 echo "google-tarkin" > "$MNT/etc/hostname"
 # The desktop account: 'user' by default (TARKIN_USER in scripts/lib-tarkin.sh),
@@ -925,7 +1213,11 @@ else
   # under /usr/lib, and Alpine's modprobe reads /lib/modules only because
   # alpine-baselayout installs /lib as a real directory (Alpine is not
   # usr-merged). lib-modules.sh holds the single definition of both paths.
-  tarkin_install_kernel_set "$MNT" "$KVER" || die "The kernel set could not be installed under /lib."
+  # The source trees are the running system's. They are variables only so a
+  # test can point at a fixture; on the machine they are the defaults and the
+  # installer never sets them.
+  tarkin_install_kernel_set "$MNT" "$KVER" "${LIB_MODULES:-/lib/modules}" "${LIB_FIRMWARE:-/lib/firmware}" \
+    || die "The kernel set could not be installed under /lib."
   sync
   state_set MODULES_KVER "$KVER"
 fi
@@ -1127,6 +1419,7 @@ sync
 
 # OpenRC services: enable the Tarkin services and networking
 echo "== Enabling OpenRC services..."
+stage "postmarketOS packages and services configured"
 # rc-update can fail inside a chroot (it needs /run and /proc); the symlink
 # fallback does the same thing and is what OpenRC reads anyway.
 enable_svc() {
@@ -1192,8 +1485,13 @@ if [[ -x "$MNT/etc/local.d/tarkin-startup.start" ]]; then
 fi
 
 echo "== Writing the signed kernel to $part1..."
-dd if="$KERNEL_TMP_DIR/kernel.bin" of="$part1" bs=1M conv=fsync status=progress
+# The stage is recorded AFTER the write, not before: a stage entry means "this
+# finished", and the failure report prints the entries as such. Recording it
+# first would have a failed dd reported as a completed stage.
+dd if="$KERNEL_TMP_DIR/kernel.bin" of="$part1" bs=1M conv=fsync status=progress \
+  || die "Writing the kernel to $part1 failed. The stick is partially written: the root filesystem is there, the kernel is not. Run the same command again to retry just this step."
 sync
+stage "kernel written to $part1"
 
 echo "== Verifying what was written to $part1..."
 ksize="$(stat -c %s "$KERNEL_TMP_DIR/kernel.bin")"
@@ -1210,6 +1508,7 @@ tarkin_verify_kernel "$KERNEL_TMP_DIR/readback.trim" \
   || die "The kernel read back from $part1 does not verify: $(rc_last)"
 cgpt add -i 1 -S 1 -T 1 -P 15 "$DEV"
 cgpt show "$DEV"
+stage "kernel read back and verified"
 echo "   Kernel on $part1: written and verified."
 
 if [[ "$PKG_OK" != 1 && "${ALLOW_NO_PKGS:-0}" != 1 ]]; then
@@ -1230,6 +1529,20 @@ RESUMABLE=0
 cat <<EOF
 ==========================================================
 [+] USB written: $DEV   (postmarketOS-sur-Google-Tarkin-CM1406 v$TARKIN_VERSION)
+
+What was verified (and what was not):
+  [x] the ChromeOS kernel on this machine was read, byte for byte, and saved
+      as the recovery copy
+  [x] it was re-signed with developer keys found ON THIS MACHINE, and the
+      result verifies: $TARKIN_VERIFY_METHOD
+  [x] the payload carries the Tarkin device tree and all five overlays
+  [x] the kernel on the stick was read back and matches what was written
+  [x] the root filesystem on the stick was mounted and checked
+  [ ] NOT verified: that this Chromebook's firmware accepts the signature.
+      That depends on the GBB root key of this machine and cannot be checked
+      from a terminal. See docs/PHASE12-ON-DEVICE.md section 4.
+  [ ] NOT verified: that postmarketOS boots. Nothing in this repository has
+      ever run on a CM1406. This is the attempt.
 
 Boot it:
  1. Leave the stick plugged in and power the Chromebook off, then on.

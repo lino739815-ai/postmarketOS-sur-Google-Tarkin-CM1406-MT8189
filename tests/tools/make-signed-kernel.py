@@ -54,6 +54,8 @@ def main(argv):
                    help="put a bare arm64 Image in the body instead of a FIT")
     p.add_argument("--no-board-dtb", action="store_true")
     p.add_argument("--overlay", action="append", default=None)
+    p.add_argument("--no-overlays", action="store_true",
+                   help="emit no overlay nodes (a FIT for some other board)")
     p.add_argument("--min-size", type=int, default=0,
                    help="pad the result to at least this many bytes")
     a = p.parse_args(argv[1:])
@@ -68,7 +70,10 @@ def main(argv):
                            check=True, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL)
 
-    overlays = a.overlay if a.overlay is not None else ALL_OVERLAYS
+    if a.no_overlays:
+        overlays = []
+    else:
+        overlays = a.overlay if a.overlay is not None else ALL_OVERLAYS
 
     with tempfile.TemporaryDirectory() as td:
         if a.bare_image:

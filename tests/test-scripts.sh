@@ -77,11 +77,26 @@ test_installer_rejects_unknown_option() {
 }
 
 test_installer_refuses_non_block_device() {
-  local out rc=0
-  out="$(sudo -n bash "$ROOT/install/install-usb.sh" --dry-run /dev/doesnotexist 2>&1)" || rc=$?
+  local out rc=0 bindir
+  # The installer refuses to run at all off a Chromebook, before it looks at any
+  # device. This test is about the DEVICE message, so it provides a rootdev to
+  # get past that gate -- otherwise it always passes (or fails) on the
+  # Chromebook check and never reaches the code it is named for.
+  bindir="$(mktemp -d)"
+  printf '#!/bin/bash\nprintf "/dev/mmcblk0p3\\n"\n' > "$bindir/rootdev"
+  chmod 755 "$bindir"
+  chmod 755 "$bindir/rootdev"
+  out="$(sudo -n env PATH="$bindir:$PATH" bash "$ROOT/install/install-usb.sh" --dry-run /dev/doesnotexist 2>&1)" || rc=$?
+  rm -rf "$bindir"
   if [[ "$rc" -eq 0 ]]; then echo "a missing device was accepted"; return 1; fi
-  printf '%s' "$out" | grep -qiE 'not a block device|not a whole disk' \
+  # Phase 13 moved the existence test earlier: a device that is not there is now
+  # named as such before the preflight runs, instead of after it. Either message
+  # is a clear refusal; what matters is that the user is told which device and
+  # that nothing was written.
+  printf '%s' "$out" | grep -qiE 'no such device|not a block device|not a whole disk' \
     || { echo "unclear refusal: $out"; return 1; }
+  printf '%s' "$out" | grep -q 'NOT been written' \
+    || { echo "the refusal does not say the stick is untouched: $out"; return 1; }
 }
 
 test_installer_refuses_eMMC() {

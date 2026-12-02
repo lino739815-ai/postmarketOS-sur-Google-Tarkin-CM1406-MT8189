@@ -138,6 +138,25 @@ bash scripts/validate/dtb.sh --self-test
 
 ---
 
+## 2b. The six claim levels
+
+These are separate claims, and a test that establishes one says nothing about
+the next. Only levels 1–5 have any evidence at all.
+
+| level | what it means | status |
+|---|---|---|
+| 1. build | the tree is consistent and the suite passes | **verified**, every run |
+| 2. extraction | the running ChromeOS kernel partition was found and read | **verified against a mock**, never on hardware |
+| 3. signing | a repacked blob was produced with the developer keys | **format verified**; firmware trust **unchecked** |
+| 4. FIT validation | a payload without the Tarkin DTB or an overlay is refused | **verified** |
+| 5. USB install | a stick was partitioned, written and read back | **verified against fixtures**, never on a real stick |
+| 6. physical boot | the stick booted postmarketOS on a CM1406 | **NOT TESTED. NOT CLAIMED.** |
+
+Level 6 is the only one the hardware can settle, and it has not been attempted.
+When §4's `verdict:` line says `booted`, this table changes; not before.
+
+---
+
 ## 3. What may be tested now, and what may not
 
 ### Safe now (read-only, on the running ChromeOS)
@@ -146,6 +165,11 @@ bash scripts/validate/dtb.sh --self-test
 * `crossystem`, `lsblk`, `mmc extcsd read /dev/mmcblk0` (read-only variant only).
 * `dmesg` after a normal ChromeOS boot.
 * Copying files **to** a USB stick.
+* `sudo bash install/install-usb.sh --select-only` — lists every disk, marks each
+  unusable one with the reason, and stops. Writes nothing, so it is the safe way
+  to see what the installer would make of your machine before trusting it.
+* `sudo bash install/install-usb.sh --dry-run` — the whole plan including the
+  kernel extraction, repack and FIT validation, with no disk write.
 
 ### Safe once a kernel and DTB are signed and installed in the free kernel slot
 
@@ -163,6 +187,10 @@ These are not done by any script here yet, and the checklist for them is in
 * Changing the GPT (`cgpt add`, `cgpt repair`, `sgdisk`).
 * Erasing the ChromeOS kernel partition. It is your only known-good boot.
 * Enabling `dev_boot_signed_only=0` **and** wiping the TPM in the same session; you lose the ability to return to a verified boot state.
+* `flashrom`, `gbb_set`, `wp_screen` — the installer refuses to use any of them,
+  and so should you. `dev_boot_usb=1` and `dev_boot_signed_only=0` are ChromeOS
+  **NVRAM developer-mode switches**, not firmware: they are the only thing
+  outside the stick that the installer writes.
 * Running the GPU render tests expecting a result: the Panfrost verdict is **B** (bound, not proven functional) and no render test has ever been run on this SoC.
 
 ---

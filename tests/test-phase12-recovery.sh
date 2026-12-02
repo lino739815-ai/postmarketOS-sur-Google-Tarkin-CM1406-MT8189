@@ -58,129 +58,19 @@ RECOVERY="$ROOT/scripts/chromeos"
 #   $FX/stock.bin      the "partition" (a regular file: the scripts only check
 #                      -b for real devices, so the fixture uses a loop device
 #                      only where a block device is required)
-# A futility that really repacks: it keeps the body of the old blob and builds
-# a fresh vblock and config with the Phase 11 signer, using the key files the
-# caller names. This is not vboot's own code, so tests that depend on it are
-# tests of the pipeline's logic; the format itself is checked by
-# test-phase11-vboot.sh against vboot's fixture.
-write_real_futility() {
-  mkdir -p "$TMP/realfut"
-  cat > "$TMP/realfut/futility" <<'REALFUT'
-#!/usr/bin/env python3
-import os, sys, subprocess, tempfile
-args = sys.argv[1:]
-if not args or args[0] != "vbutil_kernel":
-    sys.exit(1)
-mode = None; blob = None; old = None; cfg = None; kb = None; sk = None; flags = 0
-i = 1
-while i < len(args):
-    a = args[i]
-    if a == "--repack": mode = "repack"; blob = args[i+1]; i += 2
-    elif a == "--verify": mode = "verify"; blob = args[i+1]; i += 2
-    elif a == "--oldblob": old = args[i+1]; i += 2
-    elif a == "--config": cfg = args[i+1]; i += 2
-    elif a == "--keyblock": kb = args[i+1]; i += 2
-    elif a == "--signprivate": sk = args[i+1]; i += 2
-    elif a == "--flags": flags = int(args[i+1], 0); i += 2
-    elif a == "--verbose": i += 1
-    else: i += 1
-repo = os.environ["TARKIN_VBOOT_REPO"]
-sys.path.insert(0, os.path.join(repo, "scripts", "vboot"))
-import vboot_blob as V
-if mode == "repack":
-    data = open(old, "rb").read()
-    kp = V.parse_partition(data)
-    # The body is the old blob's kernel payload, copied verbatim: that is what
-    # --oldblob means and what preserves the DTB and the overlays.
-    body = kp.blob.kernel
-    # Sign the body with a key in the same directory as the keyblock handed in.
-    # The caller's keyblock is not a real vboot keyblock in the fixtures, so the
-    # key is regenerated next to it; that keeps "the keys were used" honest.
-    skdir = os.path.dirname(sk) or "."
-    dk = os.path.join(skdir, ".data_key")
-    sig = os.path.join(skdir, ".sub_key")
-    for p in (dk, sig):
-        if not os.path.exists(p):
-            subprocess.run(["openssl", "genrsa", "-out", p, "2048"], check=True,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    cmd = open(cfg, "rb").read().strip() if cfg else b""
-    out = V.sign_kernel_partition(body, cmd, dk, sig, flags=flags)
-    open(blob, "wb").write(out)
-    open(blob + ".meta", "w").write(
-        "flags=0x%x\nkeyblock=%s\nsignprivate=%s\ncmdline=%s\n"
-        % (flags, kb, sk, cmd.decode()))
-    sys.exit(0)
-if mode == "verify":
-    if not os.path.exists(blob) or os.path.getsize(blob) == 0:
-        sys.exit(1)
-    try:
-        kp = V.parse_partition(open(blob, "rb").read())
-    except Exception as e:
-        print("mock: %s" % e, file=sys.stderr); sys.exit(1)
-    print("Kernel command line:")
-    print("  %s" % kp.config.decode() if hasattr(kp, "config") else "")
-    print("Body verification succeeded.")
-    sys.exit(0)
-sys.exit(1)
-REALFUT
-  chmod +x "$TMP/realfut/futility"
-  for t in rootdev cgpt; do ln -sf "$MOCK/$t" "$TMP/realfut/$t"; done
-}
+# The real-futility fixture and the signed stock blob now live in
+# tests/lib-real-futility.sh, because the phase 13 end-to-end suite needs the
+# same code. Two copies of a fixture drift, and the phase 12 copy was the only
+# one that produced a blob the verifier would accept.
+. "$HERE/lib-real-futility.sh"
 
-# A fixture whose stock.bin is a genuinely signed vboot partition carrying the
-# Tarkin FIT, with real devkey files next to it.
 setup_signed_fixture() {
   setup_fixture
-  write_real_futility
-  rm -rf "$FX/devkeys"; mkdir -p "$FX/devkeys"
-  python3 "$HERE/tools/make-signed-kernel.py" "$FX/stock.bin" \
-    --keydir "$FX/devkeys" --min-size 2097152 > "$TMP/mksigned.log" 2>&1 \
-    || { echo "could not build the signed fixture: $(tail -3 "$TMP/mksigned.log")"; return 1; }
+  write_real_futility "$TMP/realfut"
+  for t in rootdev cgpt; do ln -sf "$MOCK/$t" "$TMP/realfut/$t"; done
+  rm -rf "$FX/devkeys"
+  make_signed_stock "$FX/stock.bin" "$FX/devkeys" "$TMP/mksigned.log" || return 1
   return 0
-}
-
-setup_fixture() {
-  # The fixture "device": the mock's rootdev reports MOCK_ROOT (a p3 name or a
-  # file), and the kernel partition derived from it is MOCK_ROOT with the last
-  # number changed. MOCK_LINK_TARGET lets a test point that derived name at the
-  # fixture file without creating a device node.
-  FX="$TMP/fx"
-  rm -rf "$FX"; mkdir -p "$FX/devkeys" "$FX/device-tree"
-  printf 'mock-keyblock-bytes' > "$FX/devkeys/kernel.keyblock"
-  printf 'mock-private-key-bytes' > "$FX/devkeys/kernel_data_key.vbprivk"
-  printf 'mock-subkey-bytes' > "$FX/devkeys/kernel_subkey.vbpubk"
-  printf 'google,tarkin\0mediatek,mt8189\0' > "$FX/device-tree/compatible"
-  # A FIT that carries the Tarkin DTB and all five overlays.
-  python3 "$HERE/tools/make-fit.py" "$FX/stock.bin" \
-    --dtb "google,tarkin,mt8189-skywalker-tarkin,mediatek,mt8189" \
-    --overlay tarkin-touchscreen --overlay tarkin-kb-cm1406 \
-    --overlay tarkin-kb-cm1406-backlight --overlay tarkin-ca-kb-cm1406 \
-    --overlay tarkin-ca-kb-cm1406-backlight >/dev/null
-  # Pad it to a realistic partition size: the reader refuses anything under
-  # VBOOT_MIN_SIZE, which is deliberate.
-  truncate -s 2M "$FX/stock.bin" 2>/dev/null || dd if=/dev/zero of="$FX/stock.bin" bs=1M count=2 seek=1 conv=notrunc status=none
-}
-
-# env_for <extra assignments...>: run a script with the mock in front.
-# run_recovery [--real] <script> args...
-# --real puts the body-preserving futility in front of the mock one, so the
-# signature is genuinely built and the Phase 11 verifier has something real to
-# check. Without it the mock answers, which is enough for control-flow tests.
-run_recovery() {
-  local pfx="$MOCK"
-  if [[ "${1:-}" == "--real" ]]; then pfx="$TMP/realfut"; shift; fi
-  local script="$1"; shift
-  PATH="$pfx:$PATH" \
-  TARKIN_VBOOT_REPO="$ROOT" \
-  DEVKEYS_DIR="$FX/devkeys" \
-  DEVICETREE_DIR="$FX/device-tree" \
-  ROOTDEV="$MOCK/rootdev" \
-  SYS_BLOCK="${SYS_BLOCK:-/sys/block}" \
-  MOCK_ROOT="${MOCK_ROOT:-/dev/mmcblk0p3}" \
-  MOCK_DISK="${MOCK_DISK:-/dev/mmcblk0}" \
-  MOCK_GPT_TYPES="${MOCK_GPT_TYPES:-1:state,2:kernel,3:root,4:kernel,5:root,12:efi}" \
-  TARKIN_TEST_NO_ROOT=1 \
-    bash "$RECOVERY/$script" "$@"
 }
 
 # ---------------------------------------------------------------------------

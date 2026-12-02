@@ -162,9 +162,16 @@ tarkin_disk_has_mounts() {
     ids+="$(( (ma << 20) | mi )) "
   done
   local f
+  # The device number of a partition is major:minor, and `ids` holds those as
+  # integers. The previous version compared the integers against the *decimal
+  # string* form of major:minor ("8 116"), which can never match, so this
+  # function always said "no mounts". It is the check that stops the USB
+  # installer from writing to a mounted stick, so the failure was silent and on
+  # the wrong side. Fixed to use the same encoding as `ids`, and tested.
   for f in "$TARKIN_PROC"/[0-9]*/mountinfo; do
     [[ -r "$f" ]] || continue
     while read -r _ _ mm _ target _; do
+      [[ "$mm" == *:* ]] || continue
       local dma=${mm%%:*} dmi=${mm##*:}
       if [[ "$ids" == *" $(( (dma << 20) | dmi )) "* ]]; then
         printf '%s\n' "$target"

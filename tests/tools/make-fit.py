@@ -94,9 +94,16 @@ def build(args):
     w.begin("fdt-tarkin")
     if not args.no_board_dtb:
         w.prop_strlist("compatible", args.dtb.split(","))
+        w.prop_str("description", "mt8189 skywalker tarkin")
     else:
+        # A FIT for some OTHER board: the node is there, but nothing in it names
+        # Tarkin. An earlier version emptied only `compatible` and left the
+        # description saying "mt8189 skywalker tarkin", so the blob still
+        # advertised this board while claiming not to -- and the test that was
+        # supposed to prove the payload gate works was proving it does not.
+        # Every string that names the board has to go, or the fixture is a lie.
         w.prop_strlist("compatible", ["mediatek,mt8189"])
-    w.prop_str("description", "mt8189 skywalker tarkin")
+        w.prop_str("description", "mediatek mt8189 generic")
     w.prop("data", b"\xd0\x0d\xfe\xed" + b"\0" * 60)
     w.end()
 

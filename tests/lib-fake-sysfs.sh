@@ -77,7 +77,11 @@ fake_sysfs_add_disk() {
 # fake_sysfs_mount <root> "<maj:min>" <target>
 fake_sysfs_mount() {
   local r="$1" mm="$2" target="$3"
-  # mountinfo fields: id parent maj:min root target opts - fstype src superopts
+  # mountinfo fields: id parent maj:min root target opts - fstype src superopts.
+  # The device field is "major:minor" with a colon -- a fixture that writes
+  # "8 116" produces a line no real kernel ever writes, and a reader that only
+  # understands the real format then looks broken. This is the format.
+  [[ "$mm" == *:* ]] || mm="$(tr ' ' ':' <<<"$mm")"
   printf '%s %s %s / %s rw - ext4 /dev/fake rw\n' "$((++FAKE_SYSFS_MID))" 1 "$mm" "$target" \
     >> "$r/proc/1/mountinfo"
 }

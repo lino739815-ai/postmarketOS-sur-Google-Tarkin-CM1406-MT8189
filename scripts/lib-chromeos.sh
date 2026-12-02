@@ -80,8 +80,19 @@ tarkin_disk_nodes() {
   return 0
 }
 
+# tarkin_devnum <"maj:min" | "maj min">: the kernel's 32-bit device number.
+#
+# Both spellings occur in this codebase: mountinfo writes "8:16", sysfs writes
+# "8 16" with a space. The old version split on ":" only, so a sysfs value went
+# into the arithmetic whole ("8 16"), which is a syntax error -- and under
+# `set -u` inside an array subscript it removed the function's caller from the
+# run. tarkin_stick_blockers used it on every call, so the installer's "is
+# anything using the stick?" check died on a machine where nothing was using
+# anything, which is every normal run.
 tarkin_devnum() {
-  local ma="${1%%:*}" mi="${1#*:}"
+  local raw="${1//:/ }" ma mi
+  read -r ma mi <<<"$raw"
+  [[ -n "$ma" && -n "$mi" ]] || return 1
   echo $(( ((ma & 0xfff) << 8) | (mi & 0xff) | ((mi & ~0xff) << 12) | ((ma & ~0xfff) << 32) ))
 }
 
