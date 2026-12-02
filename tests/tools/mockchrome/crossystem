@@ -1,0 +1,65 @@
+#!/bin/bash
+# crossystem mock: the ChromeOS boot switches, as NVRAM key/values.
+#
+# The installer sets two of them (dev_boot_usb, dev_boot_signed_only) and reads
+# them back. This mock keeps them in MOCK_CROSSYSTEM_STATE so a test can check
+# that the read-back happened and that nothing else was touched -- in
+# particular that no GBB flag, write-protect or firmware operation is ever
+# attempted, which is a hard rule for this project.
+#
+#   crossystem <key>          -> prints the value
+#   crossystem <key>=<value>  -> sets it, recorded in the state file
+#   crossystem                -> prints all of them
+set -u
+state="${MOCK_CROSSYSTEM_STATE:-/tmp/mock-crossystem.$$}"
+[[ -f "$state" ]] || cat > "$state" <<'INIT'
+arch=aarch64
+devsw_boot=1
+dev_boot_usb=0
+dev_boot_signed_only=0
+dev_boot_legacy=0
+dev_boot_altfw=0
+crossystem_dev=1
+INIT
+
+# Any argument that is not a plain assignment is a read.
+if [[ $# -eq 0 ]]; then
+  cat "$state"
+  exit 0
+fi
+
+for arg in "$@"; do
+  case "$arg" in
+    *=*)
+      key="${arg%%=*}"
+      val="${arg#*=}"
+      # Refuse anything that is not one of the two switches the installer is
+      # allowed to change. A mock that accepts everything would hide exactly the
+      # mistake this project cannot afford: touching firmware settings.
+      case "$key" in
+        dev_boot_usb|dev_boot_signed_only)
+          grep -v "^$key=" "$state" > "$state.new" 2>/dev/null || : > "$state.new"
+          printf '%s=%s\n' "$key" "$val" >> "$state.new"
+          mv -f "$state.new" "$state"
+          ;;
+        *)
+          echo "mock crossystem: refusing to set '$key': the installer may only" >&2
+          echo "  change dev_boot_usb and dev_boot_signed_only." >&2
+          exit 1
+          ;;
+      esac
+      ;;
+    *)
+      # A read. A property the board does not have makes crossystem fail, and
+      # that status is how the installer decides which USB switch this machine
+      # has (dev_boot_external on older boards, dev_boot_usb here). Printing
+      # nothing but exiting 0 would make every board look like it had both.
+      if grep -q "^$arg=" "$state" 2>/dev/null; then
+        grep "^$arg=" "$state" | cut -d= -f2
+      else
+        exit 1
+      fi
+      ;;
+  esac
+done
+exit 0

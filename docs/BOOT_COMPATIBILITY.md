@@ -173,6 +173,27 @@ against the same criteria.
 
 ---
 
+## 4b. The six claim levels
+
+| level | what it means | status |
+|---|---|---|
+| 1. build | the tree is consistent and the suite passes | **verified**, every run |
+| 2. extraction | the running ChromeOS kernel partition was found and read | **verified against a mock**, never on hardware |
+| 3. signing | a repacked blob was produced with the developer keys | **format verified**; firmware trust **unchecked** |
+| 4. FIT validation | a payload without the Tarkin DTB or an overlay is refused | **verified** |
+| 5. USB install | a stick was partitioned, written and read back | **verified against fixtures**, never on a real stick |
+| 6. physical boot | the stick booted postmarketOS on a CM1406 | **NOT TESTED. NOT CLAIMED.** |
+
+Rungs 3–6 above are all attempts at level 6. Levels 1–5 were established by
+tests, against fixtures, offline; see [`REPORT-PHASE13.md`](REPORT-PHASE13.md).
+
+The USB installer occupies levels 2–5. It reads the running kernel (2), repacks
+it with the developer subkey (3), validates the FIT's board DTB and five
+overlays (4), and partitions, writes and reads back a stick (5). It does not
+boot anything.
+
+---
+
 ## 5. Summary of what is and is not claimed
 
 * **Claimed:** the `Image` is a valid arm64 kernel image; the DTB passes
@@ -180,5 +201,9 @@ against the same criteria.
   the drivers that exist.
 * **Not claimed:** that the firmware accepts the image; that the kernel boots
   the board; that any peripheral works; that the GPU renders.
+* **Not claimed:** that the developer subkey is trusted by the GBB root key on
+  any particular machine. That is a property of the machine, set at the factory
+  and in firmware, and it cannot be read or verified off the machine. A stick
+  this project builds correctly may still be rejected by the firmware.
 * **Not done:** anything on a physical CM1406. Not one byte has been written to
-  a Chromebook by this repository.
+  a Chromebook by this repository, and no stick built here has been booted.

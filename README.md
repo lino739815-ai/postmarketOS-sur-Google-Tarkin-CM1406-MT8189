@@ -56,12 +56,13 @@ Il faut :
    téléchargent) ;
 5. environ **10 minutes**, et de la patience pour le premier démarrage.
 
-Vérifiez que tout est prêt, sans rien modifier :
+L'installateur lance lui-même toutes ces vérifications : vous n'avez rien à
+préparer à la main. Pour les lire sans rien modifier :
 
 ```sh
 # dans ChromeOS, en mode développeur : Ctrl+Alt+T, tapez "shell"
 cd ~/Downloads/postmarketOS-sur-Google-Tarkin-CM1406-MT8189
-sudo bash scripts/preflight-tarkin.sh
+sudo bash install/install-usb.sh --select-only   # liste les disques, s'arrête là
 ```
 
 Le rapport dit précisément ce qui manque (`[FAIL]`) ou ce qui est à surveiller
@@ -87,9 +88,28 @@ et décompressez-la dans `~/Downloads`.)
 
 ### 2. Brancher la clé USB, puis lancer
 
+Une seule commande, depuis un VT2 de ChromeOS (`Ctrl+Alt+F2`, puis
+`chronos` / `sudo`). Pas de Crosh : Crosh n'a ni `sudo` ni `futility`.
+
 ```sh
 sudo bash install.sh
 ```
+
+`install/install-usb.sh` est le vrai script ; `install.sh` y mène. Rien d'autre
+n'est à lancer : ni `preflight-tarkin.sh`, ni `extract-kernel.sh`, ni
+`repack-kernel.sh`. L'installateur les fait lui-même, dans cet ordre :
+
+1. il vérifie la machine (tableau `google,tarkin`, MT8189, outils, devkeys) ;
+2. il liste les disques, dit lesquels sont des clés USB utilisables et
+   **pourquoi** les autres ne le sont pas (c'est là que l'eMMC interne, le
+   disque qui porte ChromeOS, et une clé déjà montée sont écartés) ;
+3. il lit la partition du **noyau ChromeOS en cours**, la re-signe avec
+   `--flags 0`, et valide le FIT (DTB Tarkin + les cinq overlays) ;
+4. il demande le chemin exact du disque — une fois, en dernier ;
+5. il écrit.
+
+Si la clé manque, si le noyau ne peut pas être récupéré, ou si le FIT est
+invalide, **l'installateur s'arrête avant d'avoir touché la clé**, et le dit.
 
 Le script :
 
@@ -281,7 +301,8 @@ puis la machine se fige juste après « jumping to kernel ». C'est documenté d
 
 ```
 install.sh                    point d'entrée (→ install/go.sh)
-install/go.sh                 choix de la clé, reprise, confirmation
+install/go.sh                 point d'entrée compatible : passe à install-usb.sh
+install/install-usb.sh        choix de la clé, noyau, écriture, vérification
 install/install-usb.sh        tout le travail : GPT, rootfs, paquets, noyau
 build.sh                      vérifications et archive de distribution (dist/)
 

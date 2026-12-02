@@ -57,7 +57,7 @@ and [`BOOT-SELECTION.md`](BOOT-SELECTION.md). The graphical consequence is in
 
 ```
 install.sh                 entry point (wraps install/go.sh)
-install/go.sh              device selection, resume, confirmation, then exec
+install/go.sh              compatibility shim: execs install-usb.sh, decides nothing
 install/install-usb.sh     the whole install: GPT, rootfs, packages, kernel, checks
 build.sh                   offline checks + release tarball
 verify.sh                  read-only verification of a stick (delegates to check-usb)
@@ -83,8 +83,13 @@ docs/                      this documentation set
 
 ## Data flow of an install
 
-1. `go.sh` lists USB disks (`/sys/block/sd*` with a `/usb` path), refuses the
-   internal eMMC and the disk ChromeOS runs from, and asks for confirmation.
+1. `install-usb.sh` runs the preflight, lists every disk with its size, bus,
+   model and mount points, and marks each unusable one with the first reason it
+   cannot be used. `lib-usb-select.sh` is the only thing that answers "may this
+   disk be erased": it refuses the internal eMMC, the disk ChromeOS runs from,
+   a mounted disk, and a disk that is not USB. There is no second chooser and
+   no default disk -- `go.sh` is a shim, and the installer refuses rather than
+   picks when the answer is not unique.
 2. `install-usb.sh` downloads the Alpine minirootfs (SHA256, resumable), builds a
    ChromeOS GPT on the stick, formats p2 ext4 with label `PMOS`, extracts it.
 3. `rootfs/` is copied on top; `/etc/fstab`, `hostname`, keyboard layout,
