@@ -93,7 +93,15 @@ for entry in "${SUITES[@]}"; do
       # 77: the machine cannot host the suite (no root, no loop devices, no
       # partition table tool). Reported as skipped, never as passed.
       77) SKIPPED+=("$name") ;;
-      *) failed+=("$name") ;;
+      *)
+        failed+=("$name")
+        # The compact view keeps the per-test lines; a failure needs the detail
+        # too, or a red run says "FAILED" and nothing about why. That detail is
+        # what a CI annotation carries.
+        echo "----- $name: full output of the failing suite -----"
+        printf '%s\n' "$out"
+        echo "----- end of $name -----"
+        ;;
     esac
   fi
   echo

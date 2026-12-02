@@ -50,7 +50,11 @@ SKIP_ALL=0
 SKIP_REASON=""
 t_run() {
   local name="$1"; shift
-  if (( SKIP_ALL )); then printf '  %-56s SKIPPED (%s)\n' "$name" "${SKIP_REASON:-cannot write /dev}"; return 0; fi
+  if (( SKIP_ALL )); then
+    SKIPPED=$((SKIPPED + 1))
+    printf '  %-56s SKIPPED (%s)\n' "$name" "${SKIP_REASON:-cannot write /dev}"
+    return 0
+  fi
   # Every test gets its own stick file: a leftover from the previous test is
   # how a suite starts passing on what the last one wrote.
   sudo -n rm -f /dev/sda 2>/dev/null || true

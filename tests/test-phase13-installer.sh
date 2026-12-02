@@ -20,12 +20,19 @@ trap 'rm -rf "$TMP"' EXIT
 # shellcheck source=lib-fake-sysfs.sh
 . "$HERE/lib-fake-sysfs.sh"
 
-PASS=0; FAIL=0
+PASS=0; FAIL=0; SKIPPED=0
+SKIP_ALL=0
+SKIP_REASON=""
 # A test fails if it returns non-zero OR if it called fail(). The second half is
 # the lesson of phase 12: `x || fail "..."` followed by `return 0` used to be
 # counted as a pass, and fifteen tests were passing for that reason alone.
 t_run() {
   local name="$1"; shift
+  if (( SKIP_ALL )); then
+    SKIPPED=$((SKIPPED + 1))
+    printf '  %-56s SKIPPED (%s)\n' "$name" "$SKIP_REASON"
+    return 0
+  fi
   rm -f "$TMP/.failed"
   if "$@" 2>"$TMP/err" && [[ ! -e "$TMP/.failed" ]]; then
     PASS=$((PASS + 1)); printf '  %-56s ok\n' "$name"
@@ -642,6 +649,18 @@ test_no_firmware_or_gbb_operations() {
 
 # ---------------------------------------------------------------------------
 echo "== phase 13: the single-command USB installer"
+
+# The installer is run as root (sudo -n) against a fake /sys and fake /dev. A
+# machine that cannot provide root cannot host this suite at all; say so once,
+# and skip every test rather than letting them fail for the wrong reason -- and
+# rather than letting the ones that do not touch /dev pass vacuously and give
+# the suite the appearance of coverage it does not have here.
+if ! sudo -n true 2>/dev/null; then
+  SKIP_REASON="no passwordless sudo"
+  SKIP_ALL=1
+fi
+(( SKIP_ALL )) && echo "   the installer suite needs root: $SKIP_REASON"
+
 t_run "a USB stick is offered as a candidate"          test_usb_stick_is_a_candidate
 t_run "the internal eMMC is never a candidate"         test_emmc_is_never_a_candidate
 t_run "an internal NVMe disk is refused"               test_internal_nvme_is_refused
@@ -723,5 +742,11 @@ t_run "no entry point keeps its own disk chooser"      test_no_entry_point_has_i
 t_run "install.sh reaches the installer"               test_the_entry_point_reaches_the_installer
 
 echo
-echo "== $((PASS + FAIL)) test(s): $PASS passed, $FAIL failed"
-[[ $FAIL -eq 0 ]]
+if (( SKIPPED )); then
+  echo "== $((PASS + FAIL + SKIPPED)) test(s): $PASS passed, $FAIL failed, $SKIPPED skipped"
+else
+  echo "== $((PASS + FAIL)) test(s): $PASS passed, $FAIL failed"
+fi
+(( FAIL == 0 )) || exit 1
+(( PASS > 0 )) || exit 77
+exit 0

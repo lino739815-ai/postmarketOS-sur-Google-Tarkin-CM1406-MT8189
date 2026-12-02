@@ -86,11 +86,13 @@ jobs:
           rc=$?
           tail -400 /tmp/suite.log
           if (( rc != 0 )); then
-            grep -E 'FAILED|== FAILED|\[-\]' /tmp/suite.log | head -40 | \
-              sed 's/%/%25/g; s/\r//g' | while IFS= read -r line; do
-                echo "::error::$line"
-              done
-            echo "::error::the offline suite failed (exit $rc); the failing lines are above"
+            # The whole tail, not just the lines containing "FAILED": the reason
+            # a test failed is on the line after its name, and a red run that
+            # says only "FAILED" sends the reader to a log they may not be able
+            # to fetch.
+            tail -c 6000 /tmp/suite.log | tr '\r' ' ' | sed 's/%/%25/g' | \
+              while IFS= read -r line; do echo "::error::$line"; done
+            echo "::error::the offline suite failed (exit $rc); see the lines above"
           fi
           exit $rc
 
