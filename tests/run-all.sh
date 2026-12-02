@@ -77,11 +77,21 @@ for entry in "${SUITES[@]}"; do
   ran=$((ran + 1))
   if (( VERBOSE )); then
     echo "########## $name"
-    bash "$file"; rc=$?
+    # Captured so a failure can be bracketed and re-printed, exactly as the
+    # compact path does. Without this, a verbose CI run has no markers for the
+    # failing suite -- and a reader who cannot fetch the job log then has
+    # nothing to annotate.
+    out="$(bash "$file" 2>&1)"; rc=$?
+    printf '%s\n' "$out"
     case $rc in
       0) : ;;
       77) SKIPPED+=("$name") ;;
-      *) failed+=("$name") ;;
+      *)
+        failed+=("$name")
+        echo "----- $name: full output of the failing suite -----"
+        printf '%s\n' "$out"
+        echo "----- end of $name -----"
+        ;;
     esac
   else
     out="$(bash "$file" 2>&1)"

@@ -101,8 +101,12 @@ jobs:
             # verdict: the test names, the reasons printed under a FAILED name,
             # and the fixture/skip diagnostics. Raising the first 45 lines would
             # stop inside a list of passing tests, which is what happened before.
-            grep -nE 'FAILED|SKIPPED|fixture:|could not|== [0-9]+ test|^----- ' /tmp/failed.log \
-              | head -40 | cut -d: -f2- | tr '\r' ' ' | \
+            # The reason a test failed is printed on the lines AFTER its name,
+            # so a grep for "FAILED" alone would annotate the verdict and hide
+            # the diagnosis. awk keeps each FAILED line and the two that follow.
+            awk '/FAILED$/ {print; getline a; print a; if (getline b) print b; next}
+                 /SKIPPED/ || /fixture:/ || /^== [0-9]+ test/ {print}' /tmp/failed.log \
+              | head -40 | tr '\r' ' ' | \
               while IFS= read -r line; do
                 esc="${line//'%'/'%25'}"
                 echo "::error::$esc"
