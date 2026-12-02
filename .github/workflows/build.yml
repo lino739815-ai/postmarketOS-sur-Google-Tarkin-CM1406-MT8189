@@ -77,24 +77,54 @@ jobs:
           fi
 
       - name: offline test suite
-        # The failing test is echoed to stdout, and also raised as an annotation:
-        # a red run whose log cannot be downloaded is a red run nobody can act
-        # on, and that has already cost this project a debugging session.
+        # The failing suite's own output is raised as annotations: this project
+        # has already lost a debugging session to a red run whose log could not
+        # be fetched, so the diagnosis is put where the API can reach it rather
+        # than only in a log file.
         run: |
           set +e
           bash tests/run-all.sh -v > /tmp/suite.log 2>&1
           rc=$?
-          tail -400 /tmp/suite.log
           if (( rc != 0 )); then
-            # The whole tail, not just the lines containing "FAILED": the reason
-            # a test failed is on the line after its name, and a red run that
-            # says only "FAILED" sends the reader to a log they may not be able
-            # to fetch.
-            tail -c 6000 /tmp/suite.log | tr '\r' ' ' | sed 's/%/%25/g' | \
-              while IFS= read -r line; do echo "::error::$line"; done
-            echo "::error::the offline suite failed (exit $rc); see the lines above"
+            # run-all.sh brackets each failing suite with these markers and
+            # prints its complete output between them. Everything else in the
+            # log is other suites passing, which says nothing about the failure.
+            awk '/^----- .*: full output of the failing suite -----$/ {p=1; next}
+                 /^----- end of .* -----$/ {p=0}
+                 p' /tmp/suite.log > /tmp/failed.log
+            # If the brackets are absent (an older run-all), fall back to the
+            # whole log rather than annotating nothing.
+            [[ -s /tmp/failed.log ]] || cp /tmp/suite.log /tmp/failed.log
+            head -200 /tmp/failed.log
+            : > /tmp/ann.log
+            # Annotations are capped per step, so raise the lines that carry a
+            # verdict: the test names, the reasons printed under a FAILED name,
+            # and the fixture/skip diagnostics. Raising the first 45 lines would
+            # stop inside a list of passing tests, which is what happened before.
+            grep -nE 'FAILED|SKIPPED|fixture:|could not|== [0-9]+ test|^----- ' /tmp/failed.log \
+              | head -40 | cut -d: -f2- | tr '\r' ' ' | \
+              while IFS= read -r line; do
+                esc="${line//'%'/'%25'}"
+                echo "::error::$esc"
+              done
+            echo "::error::the offline suite failed (exit $rc)"
+            echo
+            echo "################ full failing output ################"
+            cat /tmp/failed.log
           fi
           exit $rc
+
+      - name: keep the failing output
+        # Actions logs are served from an object store that some environments
+        # cannot reach at all. An artifact is fetched through the API instead,
+        # so the diagnosis survives a log that cannot be downloaded.
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failing-suite-output
+          path: /tmp/failed.log
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: the build suite again, as root
         run: |
