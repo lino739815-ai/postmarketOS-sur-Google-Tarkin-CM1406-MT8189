@@ -104,9 +104,9 @@ jobs:
             # The reason a test failed is printed on the lines AFTER its name,
             # so a grep for "FAILED" alone would annotate the verdict and hide
             # the diagnosis. awk keeps each FAILED line and the two that follow.
-            awk '/FAILED$/ {print; getline a; print a; if (getline b) print b; next}
-                 /SKIPPED/ || /fixture:/ || /^== [0-9]+ test/ {print}' /tmp/failed.log \
-              | head -40 | tr '\r' ' ' | \
+            awk '/FAILED$/ {print; for (i = 0; i < 12; i++) if (getline a) print a; next}
+                 /SKIPPED/ || /fixture:/ || /^== [0-9]+ test/ || /^\[-\]/ || /^== [A-Z]/ {print}' /tmp/failed.log \
+              | head -45 | tr '\r' ' ' | \
               while IFS= read -r line; do
                 esc="${line//'%'/'%25'}"
                 echo "::error::$esc"
