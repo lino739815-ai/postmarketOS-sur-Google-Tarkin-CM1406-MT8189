@@ -113,6 +113,14 @@ jobs:
               done
             # Anything the suites did not label (a fixture that died, a crash)
             # still needs to be visible, so keep the last few raw lines too.
+            # The installer's own words for each failure: the [-] line that
+            # says what it refused or what broke. Without it an annotation reads
+            # "it stopped without saying the stick was in use", which is true and
+            # tells nobody why.
+            grep '^SAID|' /tmp/failed.log | head -8 | \
+              while IFS='|' read -r _ name said; do
+                echo "::error::installer said [$name]: ${said//'%'/'%25'}"
+              done
             tail -3 /tmp/failed.log | tr '\r' ' ' | sed 's/%/%25/g' | \
               while IFS= read -r line; do [[ -n "$line" ]] && echo "::error::$line"; done
             echo "::error::the offline suite failed (exit $rc)"

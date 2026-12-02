@@ -79,6 +79,11 @@ t_run() {
     # failing block spends it on passing tests.
     printf 'FAILURE|%s|%s\n' "$name" \
       "$(tr '\n' ' ' < "$TMP/err" | cut -c1-300)"
+    # What the installer said before it gave up. The reason a test failed is
+    # usually "the installer refused for a different reason than expected", and
+    # that reason is in the installer's own first line, not in the assertion.
+    printf 'SAID|%s|%s\n' "$name" \
+      "$(grep -E '^\[-\]|^== |^! ' "$TMP/err" | head -4 | tr '\n' ' ' | cut -c1-400)"
   fi
 }
 fail() { echo "$*"; : > "$TMP/.failed"; return 1; }
