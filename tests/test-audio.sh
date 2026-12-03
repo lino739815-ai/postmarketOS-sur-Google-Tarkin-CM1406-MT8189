@@ -104,6 +104,54 @@ test_audio_service_waits_for_the_card() {
   assert_grep 'return 0' "$ROOT/rootfs/etc/init.d/tarkin-audio" "a missing card would fail the boot"
 }
 
+test_pcm_frontend_probe_is_correct() {
+  # tarkin-audio classifies each PCM from /proc/asound/pcm and says whether a
+  # null stream opens on it. The parsing is the part that can silently be wrong:
+  # the line format is "00-04: PCM_0 Playback :  : playback 1", the card number
+  # prefixes every PCM of that card, and the field after the dash is the device
+  # number that goes into hw:<card>,<dev>. Getting any of that wrong would report
+  # the DPCM gap backwards.
+  local f="$ROOT/rootfs/usr/local/bin/tarkin-audio"
+  assert_grep 'check_pcms' "$f" "the tool does not probe the front ends"
+  assert_grep 'DPCM routing gap' "$f" "the tool does not point at the documented gap"
+  # Run the classifier over a fixed /proc/asound/pcm and check its verdicts.
+  local tmp
+  tmp="$(mktemp -d)" || return 1
+  sed -n '/^check_pcms()/,/^}/p' "$f" > "$tmp/fn.sh"
+  [[ -s "$tmp/fn.sh" ]] || { rm -rf "$tmp"; echo "check_pcms not found"; return 1; }
+  # Stub the two players so the test does not need a sound card: device 0 opens,
+  # device 2 refuses (the interesting case), capture opens.
+  cat > "$tmp/aplay" <<'EOF'
+#!/bin/sh
+case "$*" in *",2"*) exit 1 ;; *) exit 0 ;; esac
+EOF
+  cat > "$tmp/arecord" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+  chmod +x "$tmp/aplay" "$tmp/arecord"
+  cat > "$tmp/pcm" <<'EOF'
+00-00: I2S0 Playback :  : playback 1
+00-02: DL2 Playback :  : playback 1
+00-03: I2SIN0 Capture :  : capture 1
+01-00: Other Playback :  : playback 1
+EOF
+  local out
+  out="$(cd "$tmp" && PATH="$tmp:$PATH" TARKIN_PCM_FILE="$tmp/pcm" \
+    sh -c ". ./fn.sh; check_pcms 0" 2>&1)"
+  local rc=$?
+  # a second card must be ignored entirely
+  if grep -q 'Other Playback' <<<"$out"; then
+    rm -rf "$tmp"; echo "a PCM of another card was attributed to card 0"; return 1
+  fi
+  grep -q '00-00.*opens' <<<"$out" || { rm -rf "$tmp"; echo "device 0 not reported as opening: $out"; return 1; }
+  grep -q '00-02.*REFUSED' <<<"$out" || { rm -rf "$tmp"; echo "a refused device was not reported: $out"; return 1; }
+  grep -q '1/2' <<<"$out" || { rm -rf "$tmp"; echo "the open count is wrong: $out"; return 1; }
+  grep -q 'DPCM routing gap' <<<"$out" || { rm -rf "$tmp"; echo "the gap is not named when a front end is refused: $out"; return 1; }
+  (( rc == 0 )) || { rm -rf "$tmp"; echo "check_pcms returned $rc with a valid card"; return 1; }
+  rm -rf "$tmp"
+}
+
 test_audio_doc_matches_the_sources() {
   assert_grep 'rt5650' "$DOC" "the doc does not name the codec"
   assert_grep 'mt8189_rt5650' "$DOC" "the doc does not name the card"
@@ -121,6 +169,7 @@ t_run "jack helper, route helper and UCM agree" test_jack_helper_protocol
 t_run "the jack helper fails safely off-board" test_jack_helper_is_offline_safe
 t_run "PipeWire stays optional" test_pipewire_is_optional
 t_run "the boot service waits and never blocks the boot" test_audio_service_waits_for_the_card
+t_run "the PCM front-end probe classifies correctly" test_pcm_frontend_probe_is_correct
 t_run "docs/AUDIO.md matches the sources" test_audio_doc_matches_the_sources
 
 echo
