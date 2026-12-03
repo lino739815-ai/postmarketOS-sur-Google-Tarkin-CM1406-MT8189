@@ -668,7 +668,6 @@ DD
   local out rc
   out="$(run_install /dev/sda)"; rc=$?
   (( rc != 0 )) || { fail "a failed kernel write produced a successful install"; return 1; }
-  printf '%s\n' "$out" > /tmp/wdbg.out
   # It must say the stick is partially written, and must not claim bootability.
   grep -q 'HAS been written to, partially' <<<"$out" \
     || { fail "the report does not say the stick is half-written: $(tail -6 <<<"$out")"; return 1; }

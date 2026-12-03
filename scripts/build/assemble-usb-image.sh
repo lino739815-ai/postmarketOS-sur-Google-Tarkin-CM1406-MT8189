@@ -59,12 +59,10 @@ done
 # The first three fields are little-endian, the last two big-endian.
 guid_to_gpt_bytes() {
   local g="${1//-/}"
-  printf '%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s\n' \
-    "${g:6:2}${g:4:2}${g:2:2}${g:0:2}" \
-    "${g:10:2}${g:8:2}" \
-    "${g:14:2}${g:12:2}" \
-    "${g:16:2}${g:18:2}" \
-    "${g:20:12}"
+  # One argument, one %s: the old form had sixteen %s and five arguments, which
+  # happens to work (bash fills the rest with empty strings) but reads as a bug.
+  printf '%s\n' \
+    "${g:6:2}${g:4:2}${g:2:2}${g:0:2}${g:10:2}${g:8:2}${g:14:2}${g:12:2}${g:16:2}${g:18:2}${g:20:12}"
 }
 
 # hex_byte_at <hexstring> <index>: byte <index> of a hex string, 0-based.

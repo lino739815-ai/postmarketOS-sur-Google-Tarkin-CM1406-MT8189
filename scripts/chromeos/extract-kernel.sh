@@ -75,7 +75,10 @@ if [[ "${TARKIN_TEST_NO_ROOT:-0}" != 1 ]]; then
 fi
 
 if [[ -z "$OUT" ]]; then
-  OUT="/var/tmp/tarkin-kernel-$(date -u +%Y%m%dT%H%M%SZ)"
+  # Uniquify per run, not per second: two extractions inside the same second
+  # used to share a directory, so the second run appended its report to the
+  # first one's and mixed two kernels' evidence into one file.
+  OUT="$(mktemp -d /var/tmp/tarkin-kernel-XXXXXX)"
 fi
 mkdir -p "$OUT" || { echo "[-] cannot create $OUT" >&2; exit 1; }
 # Make the output tree traversable and readable by the human who will copy it

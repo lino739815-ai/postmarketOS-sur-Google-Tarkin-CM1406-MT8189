@@ -57,14 +57,14 @@ bind() {
 		if [ "$drv" = hid-multitouch ]; then
 			continue
 		fi
-		[ -n "$drv" ] && echo -n "$id" > "$h/driver/unbind" 2>/dev/null || true
-		if echo -n "$id" > "$MT_DRV/bind" 2>/dev/null; then
+		[ -n "$drv" ] && printf '%s' "$id" > "$h/driver/unbind" 2>/dev/null || true
+		if printf '%s' "$id" > "$MT_DRV/bind" 2>/dev/null; then
 			echo "touchpad: $id rebound from ${drv:-nothing} to hid-multitouch"
 			changed=1
 		else
 			echo "touchpad: hid-multitouch refused $id; restoring ${drv:-no driver}." >&2
 			if [ "$drv" = hid-generic ] && [ -d "$GEN_DRV" ]; then
-				echo -n "$id" > "$GEN_DRV/bind" 2>/dev/null || true
+				printf '%s' "$id" > "$GEN_DRV/bind" 2>/dev/null || true
 			fi
 		fi
 	done
