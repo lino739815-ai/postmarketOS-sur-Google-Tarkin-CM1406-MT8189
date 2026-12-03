@@ -369,6 +369,8 @@ tests/                        suite hors matériel (aucun droit root requis)
 
 docs/ARCHITECTURE.md          comment les couches s'emboîtent
 docs/HARDWARE.md              chaque composant, avec son niveau de preuve
+docs/HARDWARE-AUDIT.md        l'audit complet : pilote, noyau 6.6, firmware, DT,
+                              userspace, et l'état réel de chaque composant
 docs/BOOT.md                  la chaîne de démarrage, pas à pas
 docs/BUILD.md                 construire, tester, distribuer
 docs/INSTALL.md               installation détaillée

@@ -30,10 +30,15 @@ ROOT="$(cd "$HERE/.." && pwd)"
 TMP="$(mktemp -d)"
 cleanup_all() {
   [[ -z "${STICK_MADE:-}" ]] || sudo -n rm -f /dev/sda 2>/dev/null || true
-  sudo -n rm -f /dev/mmcblk0p2 /dev/sda2 2>/dev/null || true
+  sudo -n rm -f /dev/mmcblk0p2 /dev/sda1 /dev/sda2 /dev/sda3 2>/dev/null || true
   sudo -n rm -rf "$TMP" 2>/dev/null || rm -rf "$TMP"
 }
+# An EXIT trap alone does not fire when the shell is killed by a signal, which is
+# how a timed-out CI job ends. That left /dev/sda1 pointing into a deleted temp
+# directory, and a later, unrelated suite then failed on a device it never made.
+cleanup_signal() { cleanup_all; exit 130; }
 trap cleanup_all EXIT
+trap cleanup_signal INT TERM HUP
 STICK_MADE=""
 SKIP_ALL=0
 

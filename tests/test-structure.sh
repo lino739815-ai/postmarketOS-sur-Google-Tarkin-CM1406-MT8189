@@ -168,6 +168,33 @@ WFOK
   return $rc
 }
 
+test_hardware_audit_is_complete_and_honest() {
+  local f="$ROOT/docs/HARDWARE-AUDIT.md" rc=0
+  [[ -s "$f" ]] || { echo "missing docs/HARDWARE-AUDIT.md"; return 1; }
+  # Every subsystem the port claims to consider must be named. Adding hardware to
+  # the device without auditing it here should fail, not pass silently.
+  local topic
+  for topic in 'MT8189' 'Mali-G57' 'eDP' 'MT7925' 'RT5650' 'Elan' 'cros-ec' \
+               'sbs' 'ucsi' 'suspend' 'HDMI' 'TPM'; do
+    grep -qi -- "$topic" "$f" || { echo "the audit does not cover $topic"; rc=1; }
+  done
+  # The six evidence states must be spelled out and used, otherwise the document
+  # cannot distinguish "integrated" from "works on the machine".
+  for topic in 'compiled' 'integrated' 'detected' 'initialised' 'fully functional'; do
+    grep -qi -- "$topic" "$f" || { echo "the audit does not use the state '$topic'"; rc=1; }
+  done
+  grep -q 'tested on hardware' "$f" || { echo "the audit does not name the hardware state"; rc=1; }
+  # The two claims that would be overstatements on this kernel.
+  grep -qi 'no DRM render node\|no renderD128' "$f" \
+    || { echo "the audit does not state that Mesa has no render node"; rc=1; }
+  grep -qi 'not claimed\|not verified\|unknown' "$f" \
+    || { echo "the audit makes no admission of what is unverified"; rc=1; }
+  # Every [OPEN] must point at a way to close it.
+  grep -q '\[OPEN\]' "$f" || { echo "the audit has no open items, which cannot be true"; rc=1; }
+  grep -qi 'how to fill\|proof' "$f" || { echo "the audit does not say how to close its open items"; rc=1; }
+  return $rc
+}
+
 test_manifest() {
   bash -n "$ROOT/packages/manifest.sh" || { echo "manifest syntax error"; return 1; }
   # shellcheck disable=SC1091
@@ -304,6 +331,7 @@ t_run "required directories exist" test_required_dirs
 t_run "README, LICENSE and VERSION are present" test_metadata_files
 t_run "CI never simulates the Chromebook" test_ci_never_simulates_the_device
 t_run "documentation set is complete" test_documentation_set
+t_run "the hardware audit covers every subsystem and is honest" test_hardware_audit_is_complete_and_honest
 t_run "packages/manifest.sh parses and is non-empty" test_manifest
 t_run "scripts/lib-tarkin.sh constants are consistent" test_lib_constants
 t_run "UCM audio profile is valid and duplicated consistently" test_ucm_profile

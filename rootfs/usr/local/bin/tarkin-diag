@@ -40,7 +40,7 @@ done
 
 sep "network"
 ip -brief addr 2>/dev/null || ifconfig 2>/dev/null || echo '?'
-printf 'MT7925 firmware: %s\n' "$(ls /usr/lib/firmware/updates/mediatek/mt7925 /lib/firmware/mediatek/mt7925 2>/dev/null | sort -u | tr '\n' ' ' || echo missing)"
+printf 'MT7925 firmware: %s\n' "$(ls /lib/firmware/updates/mediatek/mt7925 /lib/firmware/mediatek/mt7925 2>/dev/null | sort -u | tr '\n' ' ' || echo missing)"
 for l in /sys/class/net/*; do
   [ -e "$l" ] || continue
   n="${l##*/}"
@@ -58,7 +58,7 @@ printf '\n'
 if command -v alsaucm >/dev/null 2>&1; then
   printf 'ucm verbs: %s\n' "$(alsaucm -c mt8189_rt5650 list _verbs 2>/dev/null | tr '\n' ' ' || echo 'profile not usable')"
 fi
-printf 'headset jack: %s\n' "$(python3 /usr/local/libexec/tarkin/audio-jack --status 2>/dev/null || echo 'unknown (no python3 or no jack device)')"
+printf 'headset jack: %s\n' "$(if command -v python3 >/dev/null 2>&1; then python3 /usr/local/libexec/tarkin/audio-jack --status 2>/dev/null || echo 'unknown (jack device absent)'; else echo 'unknown (python3 not installed)'; fi)"
 if command -v pactl >/dev/null 2>&1; then
   printf 'pipewire: %s\n' "$(pactl info 2>/dev/null | sed -n 's/^Server Name: //p' || echo 'not reachable for this user')"
   pactl list short sinks 2>/dev/null | sed 's/^/  sink   : /'
