@@ -143,3 +143,27 @@ sudo env CONFIRM_ERASE=/dev/sda \
      bash install.sh
 rm -f /var/tmp/pw
 ```
+
+## Reading the exit code
+
+The scripts are meant to be usable in a script, so their exit status means
+something. In a terminal the message above the prompt is the real answer; these
+codes are for deciding what to do next without reading a log.
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `0` | success, and for the verification scripts, everything checked out | — |
+| `1` | a check failed, or an operation refused or errored | the reason is printed; read it |
+| `2` | a usage error: an unknown option or a missing argument | run the script with `--help` |
+| `3` | not this machine, or a required input is missing: the hardware inventory uses it off the board, and the build scripts use it for a missing base tarball or file | check you are on the CM1406, or supply the missing file |
+| `130` | interrupted with `Ctrl+C` | nothing was left half-written; re-run |
+| `143` | terminated (`SIGTERM`) | same as `130` |
+| `77` | **skipped**, not passed and not failed | the machine cannot host that check (for example the hardware suite off the board) |
+
+`77` only comes from the test suites. It is the automake convention for "could
+not run", and it exists so that a test which never executed can never be
+reported as a pass. A suite that reports `77` has proven nothing.
+
+If the installer stops with `1`, the message says which check failed and what it
+expected. Every refusal in this project is written to be actionable rather than
+to say "error"; if one is not, that is a bug worth reporting.

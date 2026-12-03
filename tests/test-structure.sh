@@ -345,6 +345,27 @@ test_scripts_have_usage() {
   return $rc
 }
 
+test_executable_bits_are_consistent() {
+  # Two rules, both about being able to run what the documentation says to run:
+  #   - anything with a shebang is executable, EXCEPT the files that are only
+  #     ever sourced or imported (a library is not a program);
+  #   - the import-only ones really are never executed.
+  # A script the docs say to run but which is 0644 fails with "Permission
+  # denied" on the machine, which reads as a broken project.
+  # Files that are sourced or imported only, so +x would be wrong:
+  local lib_only=" scripts/lib-choose-usb.sh scripts/vboot/vboot_blob.py "
+  local f h rc=0
+  while IFS= read -r f; do
+    h="$(head -1 "$f" 2>/dev/null)"
+    [[ "$h" == '#!'* ]] || continue
+    case "$lib_only" in
+      *" $f "*) [[ -x "$f" ]] && { echo "${f#"$ROOT"/} is sourced/imported only but is executable"; rc=1; } ;;
+      *)        [[ -x "$f" ]] || { echo "${f#"$ROOT"/} has a shebang but is not executable"; rc=1; } ;;
+    esac
+  done < <(cd "$ROOT" && find . -path ./.git -prune -o -type f -print | sed 's|^\./||')
+  return $rc
+}
+
 test_docs_reference_real_scripts() {
   # Every "bash path/to/x.sh" in the documentation must be a script that exists.
   # A guide that tells a tester to run a file which is not there is worse than
@@ -449,6 +470,7 @@ t_run "no suite pipes a whole file into grep -q"           test_no_suite_pipes_a
 t_run "the runtime installer suite is manual by design"    test_runtime_suite_stays_manual
 t_run "every option-taking script answers --help" test_scripts_have_usage
 t_run "the experimental mainline tree is complete" test_mainline_layout
+t_run "executable bits are consistent" test_executable_bits_are_consistent
 t_run "documented script paths all exist" test_docs_reference_real_scripts
 t_run "current docs use the right lib layout" test_current_docs_do_not_use_the_wrong_lib_layout
 t_run "the stable ChromeOS kernel path is untouched" test_stable_kernel_untouched

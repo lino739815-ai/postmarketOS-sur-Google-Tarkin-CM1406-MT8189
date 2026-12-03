@@ -114,7 +114,7 @@ If `git` does happen to be present, cloning works the same way.
 usable and why the others are not:
 
 ```sh
-sudo bash install/install-usb.sh --select-only
+sudo bash install.sh --select-only
 ```
 
 A full read-only preparation check (tools, board, devkeys, FIT validation):
@@ -126,9 +126,11 @@ sudo bash scripts/preflight-tarkin.sh
 **4. Plug in the USB stick and install.**
 
 ```sh
-sudo bash install/install-usb.sh
+sudo bash install.sh
 ```
 
+`install.sh` is the entry point and does exactly the same thing as
+`install/install-usb.sh`; both are documented, and the shorter one is used here.
 It shows the candidate disks, asks you to confirm the one to erase, then does
 everything itself: board check, tools, developer keys, extraction and repacking
 of the **running** ChromeOS kernel, firmware download, root filesystem, and the
@@ -136,7 +138,7 @@ boot flags. Naming a device skips the question but never the checks. A dry run
 writes nothing:
 
 ```sh
-sudo bash install/install-usb.sh --dry-run
+sudo bash install.sh --dry-run
 ```
 
 **5. Boot from the stick.** Reboot, and at the firmware screen press `Ctrl+U`
