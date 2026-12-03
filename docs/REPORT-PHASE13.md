@@ -1,5 +1,12 @@
 # Report — phase 13: one command, and the installer does the rest
 
+> **Historical document.** This records what was decided and built during
+> phase 13. It is kept because the reasoning and the measurements are still
+> worth reading, but it is **not** the current state of the project and its
+> instructions may no longer work. For the current documentation start at
+> [../README.md](../README.md) and [INSTALL.md](INSTALL.md).
+
+
 Phase 13 had one job: make `sudo bash install/install-usb.sh` the entire
 instruction, and make it safe to type.
 

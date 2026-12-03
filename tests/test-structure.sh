@@ -64,6 +64,32 @@ test_no_crlf() {
   return $rc
 }
 
+test_sh_scripts_are_really_posix() {
+  # A #!/bin/sh script runs under busybox ash on the stick and under dash on
+  # Debian hosts. Bash-only syntax in one of them fails at runtime, on the
+  # machine, usually in the middle of an operation. This checks the constructs
+  # that actually differ; it is not a full POSIX checker (shellcheck -s sh is,
+  # and CI runs it), but it names the file and line when something slips in.
+  local f n rc=0
+  while IFS= read -r f; do
+    # Word "local" used as a command, [[ ]], arrays, declare, read -a.
+    # [[:space:]] inside a sed expression is a character class, not a test, so
+    # the [[ check requires the bracket to start the line or follow ; then & |.
+    while IFS=: read -r n _; do
+      echo "${f#"$ROOT"/}:$n uses bash-only syntax in a #!/bin/sh script"
+      rc=1
+    done < <(grep -nE '^[[:space:]]*local[[:space:]]|(^|[;&|][[:space:]]*)\[\[[[:space:]]|^[[:space:]]*declare[[:space:]]|read[[:space:]]+-a[[:space:]]|\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}' "$f")
+    # echo -n / echo -e are undefined in POSIX sh even though ash tolerates them.
+    while IFS=: read -r n _; do
+      echo "${f#"$ROOT"/}:$n uses 'echo' with flags, which POSIX leaves undefined (use printf)"
+      rc=1
+    done < <(grep -nE '(^|[[:space:];|&])echo[[:space:]]+-[ne]' "$f")
+  done < <(find "$ROOT" -path "$ROOT/.git" -prune -o -type f -print | while IFS= read -r x; do
+             [[ "$(head -1 "$x" 2>/dev/null)" == '#!/bin/sh' ]] && echo "$x"
+           done)
+  return $rc
+}
+
 test_required_dirs() {
   local d rc=0
   for d in install scripts rootfs docs notes tests packages device boot; do
@@ -319,6 +345,45 @@ test_scripts_have_usage() {
   return $rc
 }
 
+test_docs_reference_real_scripts() {
+  # Every "bash path/to/x.sh" in the documentation must be a script that exists.
+  # A guide that tells a tester to run a file which is not there is worse than
+  # no guide: they conclude the project is broken and stop.
+  local p rc=0
+  while IFS= read -r p; do
+    [[ -n "$p" ]] || continue
+    # skip absolute install paths, placeholders and on-stick paths
+    case "$p" in
+      /*|*'<'*|*'X'*|*'$'*|*'%'*|*'…'*|*'*'*) continue ;;
+      uname|apk) continue ;;
+    esac
+    [[ -f "$ROOT/$p" ]] || { echo "documented script does not exist: $p"; rc=1; }
+  done < <(grep -rhoE '(sudo )?bash [A-Za-z0-9_./-]+\.sh' \
+             "$ROOT/README.md" "$ROOT/CONTRIBUTING.md" "$ROOT"/docs/*.md 2>/dev/null \
+           | sed -E 's/^(sudo )?bash //' | sort -u)
+  return $rc
+}
+
+test_current_docs_do_not_use_the_wrong_lib_layout() {
+  # The /lib vs /usr/lib defect (docs/PHASE7-KERNEL-COMPATIBILITY.md) is fixed:
+  # the kernel's firmware loader does not read /usr/lib. A *current* guide that
+  # still shows a /usr/lib path would send a tester down the old road. Historical
+  # documents are excluded; they are allowed to describe the defect.
+  local f rc=0
+  for f in README.md CONTRIBUTING.md docs/INSTALL.md docs/BUILD.md \
+           docs/TROUBLESHOOTING.md docs/ARCHITECTURE.md docs/NETWORK.md \
+           docs/AUDIO.md docs/HARDWARE-AUDIT.md docs/EMMC_INSTALLATION.md \
+           docs/INSTALLATION-SANS-PC.md; do
+    [[ -f "$ROOT/$f" ]] || continue
+    if grep -nE '/usr/lib/(modules|firmware)' "$ROOT/$f" 2>/dev/null \
+       | grep -qiE 'cp |mkdir|rsync|install |mount|write|put'; then
+      echo "$f still shows a write under /usr/lib, which the kernel never reads"
+      rc=1
+    fi
+  done
+  return $rc
+}
+
 # --- run ---------------------------------------------------------------------
 
 echo "== Repository structure"
@@ -327,6 +392,7 @@ t_run "installer entry points exist" test_installer_entry_points
 t_run "rootfs tools are executable with a shell shebang" test_rootfs_tools
 t_run "OpenRC services use #!/sbin/openrc-run" test_openrc_services
 t_run "no CRLF line endings" test_no_crlf
+t_run "#!/bin/sh scripts are really POSIX" test_sh_scripts_are_really_posix
 t_run "required directories exist" test_required_dirs
 t_run "README, LICENSE and VERSION are present" test_metadata_files
 t_run "CI never simulates the Chromebook" test_ci_never_simulates_the_device
@@ -383,6 +449,8 @@ t_run "no suite pipes a whole file into grep -q"           test_no_suite_pipes_a
 t_run "the runtime installer suite is manual by design"    test_runtime_suite_stays_manual
 t_run "every option-taking script answers --help" test_scripts_have_usage
 t_run "the experimental mainline tree is complete" test_mainline_layout
+t_run "documented script paths all exist" test_docs_reference_real_scripts
+t_run "current docs use the right lib layout" test_current_docs_do_not_use_the_wrong_lib_layout
 t_run "the stable ChromeOS kernel path is untouched" test_stable_kernel_untouched
 
 echo

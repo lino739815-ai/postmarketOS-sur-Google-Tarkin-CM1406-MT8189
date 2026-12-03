@@ -1,5 +1,12 @@
 # Phase 7 — Implementation plan for Architecture A
 
+> **Historical document.** This records what was decided and built during
+> phase 7 (the implementation plan). It is kept because the reasoning and the measurements are still
+> worth reading, but it is **not** the current state of the project and its
+> instructions may no longer work. For the current documentation start at
+> [../README.md](../README.md) and [INSTALL.md](INSTALL.md).
+
+
 **Decision (see `docs/PHASE7-BOOT-ARCHITECTURE.md` §7): implement
 Architecture A first** — the re-signed ChromeOS kernel in a ChromeOS kernel
 partition, with a postmarketOS rootfs in the next partition.

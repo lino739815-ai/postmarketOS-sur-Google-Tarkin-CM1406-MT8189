@@ -1,5 +1,12 @@
 # Report — phase 8: W1 fixed, and the kernel set verified
 
+> **Historical document.** This records what was decided and built during
+> phase 8. It is kept because the reasoning and the measurements are still
+> worth reading, but it is **not** the current state of the project and its
+> instructions may no longer work. For the current documentation start at
+> [../README.md](../README.md) and [INSTALL.md](INSTALL.md).
+
+
 Date: 2026-11-29. Branch: `arena/928e7073-postmarketos-sur-google-Tarkin`.
 Previous commit: `3db4251` (phase 7).
 

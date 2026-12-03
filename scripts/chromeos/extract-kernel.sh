@@ -192,6 +192,9 @@ fi
 # subshell and lost, so a refusal would print "BLOCKED -" with no reason. The
 # results go to a file and RC_MSG stays in this shell.
 _partout="$(mktemp "${TMPDIR:-/var/tmp}/tarkin-part.XXXXXX")"
+# Removed on the way out whatever happens, including a signal. The explicit
+# rm below is still there for the normal path; this covers the interruption.
+trap 'rm -f "$_partout"' EXIT INT TERM HUP
 stock=""
 if tarkin_stock_kernel_partition >"$_partout" 2>/dev/null; then
   stock="$(cat "$_partout")"
