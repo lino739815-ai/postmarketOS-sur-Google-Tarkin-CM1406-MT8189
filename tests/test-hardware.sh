@@ -184,6 +184,125 @@ h_audio() {
   evidence "jack: $(python3 /usr/local/libexec/tarkin/audio-jack --status 2>&1)"
 }
 
+#CASE mic: the internal DMIC and the headset mic really capture audio
+h_mic() {
+  wait_card 20 || { evidence "no mt8189 card after 20 s"; return 1; }
+  local dev out rc=0
+  # PCM 2 is the internal DMIC array, PCM 3 the headset mic. Capture is only
+  # "working" if the stream opens AND the samples are not all zero: a silent
+  # capture is what a plausible-looking but uninitialised route produces.
+  for dev in 2 3; do
+    out="/tmp/tarkin-mic-$dev.wav"
+    if ! timeout 10 arecord -D "hw:mt8189rt5650,$dev" -f S16_LE -r48000 -c2 -d3 "$out" >>"$LOG" 2>&1; then
+      evidence "PCM $dev: capture failed to open"
+      [[ $dev -eq 3 ]] && continue   # the headset mic may legitimately be absent
+      rc=1; continue
+    fi
+    if python3 - "$out" <<'PY' >>"$LOG" 2>&1
+import sys, wave
+w = wave.open(sys.argv[1])
+n = w.getnframes()
+data = w.readframes(min(n, 48000))
+peak = max((abs(v) for v in memoryview(data).cast("h")), default=0)
+print("peak sample =", peak)
+sys.exit(0 if peak > 64 else 1)   # > noise floor, not a muted stream
+PY
+    then
+      evidence "PCM $dev captured non-silent audio ($out kept)"
+    else
+      evidence "PCM $dev captured silence -- route or mute is wrong"
+      rc=1
+    fi
+  done
+  return $rc
+}
+
+#CASE headphone: plugging a headset is seen by the evdev watcher and routes audio
+h_headphone() {
+  local st rc
+  st=$(python3 /usr/local/libexec/tarkin/audio-jack --status 2>&1); rc=$?
+  (( rc == 0 )) || { evidence "the jack watcher is not usable: $st"; return 1; }
+  # the format is "headphone=0|1 mic=0|1"
+  case "$st" in
+    *headphone=1*)
+      evidence "jack reports: $st (a headset is plugged in)"
+      ;;
+    *headphone=0*)
+      evidence "jack reports: $st -- plug a headset and re-run --only headphone"
+      evidence "nothing was proven about the headphone route"
+      return 0
+      ;;
+    *)
+      evidence "the jack status format is not understood: $st"
+      return 1
+      ;;
+  esac
+  if timeout 5 speaker-test -D hw:mt8189rt5650,1 -c 2 -t sine -f 440 -l 1 >>"$LOG" 2>&1; then
+    evidence "headphone PCM 1 opens and plays (listen in the headphones)"
+  else
+    evidence "headphone PCM 1 failed to open"
+    return 1
+  fi
+}
+
+#CASE hdmi: an external display is detected over DP/HDMI and its audio route opens
+h_hdmi() {
+  local st
+  st=$(cat /sys/class/drm/card0-DP-1/status 2>/dev/null || echo missing)
+  case "$st" in
+    connected)
+      evidence "DP-1 connected; EDID: $(wc -c < /sys/class/drm/card0-DP-1/edid 2>/dev/null || echo 0) bytes"
+      ;;
+    disconnected)
+      evidence "DP-1 disconnected: plug a monitor and re-run --only hdmi to test it"
+      evidence "this is a SKIP, not a pass: nothing was proven"
+      return 0
+      ;;
+    *)
+      evidence "no DP-1 connector on this kernel ($st)"
+      return 1
+      ;;
+  esac
+  # With a screen attached, the audio-over-DP route must open too.
+  if aplay -D hw:mt8189rt5650,5 -d1 /dev/zero >>"$LOG" 2>&1; then
+    evidence "DP audio PCM 5 opens (listen for silence: it is a null stream)"
+  else
+    evidence "DP audio PCM 5 failed to open"
+    return 1
+  fi
+}
+
+#CASE freq: the CPU actually scales and does not sit pinned or throttled
+h_freq() {
+  local f max min rc=0
+  max=$(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2>/dev/null || echo 0)
+  min=$(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_min_freq 2>/dev/null || echo 0)
+  [[ "$max" -gt 0 ]] || { evidence "no cpufreq on cpu0: DVFS is not exposed"; return 1; }
+  evidence "cpu0 range: $min..$max kHz, governor $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)"
+  f=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null || echo 0)
+  evidence "idle frequency: $f kHz"
+  # Under load the frequency must rise. The load is pinned to cpu0 with taskset,
+  # because sampling cpu0 while a different core is busy would prove nothing.
+  # A CPU that stays at its minimum under load is what a clock driver that bound
+  # without an OPP table looks like.
+  local bg
+  if command -v taskset >/dev/null 2>&1; then
+    # shellcheck disable=SC2016  # the loop is for the child shell, not this one
+    taskset -c 0 timeout 4 bash -c 'while :; do :; done' &
+  else
+    # shellcheck disable=SC2016
+    timeout 4 bash -c 'while :; do :; done' &
+  fi
+  bg=$!
+  sleep 2
+  f=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null || echo 0)
+  kill "$bg" 2>/dev/null || true
+  wait "$bg" 2>/dev/null || true
+  evidence "loaded frequency: $f kHz"
+  [[ "$f" -gt "$min" ]] || { evidence "the CPU did not leave its minimum frequency under load"; rc=1; }
+  return $rc
+}
+
 #CASE wifi: MT7925 driver, firmware, association
 h_wifi() {
   run_ev tarkin-wifi --status
@@ -378,7 +497,7 @@ h_mainline-suspend() {
   return 0
 }
 
-CASES=(boot modules firmware gpu display touchpad keyboard audio wifi bluetooth battery thermal usb sessions \
+CASES=(boot modules firmware gpu display touchpad keyboard audio mic headphone hdmi freq wifi bluetooth battery thermal usb sessions \
        mainline-boot mainline-drm mainline-gpu mainline-usb mainline-suspend)
 
 # shellcheck disable=SC2317

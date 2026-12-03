@@ -1,0 +1,145 @@
+#!/bin/bash
+# tarkin-hwinfo - what this machine supports, and how far each thing is proven.
+#
+# Reads /usr/share/tarkin/hardware.json -- the same central inventory the tests
+# check the repository against -- and prints it for a person. Then, if it is on
+# the board, it prints what the running kernel actually reports next to it, so
+# "integrated" and "detected" can be told apart by looking.
+#
+# Read-only. No root needed for the inventory; some live probes want root.
+#
+#   tarkin-hwinfo              the support matrix
+#   tarkin-hwinfo --open       only what is not proven yet, with its proof
+#   tarkin-hwinfo --live       compare the inventory with this kernel
+#   tarkin-hwinfo --json       the raw inventory
+#   tarkin-hwinfo --gaps       what is impossible here, and why
+set -uo pipefail
+JSON="${TARKIN_HWINFO_JSON:-/usr/share/tarkin/hardware.json}"
+
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
+
+MODE=matrix
+case "${1:-}" in
+  --open)  MODE=open ;;
+  --live)  MODE=live ;;
+  --json)  MODE=json ;;
+  --gaps)  MODE=gaps ;;
+  -h|--help) usage; exit 0 ;;
+  "") MODE=matrix ;;
+  *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+esac
+
+[[ -r "$JSON" ]] || { echo "tarkin-hwinfo: cannot read $JSON" >&2; exit 1; }
+
+if [[ "$MODE" == json ]]; then cat "$JSON"; exit 0; fi
+
+# python3 ships with this stick (packages/manifest.sh), but stay honest if a
+# stripped rootfs removed it rather than printing nothing.
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "tarkin-hwinfo: python3 is not installed, so the inventory cannot be read." >&2
+  echo "               Install it with: sudo apk add python3" >&2
+  exit 1
+fi
+
+python3 - "$JSON" "$MODE" <<'PY'
+import json, os, sys
+
+path, mode = sys.argv[1], sys.argv[2]
+d = json.load(open(path))
+order = ["compiled", "integrated", "detected", "initialised", "on_hardware", "functional"]
+short = {"compiled": "C", "integrated": "I", "detected": "D",
+         "initialised": "N", "on_hardware": "H", "functional": "F"}
+
+def reached(f):
+    """The highest state actually claimed, as an index into `order`."""
+    n = -1
+    for i, s in enumerate(order):
+        if f["states"].get(s):
+            n = i
+    return n
+
+def bar(f):
+    n = reached(f)
+    return "".join(short[s] if i <= n else "-" for i, s in enumerate(order))
+
+def live_hint(f):
+    """A cheap probe of what this kernel reports, or '' if there is nothing to ask."""
+    probe = {
+        "wifi": "/sys/class/net/wlan0",
+        "bluetooth": "/sys/class/bluetooth",
+        "display": "/dev/dri/card0",
+        "gpu": "/dev/mali0",
+        "battery": "/sys/class/power_supply",
+        "thermal": "/sys/class/thermal",
+        "tpm": "/dev/tpm0",
+    }.get(f["id"])
+    if probe:
+        return "present" if os.path.exists(probe) else "absent"
+    return ""
+
+b = d["board"]
+if mode == "matrix":
+    print("%s %s" % (b.get("manufacturer", ""), b["name"]))
+    print("  %s / %s / %s" % (b["codename"], b["soc_name"], b["arch"]))
+    print("  kernel  %s" % b["kernel"])
+    print()
+    print("  %-16s %-10s %-7s %s" % ("component", "proven", "live", "note"))
+    print("  " + "-" * 74)
+    for f in d["features"]:
+        note = "" if f["states"].get("functional") else "not fully proven"
+        print("  %-16s %-10s %-7s %s" % (f["id"][:16], bar(f), live_hint(f), note))
+    print()
+    print("  states: %s" % "  ".join("%s=%s" % (short[s], s) for s in order))
+    print("  A dash means not claimed. The lowest '-' is where work remains.")
+    print("  Accuracy limit: the 'live' column is presence, not function.")
+    print("  For what is impossible here: tarkin-hwinfo --gaps")
+
+elif mode == "open":
+    print("Not proven on this machine, with the check that would close it:\n")
+    any_open = False
+    for f in d["features"]:
+        n = reached(f)
+        if n >= len(order) - 1:
+            continue
+        any_open = True
+        nxt = order[n + 1] if n + 1 < len(order) else "functional"
+        print("* %s  (%s)" % (f["name"], f["id"]))
+        print("    claimed up to : %s" % (order[n] if n >= 0 else "nothing"))
+        print("    next to prove : %s" % nxt)
+        if f.get("gap"):
+            print("    why open      : %s" % f["gap"])
+        if f.get("proof"):
+            print("    how to close  : %s" % f["proof"])
+        print()
+    if not any_open:
+        print("Everything in the inventory is claimed fully functional.")
+
+elif mode == "live":
+    if not os.path.exists("/proc/device-tree/compatible"):
+        print("This is not a device-tree machine; --live needs the board.")
+        sys.exit(1)
+    try:
+        compat = open("/proc/device-tree/compatible", "rb").read().replace(b"\0", b" ").decode()
+    except OSError:
+        compat = ""
+    ok = b["compatible"].replace(",", " ") in compat.replace(",", " ")
+    print("board compatible: %s" % (compat.strip() or "unreadable"))
+    print("inventory says  : %s  -> %s" % (b["compatible"], "match" if ok else "MISMATCH"))
+    print()
+    print("id              reported by this kernel")
+    for f in d["features"]:
+        h = live_hint(f)
+        if h:
+            print("  %-14s %s" % (f["id"], h))
+    print()
+    print("Presence is not function: a node that exists can still fail to work.")
+    print("Run the on-board suite to go past this: sudo tests/test-hardware.sh")
+
+elif mode == "gaps":
+    print("Impossible on this port, and why -- these are not unfinished work:\n")
+    for u in d["unsupported"]:
+        print("* %s" % u["name"])
+        print("    why        : %s" % u["why"])
+        print("    would need : %s" % u["would_need"])
+        print()
+PY

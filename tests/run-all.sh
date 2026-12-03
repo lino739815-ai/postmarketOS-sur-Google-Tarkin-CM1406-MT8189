@@ -30,6 +30,7 @@ done
 
 SUITES=(
   "structure:test-structure.sh"
+  "hardware-matrix:test-hardware-matrix.sh"
   "boot:test-boot.sh"
   "rootfs:test-rootfs.sh"
   "packages:test-packages.sh"

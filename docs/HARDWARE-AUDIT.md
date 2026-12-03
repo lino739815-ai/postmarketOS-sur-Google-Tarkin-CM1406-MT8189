@@ -336,3 +336,37 @@ echo mem > /sys/power/state
 
 Each result belongs in `docs/HARDWARE_TESTING.md` §4 with the raw output, not a
 summary. Until a line is filled there, the matrix says `[OPEN]`.
+
+---
+
+## 13. The inventory, and how it is enforced
+
+The prose above is for a person. `rootfs/usr/share/tarkin/hardware.json` is the
+same content for a program: one entry per feature, with its driver, kernel
+state, firmware, DT nodes, userspace deps, the six evidence states, the gap and
+the proof. `tarkin-hwinfo` prints it on the stick:
+
+```sh
+tarkin-hwinfo            # the support matrix, six-state bars
+tarkin-hwinfo --open     # only what is unproven, with the way to close it
+tarkin-hwinfo --live     # compare the inventory with this kernel
+tarkin-hwinfo --gaps     # what is impossible here, and why
+```
+
+`tests/test-hardware-matrix.sh` is the global consistency test. It reads the
+inventory and fails when the repository disagrees with it:
+
+| check | what drift it catches |
+|---|---|
+| no state is claimed without its evidence | a state added as `"yes"`, or hedged with "assumed"/"probably" |
+| nothing is functional without on_hardware | a CI run being mistaken for a hardware result |
+| every feature appears in the audit | an inventory entry the prose does not argue for |
+| board facts agree with the code | the compatible string diverging between `lib-tarkin.sh`, `deviceinfo` and the inventory |
+| the booted kernel is still the ChromeOS 6.6 | someone quietly moving the boot path to mainline |
+| firmware paths agree across the repo | a feature whose firmware the installer never fetches |
+| every integrated feature has an integration | an optimistic inventory entry with nothing behind it |
+| the on-board suite covers open items | an unproven feature no test can ever close |
+| userspace deps are all in the manifest | a dependency named but never installed |
+
+The last one matters more than it looks: it is what stops the inventory from
+describing a system that cannot be built.
