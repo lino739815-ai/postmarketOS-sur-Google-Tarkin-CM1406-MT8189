@@ -1,0 +1,31 @@
+# MT8189 SCP: the co-processor the decoder cannot run without.
+#
+# WHY THIS IS A SEPARATE SERIES FROM 50-vcodec
+#   They come from different authors, different subsystems and different
+#   maintainers, and one can land without the other. The decoder series adds a
+#   compatible to media:mediatek:vcodec; this one adds `mediatek,mt8189-scp`
+#   platform data to drivers/remoteproc/mtk_scp.c.
+#
+#   Both are required. The decoder node in the MT8189 device tree carries
+#   `mediatek,scp = <&scp>`, and the kernel's vcodec probe fails with
+#   -EPROBE_DEFER ("could not get vdec scp handle") if nothing binds that phandle.
+#   That is not a configuration mistake that a config option fixes: it is a
+#   missing driver binding.
+#
+# WHAT THE PLATFORM DATA PROVIDES, and therefore what breaks without it:
+#   - host_to_scp_reg / host_to_scp_int_bit  (the IPI doorbell)
+#   - scp_to_host_ipc_clr_reg  (0x30010) and scp_to_spm_ipc_clr_reg (0x30018)
+#   - scp_secure_domain_reg (0xA080) / scp_domain_value (0x3303003)
+#     -- the "set the domain of master in SCP" write, which only MT8189 needs
+#   - the MT8189 SCP runs RISC-V, not the Cortex-M4 of MT8183, and its firmware
+#     is loaded from /lib/firmware/mediatek/mt8189/scp.img
+#
+# STATE AS OF 2026-11-29: posted (v2/v3), NOT merged. Depends on nothing in this
+# stack, but must be applied before the decoder can bind.
+#
+# FIRMWARE: mt8189/scp.img is a MediaTek binary. It is NOT in this repository and
+# must not be added here: its redistribution terms are not established, which is
+# the same rule this project applies to the Wi-Fi blobs. A tester obtains it from
+# MediaTek's Genio BSP, or from the ChromeOS image already on the machine.
+# Source: https://patchwork.kernel.org/project/linux-mediatek/list/?q=mt8189+scp
+# Fill with the URL of the latest revision, then: fetch-series.sh 75

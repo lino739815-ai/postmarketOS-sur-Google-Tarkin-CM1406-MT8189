@@ -1,0 +1,28 @@
+# MT8189 video decoder: the posted series, and what it still needs.
+#
+# WHAT THIS SERIES BUYS
+#   The driver's compatible. Without these patches, media:mediatek:vcodec has no
+#   `mediatek,mt8189-vcodec-dec` entry, so the node in the device tree binds to
+#   nothing, however the kernel is configured.
+#
+# STATE AS OF 2026-11-29: posted, NOT merged. The series is at v9 on
+# linux-arm-kernel (v1 was July 2025); the compatible has been through many
+# revisions and v9 also refactors decoder profile/level handling into per-SoC
+# platform data. Fetch the latest revision rather than trusting the number here.
+#
+# CODECS THE HARDWARE DECODES, per MediaTek's own cover letters and the
+# v4l2-compliance / fluster results they publish:
+#   H.264 (BP/MP/HP, up to 4096x2176), H.265/HEVC Main, VP8, VP9, MPEG-4
+#   NO AV1. Do not claim AV1: the MT8196 series is where AV1 support arrives, and
+#   MT8189 is a different decoder block.
+#
+# WHAT IT IS TESTED AGAINST (so nobody over-reads it): the series reports
+# "MT8189 tast test", fluster H.264 96/135 and VP9 276/305, and a clean
+# v4l2-compliance run. Those are MediaTek's numbers on MediaTek's reference
+# hardware and ChromeOS. They are evidence the silicon works; they are not
+# evidence that it works on a CM1406.
+#
+# ORDERING: this depends on series 10 (mt8189.dtsi), because the compatible is
+# only useful once a node that uses it exists.
+# Source: https://patchwork.kernel.org/project/linux-mediatek/list/?q=mt8189+vcodec
+# Fill with the URL of the latest revision, then: fetch-series.sh 50

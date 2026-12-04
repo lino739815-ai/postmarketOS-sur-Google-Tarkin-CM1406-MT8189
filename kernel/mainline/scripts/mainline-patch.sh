@@ -66,6 +66,12 @@ STACK=(
   "patch:quigon/mainline-mt8189-gpu-ref-mux-mainpll.patch"
   "patch:quigon/mainline-panfrost-mt8189-suspend.patch"
   "series:40-display"
+  # The video decoder and the SCP it depends on. Both are posted and neither is
+  # merged; they are entries in the stack so that --plan lists them and --apply
+  # refuses with a named reason instead of silently building a kernel whose
+  # decoder node binds to nothing. See docs/HARDWARE-VIDEO-DECODING.md.
+  "series:75-scp"
+  "series:50-vcodec"
   "patch:quigon/mainline-mt8189-display.patch"
   "patch:quigon/mainline-mtk-crtc-route-priv.patch"
   "patch:quigon/mainline-mt8189-rdma-golden.patch"
