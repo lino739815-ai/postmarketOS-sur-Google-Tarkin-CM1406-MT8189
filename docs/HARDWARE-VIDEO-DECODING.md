@@ -31,27 +31,64 @@ disables it" and "we have not ported it" lead to completely different work.
 
 ## 2. What the hardware can decode
 
-Per MediaTek's cover letters for the MT8189 vcodec series and their Genio
-520/720 documentation, the decoder block supports:
+The authoritative source here is not a marketing table but the platform data
+that the driver carries for this SoC. `[PATCH v9 0/9]`, 2026-04-24, adds:
 
-| Codec | Profiles / level | Maximum |
+```c
+const struct mtk_vcodec_dec_pdata mtk_vdec_8189_pdata = {
+        MTK_STATELESS_DEC_DATA,
+        .hw_arch = MTK_VDEC_PURE_SINGLE_CORE,
+        .chip_model = 8189,
+        .h264_params = {
+                .level = V4L2_MPEG_VIDEO_H264_LEVEL_5_2,
+                .profile = V4L2_MPEG_VIDEO_H264_PROFILE_HIGH_10,
+        },
+        .h265_params = {
+                .level = V4L2_MPEG_VIDEO_HEVC_LEVEL_4,
+                .profile = V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_STILL_PICTURE,
+        },
+        .vp9_params = {
+                .level = V4L2_MPEG_VIDEO_VP9_LEVEL_5_2,
+                .profile = ...,
+        },
+};
+```
+
+Which gives a codec table that is **narrower than the one this page first
+carried**, and the difference matters:
+
+| Codec | Declared in the driver | Can it play video? |
 |---|---|---|
-| H.264 | Constrained Baseline, Main, High — L5.2 | 4096×2176 @ 60, 100 Mbps |
-| H.265 / HEVC | Main — L5.1 | 4096×2176 @ 60, 100 Mbps |
-| VP9 | profile 0 and 2 | 4096×2176 @ 60, 100 Mbps |
-| VP8 | — | 2048×1088 @ 60, 40 Mbps |
-| MPEG-4 | Advanced Simple, Simple | 2048×1088 @ 60, 60 Mbps |
-| **AV1** | — | **not supported** |
+| H.264 | High 10 profile, level 5.2 | **yes** |
+| VP9 | profile 0 and 2, level 5.2 | **yes** |
+| H.265 / HEVC | **Main Still Picture, level 4** | **no** — still pictures only |
+| VP8 | not in the platform data | **[OPEN]** |
+| MPEG-4 | not in the platform data | **[OPEN]** |
+| **AV1** | not present | **no** |
 
-**[SRC]** `[PATCH v9 0/9] Enable video decoder & encoder for MT8189`
-(linux-arm-kernel, 2026-04) and
-`genio.mediatek.com/doc/iot-yocto/latest/sw/yocto/app-dev/video/video-g720-evk.html`.
+Two corrections belong here, because the first draft of this page got both
+wrong by trusting a summary instead of the struct:
 
-Two things to say about this table. **There is no AV1 decoder here**: AV1
-arrives with the MT8196 series, which is a different block, and the fact that
-MT8192 and MT8195 have their own arrangements is why this page does not
-extrapolate from them. And the *encode* side (H.264/H.265, 4K30) exists too, but
-is out of scope: nothing here encodes.
+1. **HEVC is not "Main L5.1".** The SoC declares `MAIN_STILL_PICTURE` at
+   `LEVEL_4`, which is the profile for single still images, not for decoded
+   sequences. A `.mkv` of H.265 video will not be hardware-decoded here. This is
+   exactly the kind of assumption about an MT81xx part that the brief warns
+   against, and it survived one round of review because "H.265 L5.1" is what the
+   neighbouring SoCs do.
+2. **VP8 and MPEG-4 are not confirmed.** They appear in MediaTek's product
+   material and in the spec sheet, but not in the platform data for this chip.
+   They are marked `[OPEN]` rather than dropped, because the hardware may well
+   have them and only a probe would settle it.
+
+**There is no AV1 decoder here.** AV1 arrives with MT8196, a different block.
+MT8192 and MT8195 have their own arrangements, which is precisely why this page
+does not extrapolate from them.
+
+The *encode* side (H.264/H.265) is a separate block, `venc@17020000`, and is out
+of scope: nothing here encodes.
+
+**[SRC]** `[PATCH v9 0/9] Enable video decoder & encoder for MT8189`, Kyrie Wu,
+linux-mediatek, 2026-04-24, platform data quoted above.
 
 ## 3. The driver is already in the kernel we boot
 

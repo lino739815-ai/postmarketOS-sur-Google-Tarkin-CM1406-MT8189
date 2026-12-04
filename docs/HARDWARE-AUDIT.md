@@ -320,7 +320,7 @@ place where the ChromeOS and mainline answers genuinely differ.
 | firmware | `mediatek/mt8189/scp.img`, MediaTek binary. **Not redistributable here and not in this repository** |
 | DT | `/video-codec@16000000`, `/video-codec@16000000/video-codec@16025000`, `/scp@1c400000` |
 | userspace | GStreamer `v4l2codecs` (`v4l2slh264dec`, `v4l2slvp9dec`) — the only stateless client. **Not** ffmpeg `v4l2_m2m`, **not** the old `v4l2h264dec`, **no** VA-API driver exists |
-| codecs | H.264 L5.2, HEVC Main L5.1, VP8, VP9 p0+p2, MPEG-4. **No AV1** — that is MT8196 **[SRC]** |
+| codecs | H.264 High-10 L5.2, VP9 p0+p2 L5.2; HEVC is **Main Still Picture L4 only** (still images, not video); VP8 and MPEG-4 are product-sheet claims not in the platform data **[OPEN]**; **no AV1** — that is MT8196 **[SRC]** |
 | gap | On **ChromeOS**: none for reachability. On the **mainline kernel this repo ships**: `mediatek,mt8189-vcodec-dec` and `mediatek,mt8189-scp` are unmerged (series 50-vcodec, 75-scp), and the firmware cannot be shipped |
 | proof | `sudo tarkin-video`, `--json`, then `--probe clip.h264`. `v4l2-ctl --list-devices` and `gst-inspect-1.0 v4l2codecs` name the layers |
 

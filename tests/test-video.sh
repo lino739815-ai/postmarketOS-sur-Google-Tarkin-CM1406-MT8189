@@ -230,8 +230,20 @@ test_docs_do_not_overclaim_decode() {
   bad="$(grep -inE 'hardware (video )?decod(e|ing) (is |now )?(available|working|functional|supported)' "$doc" \
         | grep -viE 'not (available|working|functional|supported)|is (not|never) ' || true)"
   [[ -z "$bad" ]] || { echo "the page claims working hardware decoding:"; printf '%s\n' "$bad"; return 1; }
-  grep -qi 'AV1' "$doc" && grep -qi 'no AV1\|not supported' "$doc" \
+  printf '%s' "$(tr -s '[:space:]' ' ' < "$doc")" | grep -qi 'no AV1\|not supported' \
     || { echo "the page discusses codecs without stating that AV1 is not supported"; return 1; }
+  # The HEVC claim was wrong once already: the driver declares Main Still Picture,
+  # which cannot decode video. If a summary ever widens it back to a video
+  # profile, this fails.
+  grep -qi 'MAIN_STILL_PICTURE' "$doc" \
+    || { echo "the page no longer distinguishes HEVC still picture from HEVC video"; return 1; }
+  # note: an `A && B` tail returns 1 when A does not match, i.e. on the GOOD
+  # path, so this function must end with an explicit success.
+  if grep -qi 'HEVC Main L5\.1\|HEVC Main, L5\.1' "$doc"; then
+    echo "the page has regressed to claiming HEVC video decoding"
+    return 1
+  fi
+  return 0
 }
 
 test_mainline_fragment_enables_the_chain() {
