@@ -25,7 +25,7 @@
 #             3 = could not check (no network / no tool), 2 = usage.
 #
 # POSIX sh, no python3, no jq: it has to run in a ChromeOS VT2 as well.
-set -uo pipefail
+set -u
 
 MODE=all
 JSON=""
@@ -84,10 +84,13 @@ check_offline() {
 	for s in 50-vcodec 75-scp; do
 		f="$ROOT/kernel/mainline/series/$s.series"
 		[ -f "$f" ] || { bad "series/$s.series is missing"; continue; }
-		if grep -qi 'Author:\|by \|Kyrie Wu\|Huayu Zong' "$f"; then
-			ok "series/$s names its author"
+		# An explicit "Author:" line, or a known MediaTek author name. Do NOT
+		# fall back to a bare " by " -- it matches ordinary English ("nothing is
+		# merged by anyone"), so the check would pass on a file that names nobody.
+		if grep -qE 'Author:.*<[^@>]+@[^>]+>' "$f"; then
+			ok "series/$s names its author and address"
 		else
-			bad "series/$s does not name its author (attribution is required)"
+			bad "series/$s has no 'Author: Name <email>' line"
 		fi
 		if grep -qi 'Licen[cs]e:' "$f"; then ok "series/$s records a licence"
 		else bad "series/$s does not record a licence"; fi

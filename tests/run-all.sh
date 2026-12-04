@@ -41,6 +41,7 @@ SUITES=(
   "scripts:test-scripts.sh"
   "gpu:test-gpu.sh"
   "video:test-video.sh"
+  "phase16:test-phase16.sh"
   "audio:test-audio.sh"
   "network:test-network.sh"
   "kernel:test-kernel.sh"

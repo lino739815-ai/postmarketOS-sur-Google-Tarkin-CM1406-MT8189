@@ -46,5 +46,6 @@
 #   Paste the mbox URL(s) below, then: fetch-series.sh 24-scp-clock
 #
 # ATTRIBUTION
+# AUTHOR / LICENCE
 #   Author: Louis-Alexis Eyraud <louisalexis.eyraud@collabora.com>
 #   License: GPL-2.0 (kernel submission, same terms as the tree it patches).

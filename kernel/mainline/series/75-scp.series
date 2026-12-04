@@ -60,6 +60,13 @@
 #   is exactly this use, but it also forbids shipping it as part of the kernel
 #   itself -- so it stays a userspace package and never enters this repository.
 #
+# ATTRIBUTION
+#   Author: Huayu Zong <huayu.zong@mediatek.com> (platform data, v1-v3)
+#   License: GPL-2.0 (posted to linux-mediatek; the same terms as the tree).
+#   Maintainer notes in the v3 thread: AngeloGioacchino Del Regno asked for the
+#   commit split and for the domain write to be documented (both done in v3);
+#   Mathieu Poirier asked for the helper renames (not done -- see above).
+#
 # HOW TO FILL THIS IN
 #   As with 50: no URLs are committed, because the revision changes.
 #     1. patchwork.kernel.org/project/linux-mediatek/list/?q=mt8189+scp

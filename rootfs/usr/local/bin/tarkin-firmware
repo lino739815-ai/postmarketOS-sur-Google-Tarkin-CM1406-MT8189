@@ -107,6 +107,9 @@ if [ "$INSTALL" = 1 ]; then
 	echo
 	echo "== Installing"
 	if ! command -v apk >/dev/null 2>&1; then
+		# Say it on stderr as well: a caller that captured only stdout would
+		# otherwise read "nothing installed" as a note and keep going.
+		echo "no apk on this system; nothing was installed." >&2
 		echo "   no apk on this system; nothing installed."
 		exit 2
 	fi

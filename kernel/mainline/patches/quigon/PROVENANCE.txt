@@ -9,7 +9,7 @@
 # name sha256 bytes
 mainline-mt8189-display.patch                  2e69894368c9bebe013ddfd673e4cc452dd0d95dca6e62e34591820ad896f933 127957
 mainline-mt8189-gpu-ref-mux-mainpll.patch      8e32b257d835c307d3c2021632ae995d8f870db6f34fcfd245f7dd607cb6656c 3247
-mainline-mt8189-gpu.patch                      c78afe8453ec59484af7aed9a9cc548975518091a6aebffa944e79677469e8aa 4315
+mainline-mt8189-gpu.patch                      02f30362a24d73cd3e755a3beed7063c5508b9b6209b716c3559ee72ed509641 4602
 mainline-mt8189-rdma-golden.patch              c9004a8925f4f7ca6121598b9c184693434229899fd8c9b4d576f367fc881a59 2592
 mainline-mt8189-smi-bus-sel.patch              6039e14289f1f961bbeaacefe8c2a07cac142f88939ae1f92e01835d239195c3 745
 mainline-mt8189-suspend.patch                  f620b42319b5d95f4619490101260a45218ced591dc7ca9f3f3df0fa33a2e525 16672
