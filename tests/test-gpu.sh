@@ -165,6 +165,51 @@ test_graphics_doc_not_glibc_scapegoat() {
   assert_grep 'not.*glibc' "$GRAPHICS_DOC" "corrects the glibc-only explanation"
 }
 
+test_gpu_check_distinguishes_egl_renderers() {
+  # The tool used to stop at "mesa libEGL: installed", which says a package is
+  # present and nothing about whether a renderer initialises. Phase 15 added the
+  # EGL layer; this test pins its two verdicts so they cannot silently merge.
+  local t tgt rc=0
+  t="$(mktemp -d)"
+  tgt="$ROOT/rootfs/usr/local/bin/tarkin-gpu-check"
+  printf '#!/bin/sh\necho "  Renderer: llvmpipe (LLVM 19.1.0, 128 bits)"\necho "  Vendor: Mesa"\n' > "$t/eglinfo"
+  chmod +x "$t/eglinfo"
+  out="$(PATH="$t:$PATH" sh "$tgt" 2>&1)"
+  printf '%s\n' "$out" | grep -q 'a SOFTWARE renderer' \
+    || { echo "llvmpipe was not identified as software"; rc=1; }
+  printf '#!/bin/sh\necho "  Renderer: Mali-G57 (Panfrost)"\n' > "$t/eglinfo"
+  out="$(PATH="$t:$PATH" sh "$tgt" 2>&1)"
+  printf '%s\n' "$out" | grep -q 'PANFROST renderer initialised' \
+    || { echo "media a panfrost renderer was not recognised"; rc=1; }
+  # and a panfrost renderer must still be qualified: a renderer is not a render
+  printf '%s\n' "$out" | grep -q 'confirm with a render' \
+    || { echo "a panfrost renderer was reported without asking for proof of rendering"; rc=1; }
+  rm -rf "$t"
+  return $rc
+}
+
+test_gpu_acceleration_page_keeps_the_layers_apart() {
+  # The page's whole value is that it refuses to merge seven conditions into
+  # one verdict. These assertions are the parts that would quietly rot.
+  local doc="$ROOT/docs/GPU-ACCELERATION.md" flat
+  [[ -f "$doc" ]] || { echo "docs/GPU-ACCELERATION.md is missing"; return 1; }
+  # Prose wraps, so match against one flat line. Asserting on line-wrapped text
+  # is how a test starts passing or failing on a re-flow rather than on content.
+  flat="$(tr -s '[:space:]' ' ' < "$doc")"
+  printf '%s' "$flat" | grep -q 'Status: not available' \
+    || { echo "the page does not open with its real status"; return 1; }
+  # a G57 is Valhall JM: panfrost only, never panthor
+  printf '%s' "$flat" | grep -qi 'cannot be driven by panthor' \
+    || { echo "the page does not rule out panthor for a G57"; return 1; }
+  # the musl claim must stay settled in the same direction as GRAPHICS.md
+  printf '%s' "$flat" | grep -qi 'not the cause\|not the blocker' \
+    || { echo "the page lost the 'musl is not the blocker' statement"; return 1; }
+  # no unqualified promise of acceleration
+  printf '%s' "$flat" | grep -inE 'acceleration (is|will be) (available|working|enabled)' \
+    && { echo "the page promises acceleration"; return 1; }
+  return 0
+}
+
 echo "== Graphics claims (offline)"
 t_run "Alpine Mesa ships panfrost in the same packages" test_mesa_panfrost_in_alpine_build
 t_run "Vulkan userspace stays opt-in" test_vulkan_is_opt_in
@@ -177,6 +222,8 @@ t_run "tarkin-gpu-check is read-only and truthful" test_gpu_check_reports_the_tr
 t_run "tarkin-gpu-check needs no root and sets its exit code" test_gpu_check_exit_code
 t_run "tarkin-gpu-check reports the Vulkan side" test_gpu_check_mentions_panvk
 t_run "GRAPHICS.md separates proven from unproven" test_graphics_doc_states_evidence
+t_run "GPU-ACCELERATION keeps the seven layers apart" test_gpu_acceleration_page_keeps_the_layers_apart
+t_run "EGL software and hardware renderers differ" test_gpu_check_distinguishes_egl_renderers
 t_run "GRAPHICS.md does not blame musl for a kernel gap" test_graphics_doc_not_glibc_scapegoat
 
 echo
