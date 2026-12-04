@@ -17,11 +17,27 @@
  *   --json prints the same findings as one object, for the test suite and for
  *   tarkin-hwinfo-style consumption.
  *
- * EXIT CODES
- *   0  every step that this platform can offer passed
- *   1  a step that should have worked did not
+ * EXIT CODES -- deliberately more than "ok/failed".
+ *   A single 0 would let "GLES rendered" stand in for "a compositor can use
+ *   this", which is the conflation this whole project keeps having to undo.
+ *   0  the vendor GPU rendered AND dma-buf was verified: the compositor path is
+ *      proven as far as a probe can prove it
+ *   1  a step failed (including: the renderer was software)
  *   2  libmali is absent, so nothing was attempted (a skip, not a failure)
- *   77 no GPU path to test on this machine (no /dev/mali0)
+ *   3  GLES rendered on the vendor GPU, but there was no DRM card to test
+ *      dma-buf on, so scanout is UNVERIFIED
+ *   4  GLES and dma-buf are fine, but the driver exposes no device/GBM
+ *      platform, so a wlroots compositor needs the LD_PRELOAD shim
+ *   77 no GPU path on this machine (no /dev/mali0)
+ *
+ * WHY THERE IS NO -lEGL ON THE LINK LINE
+ *   A probe linked against libEGL would bind whatever the loader resolves --
+ *   on a system with Mesa installed, that is Mesa, and the probe would report a
+ *   perfectly healthy EGL and never touch libmali. It also could not report
+ *   "libmali is absent", because on such a system libEGL exists. So the probe
+ *   has NO link-time dependency: it dlopens libmali, and every entry point comes
+ *   from dlsym on that handle. If libmali is not there, step 3 says so and the
+ *   exit code is 2. Mesa is never in the picture.
  *
  * Build: cc -O2 -o tarkin-gpu-probe tarkin-gpu-probe.c -ldl -ldrm
  * Run:   LD_LIBRARY_PATH=<vendor libdir> ./tarkin-gpu-probe [--json] [frames]
@@ -60,6 +76,126 @@ struct step {
 	const char *state;      /* PASS FAILED ABSENT SKIPPED */
 	char detail[512];
 };
+
+
+/* ---- explicit binding ---------------------------------------------------
+ * Every EGL/GLES entry point the probe uses, resolved from the libmali handle.
+ * The names match the real symbols; nothing goes through the loader's global
+ * namespace, so a system libEGL cannot answer any of these by accident.
+ */
+static void *mali;
+
+typedef const char *(*p_eglQueryString)(EGLDisplay, EGLint);
+typedef EGLDisplay (*p_eglGetDisplay)(EGLNativeDisplayType);
+typedef EGLBoolean (*p_eglInitialize)(EGLDisplay, EGLint *, EGLint *);
+typedef EGLint (*p_eglGetError)(void);
+typedef EGLBoolean (*p_eglBindAPI)(EGLenum);
+typedef EGLContext (*p_eglCreateContext)(EGLDisplay, EGLConfig, EGLContext, const EGLint *);
+typedef EGLBoolean (*p_eglMakeCurrent)(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
+typedef EGLBoolean (*p_eglChooseConfig)(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *);
+typedef EGLImageKHR (*p_eglCreateImageKHR)(EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint *);
+typedef const unsigned char *(*p_glGetString)(GLenum);
+typedef GLenum (*p_glGetError)(void);
+typedef void (*p_glGenTextures)(GLsizei, GLuint *);
+typedef void (*p_glBindTexture)(GLenum, GLuint);
+typedef void (*p_glTexImage2D)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *);
+typedef void (*p_glGenFramebuffers)(GLsizei, GLuint *);
+typedef void (*p_glBindFramebuffer)(GLenum, GLuint);
+typedef void (*p_glFramebufferTexture2D)(GLenum, GLenum, GLenum, GLuint, GLint);
+typedef GLenum (*p_glCheckFramebufferStatus)(GLenum);
+typedef void (*p_glClearColor)(GLfloat, GLfloat, GLfloat, GLfloat);
+typedef void (*p_glClear)(GLbitfield);
+typedef void (*p_glReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
+typedef void (*p_glGenRenderbuffers)(GLsizei, GLuint *);
+typedef void (*p_glBindRenderbuffer)(GLenum, GLuint);
+typedef void (*p_glEGLImageTargetRenderbufferStorageOES)(GLenum, void *);
+typedef void (*p_glFramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint);
+typedef void (*p_glViewport)(GLint, GLint, GLsizei, GLsizei);
+typedef void (*p_glFinish)(void);
+
+static p_eglQueryString EGL_QueryString;
+static p_eglGetDisplay EGL_GetDisplay;
+static p_eglInitialize EGL_Initialize;
+static p_eglGetError EGL_GetError;
+static p_eglBindAPI EGL_BindAPI;
+static p_eglCreateContext EGL_CreateContext;
+static p_eglMakeCurrent EGL_MakeCurrent;
+static p_eglChooseConfig EGL_ChooseConfig;
+static p_eglCreateImageKHR EGL_CreateImageKHR;
+static p_glGetString GL_GetString;
+static p_glGetError GL_GetError;
+static p_glGenTextures GL_GenTextures;
+static p_glBindTexture GL_BindTexture;
+static p_glTexImage2D GL_TexImage2D;
+static p_glGenFramebuffers GL_GenFramebuffers;
+static p_glBindFramebuffer GL_BindFramebuffer;
+static p_glFramebufferTexture2D GL_FramebufferTexture2D;
+static p_glCheckFramebufferStatus GL_CheckFramebufferStatus;
+static p_glClearColor GL_ClearColor;
+static p_glClear GL_Clear;
+static p_glReadPixels GL_ReadPixels;
+static p_glGenRenderbuffers GL_GenRenderbuffers;
+static p_glBindRenderbuffer GL_BindRenderbuffer;
+static p_glEGLImageTargetRenderbufferStorageOES GL_EGLImageTargetRenderbufferStorageOES;
+static p_glFramebufferRenderbuffer GL_FramebufferRenderbuffer;
+static p_glViewport GL_Viewport;
+static p_glFinish GL_Finish;
+
+/* Which EGL entry points are required for the steps that follow. libmali
+ * exports EGL 1.5 directly, so dlsym works; if a build hides some behind
+ * eglGetProcAddress we fall back to that. */
+static void *sym(const char *name)
+{
+	return dlsym(mali, name);
+}
+
+static void *sym_egl(const char *name)
+{
+	void *p = dlsym(mali, name);
+	if (!p) {
+		/* eglGetProcAddress is itself an EGL entry point */
+		typedef void *(*gp)(const char *);
+		gp f = (gp)dlsym(mali, "eglGetProcAddress");
+		if (f) p = f(name);
+	}
+	return p;
+}
+
+static int bind_mali(void)
+{
+	EGL_QueryString = (p_eglQueryString)sym("eglQueryString");
+	EGL_GetDisplay = (p_eglGetDisplay)sym("eglGetDisplay");
+	EGL_Initialize = (p_eglInitialize)sym("eglInitialize");
+	EGL_GetError = (p_eglGetError)sym("eglGetError");
+	EGL_BindAPI = (p_eglBindAPI)sym("eglBindAPI");
+	EGL_CreateContext = (p_eglCreateContext)sym("eglCreateContext");
+	EGL_MakeCurrent = (p_eglMakeCurrent)sym("eglMakeCurrent");
+	EGL_ChooseConfig = (p_eglChooseConfig)sym("eglChooseConfig");
+	EGL_CreateImageKHR = (p_eglCreateImageKHR)sym_egl("eglCreateImageKHR");
+
+	GL_GetString = (p_glGetString)sym("glGetString");
+	GL_GetError = (p_glGetError)sym("glGetError");
+	GL_GenTextures = (p_glGenTextures)sym("glGenTextures");
+	GL_BindTexture = (p_glBindTexture)sym("glBindTexture");
+	GL_TexImage2D = (p_glTexImage2D)sym("glTexImage2D");
+	GL_GenFramebuffers = (p_glGenFramebuffers)sym("glGenFramebuffers");
+	GL_BindFramebuffer = (p_glBindFramebuffer)sym("glBindFramebuffer");
+	GL_FramebufferTexture2D = (p_glFramebufferTexture2D)sym("glFramebufferTexture2D");
+	GL_CheckFramebufferStatus = (p_glCheckFramebufferStatus)sym("glCheckFramebufferStatus");
+	GL_ClearColor = (p_glClearColor)sym("glClearColor");
+	GL_Clear = (p_glClear)sym("glClear");
+	GL_ReadPixels = (p_glReadPixels)sym("glReadPixels");
+	GL_GenRenderbuffers = (p_glGenRenderbuffers)sym("glGenRenderbuffers");
+	GL_BindRenderbuffer = (p_glBindRenderbuffer)sym("glBindRenderbuffer");
+	GL_EGLImageTargetRenderbufferStorageOES = (p_glEGLImageTargetRenderbufferStorageOES)
+		sym_egl("glEGLImageTargetRenderbufferStorageOES");
+	GL_FramebufferRenderbuffer = (p_glFramebufferRenderbuffer)sym("glFramebufferRenderbuffer");
+	GL_Viewport = (p_glViewport)sym("glViewport");
+	GL_Finish = (p_glFinish)sym("glFinish");
+
+	return EGL_QueryString && EGL_GetDisplay && EGL_Initialize && EGL_GetError &&
+	       GL_GetString && GL_GetError;
+}
 
 static struct step steps[MAXSTEP];
 static int nsteps;
@@ -131,24 +267,30 @@ int main(int argc, char **argv)
 
 	/* 3. The vendor library, loaded through dlopen so a failure names itself. */
 	{
-		void *h = dlopen("libmali.so.0", RTLD_NOW | RTLD_GLOBAL);
-		if (!h) h = dlopen("libmali.so.0.54.1", RTLD_NOW | RTLD_GLOBAL);
-		if (!h) {
+		mali = dlopen("libmali.so.0", RTLD_NOW | RTLD_GLOBAL);
+		if (!mali) mali = dlopen("libmali.so.0.54.1", RTLD_NOW | RTLD_GLOBAL);
+		if (!mali) {
 			note(3, "vendor library (libmali)", "ABSENT", "%s", dlerror());
 			goto report;
 		}
-		note(3, "vendor library (libmali)", "PASS", "dlopen succeeded");
+		if (!bind_mali()) {
+			note(3, "vendor library (libmali)", "FAILED",
+			     "loaded, but its EGL/GLES symbols are not resolvable");
+			goto report;
+		}
+		note(3, "vendor library (libmali)", "PASS",
+		     "dlopen + explicit symbol binding succeeded");
 	}
 
 	/* 4. EGL initialisation. */
-	ce = eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
-	dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-	if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, &maj, &min)) {
-		note(4, "egl initialise", "FAILED", "eglGetError=0x%x", eglGetError());
+	ce = EGL_QueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
+	dpy = EGL_GetDisplay(EGL_DEFAULT_DISPLAY);
+	if (dpy == EGL_NO_DISPLAY || !EGL_Initialize(dpy, &maj, &min)) {
+		note(4, "egl initialise", "FAILED", "eglGetError=0x%x", EGL_GetError());
 		goto report;
 	}
 	note(4, "egl initialise", "PASS", "EGL %d.%d vendor=%s", maj, min,
-	     eglQueryString(dpy, EGL_VENDOR) ? eglQueryString(dpy, EGL_VENDOR) : "?");
+	     EGL_QueryString(dpy, EGL_VENDOR) ? EGL_QueryString(dpy, EGL_VENDOR) : "?");
 	if (ce && strstr(ce, "EGL_EXT_image_dma_buf_import")) dma_caps = 1;
 	if (ce) {
 		const char *p = strstr(ce, "EGL_EXT_image_dma_buf_import");
@@ -157,25 +299,25 @@ int main(int argc, char **argv)
 	}
 
 	/* 5. GLES context and renderer string. */
-	eglBindAPI(EGL_OPENGL_ES_API);
+	EGL_BindAPI(EGL_OPENGL_ES_API);
 	{
 		EGLint cattr[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_NONE};
-		ctx = eglCreateContext(dpy, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, cattr);
+		ctx = EGL_CreateContext(dpy, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, cattr);
 		if (ctx == EGL_NO_CONTEXT) {
 			EGLint ca[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_NONE}, n;
 			EGLConfig cfg;
-			eglChooseConfig(dpy, ca, &cfg, 1, &n);
-			ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, cattr);
+			EGL_ChooseConfig(dpy, ca, &cfg, 1, &n);
+			ctx = EGL_CreateContext(dpy, cfg, EGL_NO_CONTEXT, cattr);
 		}
 		if (ctx == EGL_NO_CONTEXT ||
-		    !eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
-			note(5, "gles context", "FAILED", "eglGetError=0x%x", eglGetError());
+		    !EGL_MakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
+			note(5, "gles context", "FAILED", "eglGetError=0x%x", EGL_GetError());
 			goto report;
 		}
 	}
 	{
-		const char *r = (const char *)glGetString(GL_RENDERER);
-		const char *v = (const char *)glGetString(GL_VERSION);
+		const char *r = (const char *)GL_GetString(GL_RENDERER);
+		const char *v = (const char *)GL_GetString(GL_VERSION);
 		/* A software renderer here means the vendor stack did not take over.
 		 * Say it, rather than reporting a green step. */
 		int soft = r && (strstr(r, "llvmpipe") || strstr(r, "softpipe") ||
@@ -190,19 +332,19 @@ int main(int argc, char **argv)
 	{
 		GLuint tex = 0, fbo = 0;
 		uint8_t px[4] = {0};
-		glGenTextures(1, &tex);
-		glBindTexture(GL_TEXTURE_2D, tex);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-		glGenFramebuffers(1, &fbo);
-		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
-		if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+		GL_GenTextures(1, &tex);
+		GL_BindTexture(GL_TEXTURE_2D, tex);
+		GL_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		GL_GenFramebuffers(1, &fbo);
+		GL_BindFramebuffer(GL_FRAMEBUFFER, fbo);
+		GL_FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+		if (GL_CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
 			note(6, "framebuffer read-back", "FAILED", "incomplete FBO");
 			goto report;
 		}
-		glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
-		glClear(GL_COLOR_BUFFER_BIT);
-		glReadPixels(10, 10, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+		GL_ClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+		GL_Clear(GL_COLOR_BUFFER_BIT);
+		GL_ReadPixels(10, 10, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
 		/* green, red==0: the original checked these two bytes and so do we */
 		if (px[1] == 255 && px[0] == 0)
 			note(6, "framebuffer read-back", "PASS", "read %u %u %u %u", px[0], px[1], px[2], px[3]);
@@ -253,20 +395,20 @@ int main(int argc, char **argv)
 					iattr[n++] = EGL_DMA_BUF_PLANE0_OFFSET_EXT; iattr[n++] = 0;
 					iattr[n++] = EGL_DMA_BUF_PLANE0_PITCH_EXT; iattr[n++] = (EGLint)cd.pitch;
 					iattr[n++] = EGL_NONE;
-					img = eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, iattr);
+					img = EGL_CreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, iattr);
 					if (img == EGL_NO_IMAGE_KHR) {
 						note(7, "dma-buf render target", "FAILED",
-						     "eglCreateImageKHR: 0x%x", eglGetError());
+						     "eglCreateImageKHR: 0x%x", EGL_GetError());
 					} else {
-						glGenRenderbuffers(1, &rb);
-						glBindRenderbuffer(GL_RENDERBUFFER, rb);
-						glEGLImageTargetRenderbufferStorageOES(GL_RENDERBUFFER, img);
-						glGenFramebuffers(1, &fbo2);
-						glBindFramebuffer(GL_FRAMEBUFFER, fbo2);
-						glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+						GL_GenRenderbuffers(1, &rb);
+						GL_BindRenderbuffer(GL_RENDERBUFFER, rb);
+						GL_EGLImageTargetRenderbufferStorageOES(GL_RENDERBUFFER, img);
+						GL_GenFramebuffers(1, &fbo2);
+						GL_BindFramebuffer(GL_FRAMEBUFFER, fbo2);
+						GL_FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
 						                          GL_RENDERBUFFER, rb);
 						md.handle = cd.handle;
-						if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+						if (GL_CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
 							note(7, "dma-buf render target", "FAILED", "dma-buf FBO incomplete");
 						} else if (ioctl(drm, DRM_IOCTL_MODE_MAP_DUMB, &md) != 0) {
 							note(7, "dma-buf render target", "FAILED", "MAP_DUMB: %s", strerror(errno));
@@ -277,13 +419,13 @@ int main(int argc, char **argv)
 							} else {
 								int bad = 0, f;
 								double t0 = now_ms();
-								glViewport(0, 0, 1920, 1200);
+								GL_Viewport(0, 0, 1920, 1200);
 								for (f = 0; f < frames; f++) {
 									float r = (f % 3 == 0), g = (f % 3 == 1), b = (f % 3 == 2);
 									uint32_t want, got;
-									glClearColor(r, g, b, 1.0f);
-									glClear(GL_COLOR_BUFFER_BIT);
-									glFinish();
+									GL_ClearColor(r, g, b, 1.0f);
+									GL_Clear(GL_COLOR_BUFFER_BIT);
+									GL_Finish();
 									want = (r ? 0xff0000u : 0u) | (g ? 0x00ff00u : 0u) | (b ? 0x0000ffu : 0u);
 									got = map[(600 * cd.pitch / 4) + 960] & 0xffffffu;
 									if (got != want) bad++;
@@ -307,7 +449,7 @@ int main(int argc, char **argv)
 	/* 8. Whether a compositor could use this, which is a different question
 	 * from whether GLES works. Reported as the shim's own view. */
 	{
-		const char *ext = eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
+		const char *ext = EGL_QueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
 		int plat = ext && (strstr(ext, "EGL_EXT_platform_device") ||
 		                   strstr(ext, "EGL_KHR_platform_gbm"));
 		note(8, "compositor EGL platform", plat ? "PASS" : "ABSENT",
@@ -317,30 +459,54 @@ int main(int argc, char **argv)
 
 report:
 	if (json) {
-		printf("{\"steps\":[");
-		for (i = 0; i < nsteps; i++)
-			printf("%s{\"n\":%d,\"name\":\"%s\",\"state\":\"%s\",\"detail\":\"%s\"}",
-			       i ? "," : "", steps[i].n, steps[i].name, steps[i].state, steps[i].detail);
-		printf("]}\n");
-	} else {
-		printf("\n");
-		for (i = 0; i < nsteps; i++)
-			if (!strcmp(steps[i].state, "FAILED")) return 1;
-		for (i = 0; i < nsteps; i++)
-			if (!strcmp(steps[i].state, "ABSENT") && steps[i].n == 1) return 77;
-		for (i = 0; i < nsteps; i++)
-			if (!strcmp(steps[i].state, "ABSENT") && steps[i].n == 3) return 2;
-	}
-	{
-		int failed = 0, absent1 = 0, absent3 = 0;
+		const char *codes[] = {"0","1","2","3","4","77"};
+		int failed = 0, absent1 = 0, absent3 = 0, skipped7 = 0, absent8 = 0;
+		int code = 0;
+		const char *meaning;
 		for (i = 0; i < nsteps; i++) {
 			if (!strcmp(steps[i].state, "FAILED")) failed = 1;
 			if (!strcmp(steps[i].state, "ABSENT") && steps[i].n == 1) absent1 = 1;
 			if (!strcmp(steps[i].state, "ABSENT") && steps[i].n == 3) absent3 = 1;
+			if (!strcmp(steps[i].state, "SKIPPED") && steps[i].n == 7) skipped7 = 1;
+			if (!strcmp(steps[i].state, "ABSENT") && steps[i].n == 8) absent8 = 1;
 		}
-		if (failed) return 1;
-		if (absent1) return 77;
-		if (absent3) return 2;
+		if (failed) code = 1;
+		else if (absent1) code = 77;
+		else if (absent3) code = 2;
+		else if (skipped7) code = 3;
+		else if (absent8) code = 4;
+		(void)codes;
+		meaning = code == 0 ? "vendor gpu rendered and dma-buf verified"
+		        : code == 1 ? "a step failed"
+		        : code == 2 ? "libmali absent"
+		        : code == 3 ? "rendered, but scanout unverified (no DRM card)"
+		        : code == 4 ? "rendered, but a compositor needs the shim"
+		        : "no kbase device";
+		printf("{\"exit\":%d,\"meaning\":\"%s\",\"steps\":[", code, meaning);
+		for (i = 0; i < nsteps; i++)
+			printf("%s{\"n\":%d,\"name\":\"%s\",\"state\":\"%s\",\"detail\":\"%s\"}",
+			       i ? "," : "", steps[i].n, steps[i].name, steps[i].state, steps[i].detail);
+		printf("]}\n");
+		return code;
+	} else {
+		int failed = 0, absent1 = 0, absent3 = 0, skipped7 = 0, absent8 = 0;
+		printf("\n");
+		for (i = 0; i < nsteps; i++) {
+			if (!strcmp(steps[i].state, "FAILED")) failed = 1;
+			if (!strcmp(steps[i].state, "ABSENT") && steps[i].n == 1) absent1 = 1;
+			if (!strcmp(steps[i].state, "ABSENT") && steps[i].n == 3) absent3 = 1;
+			if (!strcmp(steps[i].state, "SKIPPED") && steps[i].n == 7) skipped7 = 1;
+			if (!strcmp(steps[i].state, "ABSENT") && steps[i].n == 8) absent8 = 1;
+		}
+		if (failed) { printf("verdict: a step failed\n"); return 1; }
+		if (absent1) { printf("verdict: no KBase device; nothing to test\n"); return 77; }
+		if (absent3) { printf("verdict: libmali absent; nothing was tested\n"); return 2; }
+		if (skipped7) { printf("verdict: the vendor GPU rendered, but there was no DRM\n"
+		                       "         card, so the scanout path is UNVERIFIED.\n"); return 3; }
+		if (absent8) { printf("verdict: the vendor GPU rendered, but the driver offers no\n"
+		                      "         device/GBM platform; a wlroots compositor needs\n"
+		                      "         the LD_PRELOAD shim (tarkin-gpu-mali session).\n"); return 4; }
+		printf("verdict: vendor GPU rendered and dma-buf verified (steps 1-8)\n");
+		return 0;
 	}
-	return 0;
 }
