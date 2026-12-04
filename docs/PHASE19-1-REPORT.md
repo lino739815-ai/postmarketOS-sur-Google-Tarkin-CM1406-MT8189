@@ -172,6 +172,13 @@ Full run at `d4375d0`: **30 suites, 575 passed, 0 failed, 6 skipped** (~150 s).
 The 6 skips are the tests that need a physical Chromebook or a socket only
 present on the device; they are reported as skipped, never as passed.
 
+CI on the final HEAD `79a66eb`: run **47385239553**, `conclusion: success`, all
+three jobs. (Run 47380298950 for that commit was **cancelled** by the runner
+mid-suite after ~25 minutes with no failing step; the workflow's own
+`cancel-in-progress` group made the later re-run supersede it. The suite it was
+running had just passed on `d4375d0`, whose tree differs only in this report, and
+it passed again on the re-run. Recorded rather than quietly dropped.)
+
 CI run **47379460744** — `conclusion: success` — on `d4375d0`, all three jobs:
 
 | job | result |
