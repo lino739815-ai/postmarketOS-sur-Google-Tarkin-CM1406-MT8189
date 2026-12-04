@@ -40,6 +40,26 @@ KB="$DEVKEYS_DIR/kernel.keyblock"
 SK="$DEVKEYS_DIR/kernel_data_key.vbprivk"
 SUBKEY="$DEVKEYS_DIR/kernel_subkey.vbpubk"
 
+# TARKIN_VBOOT_PY: where the partition verifier lives, resolved ONCE, when this
+# file is sourced.
+#
+# It used to be computed inside tarkin_verify_kernel as
+#   "$(dirname "${BASH_SOURCE[0]}")/vboot/vboot_kernel.py"
+# which is a bug that hides itself. BASH_SOURCE[0] is *this file* while a
+# top-level line runs, but inside a function it is the caller's script -- so the
+# path became "<caller's dir>/vboot/vboot_kernel.py", which usually does not
+# exist. tarkin_verify_kernel then fell back to `futility --verify` and reported
+# return code 2, "verified by futility only, the Phase 11 checks did not run".
+# That fallback is honest, and it is also why the bug survived: the check still
+# passed, just more weakly than intended, and the message saying so is easy to
+# miss in a long install log. Resolving it at source time is the fix, because at
+# that moment BASH_SOURCE[0] really is this file.
+#
+# Overridable for tests, which point it at a fixture.
+if [[ -z "${TARKIN_VBOOT_PY:-}" ]]; then
+  TARKIN_VBOOT_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/vboot/vboot_kernel.py"
+fi
+
 RC_MSG=""
 # rc_fail: record why, and get out.
 #
@@ -414,7 +434,7 @@ tarkin_repack_kernel() {
 tarkin_verify_kernel() {
   local blob="$1" key="${2:-}" out rc vk
   [[ -s "$blob" ]] || rc_fail "nothing to verify: $blob is missing or empty"
-  vk="$(dirname "${BASH_SOURCE[0]}")/vboot/vboot_kernel.py"
+  vk="$TARKIN_VBOOT_PY"
   if [[ -f "$vk" ]] && command -v python3 >/dev/null 2>&1; then
     if out="$(python3 "$vk" verify "$blob" --min-size "$VBOOT_MIN_SIZE" \
                 --expect-flags 0 ${key:+--key "$key"} 2>&1)"; then
@@ -424,7 +444,7 @@ tarkin_verify_kernel() {
   fi
   # No python3: futility is the only verifier available. Say exactly that.
   if futility vbutil_kernel --verify "$blob" >/dev/null 2>&1; then
-    RC_MSG="verified with futility vbutil_kernel --verify only: no python3 on this system, so the Phase 11 checks (preamble flags, arm64 magic, command-line shape) did NOT run"
+    RC_MSG="verified with futility vbutil_kernel --verify only: the Phase 11 verifier was not usable ($([[ -f "$vk" ]] && echo "no python3 on this system" || echo "not found at $vk")), so its checks (preamble flags, arm64 magic, command-line shape) did NOT run"
     return 2
   fi
   RC_MSG="futility vbutil_kernel --verify rejected the blob (no python3, so the Phase 11 tool could not be used)"

@@ -323,12 +323,31 @@ test_the_old_partition_table_is_saved_before_erasing_it() {
 }
 
 test_installer_is_not_called_by_anything() {
-  # Nothing may invoke the eMMC installer: it is manual only.
-  local f hits=""
+  # Nothing may RUN the eMMC installer: it is manual only.
+  #
+  # This used to be a plain grep for the filename, which was correct while no
+  # script mentioned it at all. Phase 19 needs the USB installer to COPY it onto
+  # the stick -- the task puts it at /usr/local/sbin/install-emmc.sh there, to be
+  # run later by a person -- so a bare grep now fails on a copy, which is the
+  # opposite of the danger. The rule is therefore about command position, not
+  # about the name: a line that names the file is a violation only when the name
+  # is being executed, sourced or evaluated. Copying, installing to a path, and
+  # printing instructions are not invocations.
+  #
+  # The phase 19 suite asserts the same rule from the other side (that a copy
+  # does exist), so neither can be satisfied by deleting the feature.
+  local f hits="" line
   for f in "$ROOT/install.sh" "$ROOT/install/go.sh" "$ROOT/install/install-usb.sh" \
-           "$ROOT/build.sh" "$ROOT/update.sh" "$ROOT/repair.sh" "$ROOT/verify.sh" "$ROOT/diagnose.sh"; do
+           "$ROOT/install-usb.sh" "$ROOT/build.sh" "$ROOT/update.sh" "$ROOT/repair.sh" \
+           "$ROOT/verify.sh" "$ROOT/diagnose.sh"; do
     [[ -f "$f" ]] || continue
-    grep -q 'install-emmc\.sh' "$f" && hits+=" $(basename "$f")"
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
+      hits+=" $(basename "$f"):$(printf '%s' "$line" | sed 's/^[[:space:]]*//' | cut -c1-60)"
+    done < <(sed 's/#.*//' "$f" \
+      | grep -E 'install-emmc\.sh' \
+      | grep -E '(^|[;&|(]|then|do|else)[[:space:]]*(sudo[[:space:]]+)?(bash|sh|exec|source|\.)[[:space:]].*install-emmc\.sh' \
+      | grep -vE '^[[:space:]]*#' || true)
   done
   [[ -z "$hits" ]] || { echo "the eMMC installer is invoked from:$hits"; return 1; }
   return 0

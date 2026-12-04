@@ -1,0 +1,71 @@
+#!/sbin/openrc-run
+# Display manager for the desktop chosen at install time (sddm, gdm or lightdm).
+#
+# WHY THIS EXISTS INSTEAD OF `rc-update add sddm default`
+#   The installer offers four desktops and knows which one was chosen, but the
+#   service files those desktops bring are named after their display manager.
+#   Enabling whichever one happened to be installed would mean the installer
+#   can no longer say what starts at boot, and a later install of a different
+#   desktop would leave two of them enabled. Here there is exactly one service
+#   name, /etc/tarkin/desktop names the program, and tarkin-console refuses to
+#   start when this one is enabled (see /etc/init.d/tarkin-console).
+#
+# /etc/tarkin/desktop is written by the installer and removed by
+# `tarkin-desktop --none`. Without it this service starts nothing.
+description="Tarkin desktop session (display manager chosen at install time)"
+pidfile="/run/${RC_SVCNAME}.pid"
+command_background="yes"
+respawn_delay=10
+respawn_max=0
+output_log="/var/log/tarkin-dm.log"
+error_log="/var/log/tarkin-dm.log"
+
+depend() {
+	need seatd
+	after seatd dbus elogind modules udev-settle sysfs
+	before local
+}
+
+start_pre() {
+	checkpath --file --mode 0644 /var/log/tarkin-dm.log
+
+	if [ ! -r /etc/tarkin/desktop ]; then
+		eerror "no desktop is configured (/etc/tarkin/desktop is missing)."
+		eerror "Re-run the installer, or fall back to the console with:"
+		eerror "  sudo tarkin-desktop --none"
+		return 1
+	fi
+
+	# The desktop must be readable from here: this is the same string the
+	# installer chose, and an unknown one is a broken install, not a default.
+	DM="$(sed -n 's/^DISPLAY_MANAGER=//p' /etc/tarkin/desktop | tail -1)"
+	case "$DM" in
+		sddm|gdm|lightdm) ;;
+		*)
+			eerror "unrecognised DISPLAY_MANAGER '${DM}' in /etc/tarkin/desktop"
+			return 1 ;;
+	esac
+
+	command="/usr/sbin/${DM}"
+	[ -x "$command" ] || command="/usr/bin/${DM}"
+	if [ ! -x "$command" ]; then
+		eerror "${DM} is not installed, but /etc/tarkin/desktop asks for it."
+		eerror "The install is incomplete:  sudo apk add ${DM}"
+		return 1
+	fi
+
+	# A DRM card is needed for a display manager to put anything on the panel.
+	# Waiting here rather than failing gives the driver time to probe; a card
+	# that never appears is reported by the service, not hidden.
+	i=0
+	while [ ! -e /dev/dri/card0 ] && [ "$i" -lt 30 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	if [ ! -e /dev/dri/card0 ]; then
+		eerror "no /dev/dri/card0 after 30s: nothing can be drawn on the panel."
+		eerror "The system still boots; there are rescue shells on tty2-tty6."
+		return 1
+	fi
+	return 0
+}

@@ -1,0 +1,71 @@
+#!/sbin/openrc-run
+# X11 session for the "Minimal" desktop choice: xinit + a window manager, no
+# display manager and no compositor.
+#
+# WHY NO DISPLAY MANAGER HERE
+#   Minimal means: a usable desktop with as little that can break as possible.
+#   A greeter was never verified on this board (the reference project reports a
+#   black GDM greeter), and a greeter that shows nothing is a machine that looks
+#   dead. xinit puts a session on the screen directly, so what you get is what
+#   xinit managed to draw, and its log says why when it did not.
+description="Tarkin minimal X11 session"
+pidfile="/run/${RC_SVCNAME}.pid"
+command_background="yes"
+respawn_delay=10
+respawn_max=0
+output_log="/var/log/tarkin-x.log"
+error_log="/var/log/tarkin-x.log"
+
+depend() {
+	need seatd
+	after seatd dbus elogind modules udev-settle sysfs
+	before local
+}
+
+start_pre() {
+	checkpath --file --mode 0644 /var/log/tarkin-x.log
+
+	# startx, not xinit directly: startx reads .xinitrc from the user's home and
+	# sets up the server arguments, and that file is what selects xfwm4 + panel.
+	command="/usr/bin/startx"
+	if [ ! -x "$command" ]; then
+		eerror "startx is not installed; the minimal desktop is incomplete."
+		eerror "  sudo apk add xinit"
+		return 1
+	fi
+
+	XUSER="${XUSER:-$(sed -n 's/^TARKIN_USER=//p' /etc/tarkin/console.env 2>/dev/null | tail -1)}"
+	XUSER="${XUSER:-user}"
+	XHOME="$(getent passwd "$XUSER" 2>/dev/null | cut -d: -f6)"
+	[ -n "$XHOME" ] || XHOME="/home/$XUSER"
+	if [ ! -r "$XHOME/.xinitrc" ]; then
+		eerror "no $XHOME/.xinitrc: the minimal session would start nothing."
+		eerror "Re-run the installer, or write one and restart this service."
+		return 1
+	fi
+
+	if [ ! -e /dev/dri/card0 ]; then
+		eerror "no /dev/dri/card0: the panel has no driver to draw on."
+		eerror "There are rescue shells on tty2-tty6."
+		return 1
+	fi
+	return 0
+}
+
+start() {
+	# -- vt1: the panel is vt1. Without it startx picks the vt it was launched
+	# from, which under OpenRC is not one, and the session starts on a console
+	# nobody is looking at.
+	ebegin "Starting the minimal X session as $XUSER"
+	if [ "$(id -u)" -eq 0 ] && [ "$XUSER" != root ]; then
+		start-stop-daemon --start --quiet --background \
+			--make-pidfile --pidfile "$pidfile" \
+			--user "$XUSER" --chdir "$XHOME" \
+			--exec /usr/bin/startx -- -- vt1
+	else
+		start-stop-daemon --start --quiet --background \
+			--make-pidfile --pidfile "$pidfile" \
+			--chdir "$XHOME" --exec /usr/bin/startx -- -- vt1
+	fi
+	eend $?
+}

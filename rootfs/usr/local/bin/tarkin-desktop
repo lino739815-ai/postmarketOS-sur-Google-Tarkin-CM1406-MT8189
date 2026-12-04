@@ -1,0 +1,174 @@
+#!/bin/sh
+# tarkin-desktop - change which desktop starts when the stick boots.
+#
+#   sudo tarkin-desktop                 menu
+#   sudo tarkin-desktop --status        what starts at boot, and what renders it
+#   sudo tarkin-desktop --kde|--gnome|--xfce|--minimal
+#   sudo tarkin-desktop --none          no desktop: the on-screen console
+#
+# The install-time choice lives in /etc/tarkin/desktop. This command edits that
+# one file and enables exactly one service, so the machine cannot end up with a
+# display manager and the console both trying to own the panel.
+#
+# It installs nothing. A desktop whose packages are missing is reported as
+# missing, with the apk command that would add it; adding several hundred
+# megabytes of packages from a one-word command on a console is not something
+# this should do without being asked.
+#
+# Rendering is reported from what the kernel exposes right now, never from the
+# name of the desktop: see docs/SESSIONS.md.
+set -u
+
+CONF=/etc/tarkin/desktop
+ENVF=/etc/tarkin/console.env
+DESKTOP=""
+SHOW_STATUS=0
+
+die() { echo "[-] $*" >&2; exit 1; }
+label() {
+	case "$1" in
+	kde) echo "KDE Plasma" ;;
+	gnome) echo "GNOME" ;;
+	xfce) echo "XFCE" ;;
+	minimal) echo "Minimal X11" ;;
+	none) echo "console only" ;;
+	*) echo "unknown" ;;
+	esac
+}
+dm_for() {
+	case "$1" in
+	kde) echo sddm ;;
+	gnome) echo gdm ;;
+	xfce) echo lightdm ;;
+	*) echo "" ;;
+	esac
+}
+svc_for() {
+	case "$1" in
+	minimal) echo tarkin-x ;;
+	none) echo "" ;;
+	*) echo tarkin-dm ;;
+	esac
+}
+render_now() {
+	# 1 if a DRM render node exists. A package list is not evidence.
+	set -- /dev/dri/renderD*
+	[ -e "$1" ] && echo "hardware (a render node exists)" \
+		|| echo "software (no render node: Mesa cannot draw)"
+}
+
+current() {
+	[ -r "$CONF" ] || { echo none; return 0; }
+	sed -n 's/^DESKTOP=//p' "$CONF" | tail -1 | sed 's/^$//'
+}
+
+status() {
+	echo "== what starts when this stick boots"
+	echo "   desktop : $(label "$(current)")"
+	if [ "$(current)" != none ] && [ -r "$CONF" ]; then
+		echo "   dm      : $(sed -n 's/^DISPLAY_MANAGER=//p' "$CONF" | tail -1)"
+		echo "   service : $(sed -n 's/^SERVICE=//p' "$CONF" | tail -1)"
+	fi
+	echo "   renders : $(render_now)"
+	echo "   session : $(sed -n 's/^TARKIN_SESSION=//p' "$ENVF" 2>/dev/null | tail -1)"
+	echo
+	echo "   Change it:  sudo tarkin-desktop"
+}
+
+usage() {
+	sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--status) SHOW_STATUS=1 ;;
+	--kde) DESKTOP=kde ;;
+	--gnome) DESKTOP=gnome ;;
+	--xfce) DESKTOP=xfce ;;
+	--minimal) DESKTOP=minimal ;;
+	--none) DESKTOP=none ;;
+	-h|--help) usage; exit 0 ;;
+	*) die "unknown option: $1 (try --help)" ;;
+	esac
+	shift
+done
+
+if [ "$SHOW_STATUS" = 1 ]; then
+	status
+	exit 0
+fi
+
+if [ -z "$DESKTOP" ]; then
+	echo "========================================"
+	echo "          SELECT DESKTOP"
+	echo "========================================"
+	echo
+	echo " [1] KDE Plasma      [3] XFCE"
+	echo " [2] GNOME           [4] Minimal X11"
+	echo " [5] console only (no desktop)"
+	echo
+	printf 'Choose [1-5]: '
+	read -r ans || die "no answer"
+	case "$ans" in
+	1) DESKTOP=kde ;;
+	2) DESKTOP=gnome ;;
+	3) DESKTOP=xfce ;;
+	4) DESKTOP=minimal ;;
+	5) DESKTOP=none ;;
+	*) die "'$ans' is not a choice; nothing was changed" ;;
+	esac
+fi
+
+DM="$(dm_for "$DESKTOP")"
+SVC="$(svc_for "$DESKTOP")"
+
+# Report what is missing before changing anything, and do not continue on a
+# desktop whose program is absent: that would be a reboot into nothing.
+if [ -n "$DM" ]; then
+	command -v "$DM" >/dev/null 2>&1 || die "$DM is not installed. Nothing was changed.
+    Add the desktop first:  sudo apk add $(case "$DESKTOP" in kde) echo sddm plasma-desktop ;; gnome) echo gdm gnome-shell ;; xfce) echo lightdm xfce4 ;; esac)"
+fi
+if [ "$DESKTOP" = minimal ]; then
+	command -v startx >/dev/null 2>&1 || command -v xinit >/dev/null 2>&1 \
+		|| die "neither startx nor xinit is installed. Nothing was changed.
+    Add it first:  sudo apk add xinit xfce4-terminal"
+fi
+
+if [ "$DESKTOP" = none ]; then
+	rm -f "$CONF"
+	rc-update del tarkin-dm default >/dev/null 2>&1
+	rc-update del tarkin-x default >/dev/null 2>&1
+	rc-update add tarkin-console default >/dev/null 2>&1
+	sed -i 's/^TARKIN_SESSION=.*/TARKIN_SESSION=terminal/' "$ENVF" 2>/dev/null || true
+	echo "[+] Back to the console. Reboot to apply."
+	exit 0
+fi
+
+mkdir -p /etc/tarkin
+{
+	echo "# Written by tarkin-desktop. Read by /etc/init.d/tarkin-dm and tarkin-x."
+	echo "DESKTOP=$DESKTOP"
+	echo "DISPLAY_MANAGER=$DM"
+	echo "SERVICE=$SVC"
+} > "$CONF"
+chmod 644 "$CONF"
+
+# Exactly one screen owner.
+for s in tarkin-console tarkin-dm tarkin-x; do
+	rc-update del "$s" default >/dev/null 2>&1
+done
+rc-update add "$SVC" default >/dev/null 2>&1 || die "could not enable $SVC"
+sed -i "s/^TARKIN_SESSION=.*/TARKIN_SESSION=$DESKTOP/" "$ENVF" 2>/dev/null || true
+
+echo "[+] At next boot: $(label "$DESKTOP")  (service $SVC${DM:+, display manager $DM})"
+echo "    Renders: $(render_now)"
+case "$DESKTOP" in
+kde|gnome)
+	if [ ! -e /dev/dri/renderD128 ] && [ ! -e /dev/dri/renderD127 ]; then
+		echo
+		echo "[!] $(label "$DESKTOP") is GL-only and this kernel exposes no DRM render"
+		echo "    node. It is configured, but it will not draw until a kernel with"
+		echo "    Panfrost boots. The console remains on tty2-tty6."
+	fi ;;
+esac
+echo "    Reboot to apply:  sudo reboot"
