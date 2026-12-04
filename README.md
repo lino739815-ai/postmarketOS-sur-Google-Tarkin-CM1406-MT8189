@@ -213,7 +213,7 @@ Read [`docs/EMMC_INSTALLATION.md`](docs/EMMC_INSTALLATION.md) and
 | [`docs/HARDWARE-VIDEO-DECODING.md`](docs/HARDWARE-VIDEO-DECODING.md) | The MT8189 video decoder: what exists, why ChromeOS differs from mainline, and the firmware wall |
 | [`docs/GPU-ACCELERATION.md`](docs/GPU-ACCELERATION.md) | The seven layers behind "GPU acceleration", and which one is the wall |
 | [`docs/KERNEL-STRATEGY.md`](docs/KERNEL-STRATEGY.md) | Which kernel for which feature, decided by a rule rather than a preference |
- [`docs/KERNEL-STRATEGY.md`](docs/KERNEL-STRATEGY.md) | [PHASE16-REPORT.md](docs/PHASE16-REPORT.md) | Phase 16 closing report: GPU, video, and what is actually blocked |
+| [`docs/PHASE16-REPORT.md`](docs/PHASE16-REPORT.md) | Phase 16 closing report: GPU, video, and what is actually blocked |
 | [`docs/SCP-FIRMWARE.md`](docs/SCP-FIRMWARE.md) | The SCP firmware: its licence, why it is a package and not a blob in Git |
 | [`docs/NETWORK.md`](docs/NETWORK.md) | Wi-Fi and Bluetooth |
 | [`docs/SESSIONS.md`](docs/SESSIONS.md) | The console session |
