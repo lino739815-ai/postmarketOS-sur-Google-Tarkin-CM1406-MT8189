@@ -283,8 +283,20 @@ fills by fetching the series it is waiting for.
 
 ## 11. CI
 
-Recorded in the commit that follows this report, once the run has finished:
-`gh run list --branch arena/928e7073-postmarketos-sur-google-tarkin`.
+**Run 47395977110 on `9a2935b`: `conclusion: success`, all three jobs** —
+offline tests and static checks, rootfs (Alpine aarch64), FIT and USB image.
 
-**A green CI would not make any of §2–§5 true.** It compiles and it tests—
-it does not boot, and it has never seen this hardware.
+One earlier run on the same commit, 47390966606, was **cancelled at GitHub's
+20-minute job cap** with no failing step. It was re-run unchanged and passed,
+so the first result was infrastructure, not code. Both are recorded here
+because a cancelled run quietly replaced by a green one is exactly the silence
+this project keeps trying to remove.
+
+What came out of it: `tests/run-all.sh` now prints a per-suite duration
+(`== phase13-e2e   91s`), so a job that dies of its time budget names its own
+slow suite instead of leaving a log nobody can fetch. Measured here: 156 s of
+suite time in total, `phase13-e2e` 91 s and nothing else above 20 s — the
+headroom is real, and the next run will show where it went without guessing.
+
+**A green CI does not make any of §2–§5 true.** It compiles and it tests; it
+does not boot, and it has never seen this hardware.

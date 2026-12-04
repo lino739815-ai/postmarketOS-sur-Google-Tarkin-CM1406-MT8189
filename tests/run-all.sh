@@ -108,6 +108,13 @@ for entry in "${SUITES[@]}"; do
     echo "[-] missing suite $file"; failed+=("$name"); continue
   fi
   ran=$((ran + 1))
+  # Time each suite. CI has a hard job budget, and a run that dies of it says
+  # nothing about which suite grew -- that cost a debugging round in phase 20,
+  # where the answer was visible in this sandbox in 90 seconds. A one-line
+  # duration per suite makes the next such run self-diagnosing. printf's %(%s)T
+  # is bash 4.2+, absent on macOS's /bin/bash 3.2, so seconds come from SECONDS
+  # arithmetic instead.
+  started=$SECONDS
   if (( VERBOSE )); then
     echo "########## $name"
     # Captured so a failure can be bracketed and re-printed, exactly as the
@@ -157,6 +164,7 @@ for entry in "${SUITES[@]}"; do
         ;;
     esac
   fi
+  printf '== %-24s %3ds\n' "$name" "$((SECONDS - started))"
   echo
 done
 
