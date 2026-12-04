@@ -262,29 +262,74 @@ This is why `TARKIN_PKGS_HWVIDEO` ships `gst-plugins-bad` (which contains
 declaring victory is precisely the mistake this page is written to prevent.
 ffmpeg is in the set for software decoding and for probing, and the tool says so.
 
-## 7. The mainline path, and what it would take
+## 7. The mainline path: three series, and none of them merged
 
-The experimental kernel in `kernel/mainline/` is where this becomes possible,
-because it is a kernel we configure. It is now configured for it: the fragment
-in `kernel/mainline/config/tarkin-mainline.fragment` has a "video decoding"
-block that enables the decoder, the SCP, the rpmsg transport, and the Kconfig
-dependencies (`V4L_MEM2MEM_DRIVERS`, `MTK_SMI`) whose absence would silently
-drop the driver from the build.
+This is where phase 15 was thinnest. It said "two posted series". Reading the
+list properly, and checking torvalds/master directly, there are **three**
+dependencies and one of them was not being applied at all.
 
-Three things are still missing, and the patch stack names them as two series:
+| # | Series | State (2026-12-04) | What stops it landing |
+|---|---|---|---|
+| 8 | `series/24-scp-clock` | in **linux-next**, not in a release | nothing known; it is queued |
+| 9 | `series/75-scp` | posted to **v3** (Huayu Zong, 2025-11-10) | maintainer asked for generic helper names |
+| 10 | `series/50-vcodec` | posted to **v13** (Kyrie Wu, 2026-11-28) | devicetree-binding objection, open |
 
-1. **`series/75-scp.series`** — the `mediatek,mt8189-scp` platform data in
-   `drivers/remoteproc/mtk_scp.c`. Posted (v2/v3), **not merged**. Without it the
-   SCP node has no driver and the decoder still never binds.
-2. **`series/50-vcodec.series`** — the `mediatek,mt8189-vcodec-dec` compatible
-   in the vcodec driver. Posted (v9), **not merged**.
-3. **the SCP firmware**, §5.
+`scripts/hardware/verify-upstream.sh` re-checks this against torvalds/linux, so
+the table cannot rot silently. At the time of writing it reports the highest
+decoder compatible upstream as `mt8195` — there is no `mt8189` entry.
 
-Both series are in the stack, so `mainline-patch.sh --plan` lists them and
-`--apply` refuses with a named reason rather than producing a kernel whose
-decoder node binds to nothing. Both `.series` files are empty on purpose: they
-hold URLs of the latest revision, fetched rather than vendored, so their
-provenance cannot rot.
+### The series phase 15 did not know about
+
+`clk-mt8189-scp.c`, "clk: mediatek: Add MT8189 SCP clock support"
+(Louis-Alexis Eyraud, Collabora). `mtk_scp` requests its clock **before** it
+loads firmware, so with no provider it fails at that point and the decoder never
+appears. The symptom is identical to the missing platform data, which is why this
+cost a whole phase to notice. Our fragment had been setting
+`CONFIG_COMMON_CLK_MT8189_SCP=y` since phase 15, which reads like the
+dependency was handled; it was not, because a CONFIG symbol only selects a driver
+that some series has to add first, and torvalds/master has no MT8189 clock files
+at all. The stack now applies this series first (step 8).
+
+### What the reviewers actually said
+
+Not summarised — quoted, because "in review" flatters both of them:
+
+- **`mtk_scp.c`**, Mathieu Poirier, 2025-11-17: *"This is the last patchset I
+  accept for this driver where the name of the functions don't match the
+  mt\*\*\*\*_of_data. [...] Functions that are re-used need to be given generic
+  names."* The MT8189 platform data calls `mt8192_scp_irq_handler`,
+  `mt8195_scp_clk_get` and friends. Renaming them touches every SoC's of_data,
+  which is why it has not happened.
+- **`mtk8189-vcodec-dec` binding**, Rob Herring, 2026-12-02 on v13: *"If this was
+  based on my fix, there is no allOf... Why define the names twice?"* The
+  binding re-adds an if/then schema he had removed and lists the MT8189
+  clock-names in two places. Until that is fixed the binding half will not be
+  taken.
+
+So "posted" is doing a lot of work in the phase 15 table. Both series need
+rework that is not ours to do.
+
+### What the mainline fragment now enables
+
+`kernel/mainline/config/tarkin-mainline.fragment` sets the decoder, the SCP, the
+clock provider and the rpmsg transport, with the `depends on` chain written out
+next to them — because a missing parent silently drops the driver from the build
+rather than failing it.
+
+### And the firmware is not the problem any more
+
+Phase 15 treated `scp.img` as the hardest blocker. It is a `licence` line and a
+package name: see `docs/SCP-FIRMWARE.md`. The ordering of what remains is
+entirely kernel-side:
+
+1. `24-scp-clock` — queued, should just apply.
+2. `75-scp` — needs the helper rename, by someone with the time to touch every
+   MediaTek SoC's SCP data.
+3. `50-vcodec` — needs the binding argument resolved.
+
+None of the three is in this repository's gift. What *is* in its gift — naming
+them, ordering them, and making their absence a testable fact rather than a
+memory — is done.
 
 ## 8. What was changed in this phase
 
@@ -299,6 +344,15 @@ provenance cannot rot.
 - `rootfs/usr/share/tarkin/hardware.json` — the `video-decode` feature, with
   `compiled` and `integrated` claimed and `detected` onwards **null**.
 - `tests/test-video.sh` — the offline checks (§9).
+- `series/24-scp-clock.series` — **phase 16**: the SCP clock provider, a
+  dependency neither of the other two series names (§7).
+- `rootfs/usr/local/bin/tarkin-firmware` — **phase 16**: the firmware check,
+  separate from `tarkin-video` because "no decoder node" and "no firmware" are
+  different problems with different fixes.
+- `scripts/hardware/verify-upstream.sh` — **phase 16**: turns §7's table into a
+  command, so it cannot go stale.
+- `linux-firmware-mediatek` in `TARKIN_PKGS_HWVIDEO` — **phase 16**: the
+  decoder's co-processor firmware, installed as a package (docs/SCP-FIRMWARE.md).
 - **This page's conclusion, corrected.** The first draft said the board disables
   the SCP. §4 now says the opposite, with the quote. The mainline gap is
   unchanged; what changed is that the ChromeOS path is not broken and this
@@ -338,18 +392,28 @@ sudo tarkin-video --json          # the same, for a report
 sudo tarkin-video --probe clip.h264   # only meaningful if a decoder node exists
 ```
 
-What you should see depends on the kernel, and the two differ:
+**On the stock ChromeOS kernel, this is the test that matters**, and it needs no
+mainline kernel at all:
 
-- **Stock ChromeOS kernel (6.6.147):** a `mtk-vcodec-dec` node is *expected* —
-  the board enables the SCP. If it is missing, something is wrong (firmware
-  absent, or the SCP failed to boot) and `dmesg | grep -i scp` will say which.
-- **The mainline kernel in this repository:** no node is expected until
-  `series/50-vcodec`, `series/75-scp` and `scp.img` are all supplied. Seeing one
-  without them would be surprising enough to warrant checking `uname -r`.
+```sh
+apk add linux-firmware-mediatek     # or: tarkin-firmware --install
+tarkin-firmware                    # the SCP image must be present
+sudo tarkin-video                  # a mtk-vcodec-dec node is EXPECTED here
+sudo tarkin-video --probe clip.h264
+v4l2-ctl --list-devices            # the node, by name
+gst-inspect-1.0 v4l2codecs         # the only client that can drive it
+```
+
+If the node is **missing** on ChromeOS, that is the interesting result: the
+board enables `&scp`, so something in the firmware path is broken, and
+`dmesg | grep -i -e scp -e vcodec -e rproc` will say which.
+
+On the **mainline kernel in this repository**, no node is expected until all
+three series of §7 are applied. Seeing one without them would be surprising
+enough to check `uname -r`.
 
 Either way, record `uname -r`, the full output, and
-`dmesg | grep -i -e vcodec -e scp -e rproc`. "Software decoding is what is
-available" is only the right conclusion on mainline.
+`dmesg | grep -i -e vcodec -e scp -e rproc`.
 
 Do not report "hardware decoding works" from a `gst-launch` that ran without
 error: a pipeline that falls back to a software decoder also succeeds. The only
