@@ -37,20 +37,47 @@ if pid == 0:
 
 os.write(fd, (answer + "\n").encode())
 
+# Read until the child closes the pty, but never wait for it forever.
+#
+# Two ways this hung on CI while passing here: select() could return "ready"
+# with EOF pending (read then raises OSError, handled), or the child could sit
+# blocked on something other than its stdin -- in which case select() simply
+# times out every iteration, the loop exits, and then waitpid(pid, 0) blocks for
+# as long as the child lives. The waitpid is the dangerous one: bounded budget,
+# then SIGKILL, then a non-blocking reap.
+import signal
+import time
+
 out = b""
-while True:
+deadline = time.time() + 20
+while time.time() < deadline:
     try:
-        ready, _, _ = select.select([fd], [], [], 10)
+        ready, _, _ = select.select([fd], [], [], 1)
         if not ready:
-            break
+            continue
         chunk = os.read(fd, 4096)
         if not chunk:
             break
         out += chunk
     except OSError:
         break
+
+waited = 0.0
+while waited < 5:
+    done, _ = os.waitpid(pid, os.WNOHANG)
+    if done:
+        break
+    time.sleep(0.1)
+    waited += 0.1
+else:
+    # Still alive: it is not going to finish. Kill it rather than block.
+    try:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    except OSError:
+        pass
 try:
-    os.waitpid(pid, 0)
+    os.close(fd)
 except OSError:
     pass
 try:
