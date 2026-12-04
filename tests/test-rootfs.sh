@@ -158,6 +158,9 @@ test_phase2_payload() {
            rootfs/etc/init.d/tarkin-audio-jack \
            rootfs/etc/init.d/tarkin-audio-tools \
            rootfs/usr/local/bin/tarkin-gpu-check \
+           rootfs/usr/local/bin/tarkin-gpu-mali \
+           rootfs/usr/local/src/tarkin-vendor-gpu/tarkin-egl-shim.c \
+           rootfs/usr/local/src/tarkin-vendor-gpu/tarkin-gpu-probe.c \
            rootfs/etc/conf.d/tarkin-console; do
     [[ -f "$ROOT/$f" ]] || { echo "missing $f"; rc=1; }
   done

@@ -283,6 +283,25 @@ for all 600 frames each**. Chrome's own `VaapiVideoDecoder` then uses it:
 | ffmpeg `v4l2_m2m`, `v4l2h264dec` | V4L2 mem2mem, **stateful** | **no** — the decoder is stateless |
 | VA-API *without* the patch | — | no: no MM21, no NV12 backing |
 
+### Building it
+
+`scripts/hardware/build-libva-mtk.sh` is that recipe, with the patch's
+provenance and hash pinned:
+
+```sh
+scripts/hardware/build-libva-mtk.sh --check      # node? firmware? tools? patch?
+scripts/hardware/build-libva-mtk.sh --build --patch /path/to/mm21.patch
+scripts/hardware/build-libva-mtk.sh --test       # vainfo through the driver
+```
+
+It refuses a patch whose SHA-256 is not the audited one, builds into its own
+prefix, and installs nothing system-wide. `--test` reports the profiles the
+driver advertises and then says, in as many words, that **a profile list is not
+a decode** — the bit-exactness check is the `framemd5` comparison the reference
+performed, not a `vainfo` line.
+
+### What the package set is and is not for
+
 `TARKIN_PKGS_HWVIDEO` still ships `gst-plugins-bad` and ffmpeg, and that is
 right for probing and software decode. What it must not do is imply that
 installing them is the fix. The fix is a driver built against `libva` and

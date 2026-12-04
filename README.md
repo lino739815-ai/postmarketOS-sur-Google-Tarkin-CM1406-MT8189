@@ -43,7 +43,7 @@ Consequences that follow from this choice, stated plainly:
 |---|---|
 | Kernel | ChromiumOS **6.6.147**, from the machine itself |
 | Firmware / boot chain | coreboot + **depthcharge**; unchanged, never written |
-| GPU acceleration | **Not possible.** The kernel exposes the vendor KBase driver (`/dev/mali0`), not a DRM render node, so Mesa cannot accelerate. Software rendering only. |
+| GPU acceleration | **Not with Mesa.** KBase gives no render node, so Mesa/panfrost cannot accelerate. An **experimental** vendor path exists (`docs/VENDOR-GPU.md`) and is **untested on this rootfs**; until someone runs it on a CM1406, the desktop is software-rendered. |
 | Root filesystem | postmarketOS edge (Alpine, OpenRC, `apk`) |
 | eMMC | **Never written** by this project unless you explicitly run the eMMC installer |
 
@@ -211,7 +211,10 @@ Read [`docs/EMMC_INSTALLATION.md`](docs/EMMC_INSTALLATION.md) and
 | [`docs/GRAPHICS.md`](docs/GRAPHICS.md), [`docs/GRAPHICS-MATRIX.md`](docs/GRAPHICS-MATRIX.md) | What is possible on the display and GPU, and why acceleration is not |
 | [`docs/GPU-PANFROST.md`](docs/GPU-PANFROST.md), [`docs/GPU-COMPATIBILITY.md`](docs/GPU-COMPATIBILITY.md) | The Mali-G57 evidence chain and what a mainline kernel would need |
 | [`docs/HARDWARE-VIDEO-DECODING.md`](docs/HARDWARE-VIDEO-DECODING.md) | The MT8189 video decoder: what exists, why ChromeOS differs from mainline, and the firmware wall |
-| [`docs/GPU-ACCELERATION.md`](docs/GPU-ACCELERATION.md) | The seven layers behind "GPU acceleration", and which one is the wall |
+| [`docs/GPU-ACCELERATION.md`](docs/GPU-ACCELERATION.md) | The layers behind "GPU acceleration", and which one is the wall |
+| [`docs/VENDOR-GPU.md`](docs/VENDOR-GPU.md) | The experimental ChromeOS-Mali path: what it needs, what it cannot do, how to undo it |
+| [`docs/REFERENCE-PROJECT-AUDIT.md`](docs/REFERENCE-PROJECT-AUDIT.md) | The two reference projects, read file by file, with what transfers and what does not |
+| [`docs/REFERENCE-PROJECT-COMPARISON.md`](docs/REFERENCE-PROJECT-COMPARISON.md) | Component-by-component comparison: kernel, Mali, EGL, Mesa, DRM, DMA-BUF, Wayland, video |
 | [`docs/KERNEL-STRATEGY.md`](docs/KERNEL-STRATEGY.md) | Which kernel for which feature, decided by a rule rather than a preference |
 | [`docs/PHASE16-REPORT.md`](docs/PHASE16-REPORT.md) | Phase 16 closing report: GPU, video, and what is actually blocked |
 | [`docs/SCP-FIRMWARE.md`](docs/SCP-FIRMWARE.md) | The SCP firmware: its licence, why it is a package and not a blob in Git |

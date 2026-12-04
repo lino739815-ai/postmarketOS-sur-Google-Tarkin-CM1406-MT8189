@@ -237,6 +237,49 @@ test_video_doc_credits_the_real_source() {
 	return 0
 }
 
+test_video_build_script_refuses_a_wrong_patch() {
+  # A build that silently accepts a different patch is how a "verified" driver
+  # stops being the one that was verified. The script must compare the hash.
+  local t out rc
+  t="$TMP/bad.patch"
+  echo "not the audited patch" >"$t"
+  out="$(sh "$ROOT/scripts/hardware/build-libva-mtk.sh" --build --patch "$t" 2>&1)"; rc=$?
+  [ "$rc" = 3 ] || { echo "expected rc=3 for a wrong patch, got $rc"; return 1; }
+  printf '%s\n' "$out" | grep -qi 'not the audited file' \
+    || { echo "the refusal does not name the reason: $out"; return 1; }
+  # and it must not have built anything
+  return 0
+}
+
+test_video_build_script_names_its_missing_preparation() {
+  # --check must distinguish "the decoder is not there" (rc=1) from "the tools to
+  # build the driver are not there" (rc=2), because the fixes are different.
+  local rc out
+  out="$(sh "$ROOT/scripts/hardware/build-libva-mtk.sh" --check 2>&1)"; rc=$?
+  case "$rc" in
+    0|1|2) : ;;
+    *) echo "unexpected exit code $rc"; return 1 ;;
+  esac
+  if ! command -v meson >/dev/null 2>&1; then
+    printf '%s\n' "$out" | grep -q 'meson' \
+      || { echo "the script did not name the missing build tool"; return 1; }
+    [ "$rc" = 2 ] || { echo "missing tools should exit 2, got $rc"; return 1; }
+  fi
+  return 0
+}
+
+test_video_doc_does_not_claim_no_vaapi_driver() {
+  # The exact sentence phase 16 had, which the reference disproves.
+  local d="$ROOT/docs/HARDWARE-VIDEO-DECODING.md"
+  if grep -qi 'there is no VA-API driver for mtk-vcodec' "$d"; then
+    echo "the doc still says no VA-API driver exists"
+    return 1
+  fi
+  grep -q 'build-libva-mtk' "$d" \
+    || { echo "the doc does not point at the build script"; return 1; }
+  return 0
+}
+
 echo "== vendor Mali path (offline, fixtures only)"
 t_run "status separates KBase from a render node"      test_status_separates_kbase_from_render_node
 t_run "probe is a skip, not a pass, without KBase"     test_probe_is_a_skip_without_kbase
@@ -251,6 +294,9 @@ t_run "vendored copies match their pinned hashes"      test_vendored_copies_matc
 t_run "no proprietary library is committed"            test_no_binary_library_is_committed
 t_run "the GPU paths do not share a directory"         test_the_two_gpu_paths_do_not_share_a_directory
 t_run "the video doc credits the working source"       test_video_doc_credits_the_real_source
+t_run "the build script refuses a wrong patch"         test_video_build_script_refuses_a_wrong_patch
+t_run "the build script names missing prerequisites"   test_video_build_script_names_its_missing_preparation
+t_run "the doc no longer denies a VA-API driver"       test_video_doc_does_not_claim_no_vaapi_driver
 
 echo
 t_summary

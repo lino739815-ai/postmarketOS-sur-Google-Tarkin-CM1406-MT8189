@@ -315,7 +315,15 @@ test_no_document_still_says_the_firmware_blocks_us() {
     esac
     # A bare claim is only acceptable if the same line also records that it was
     # corrected.
+    #
+    # Scoped to the SCP firmware ON PURPOSE. The phrase alone is a true
+    # statement about other artifacts: libmali, in the reference-project audit,
+    # is proprietary and must never be redistributed. A test that forbade the
+    # words outright would force a document to lie in the other direction. What
+    # phase 15 got wrong was specifically that the *firmware* was not
+    # redistributable.
     if grep -in 'not redistributable\|cannot be redistributed\|redistribution terms are not established' "$f" \
+       | grep -i 'scp\|firmware' \
        | grep -vi 'phase 15\|was wrong\|no longer\|not a blocker' >/dev/null; then
       bad="$bad $f"
     fi
