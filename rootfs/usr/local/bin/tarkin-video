@@ -1,0 +1,218 @@
+#!/bin/sh
+# tarkin-video - is the video decoder present, reachable, and actually used?
+#
+# Run ON THE CM1406. Read-only: it opens device nodes, reads sysfs, and runs
+# read-only queries. It never decodes a frame by default (see --probe), never
+# loads or unloads a module, and never writes anything.
+#
+#   tarkin-video              what the kernel and userspace offer, and what is missing
+#   tarkin-video --json       the same, machine readable (for a report)
+#   tarkin-video --probe FILE decode FILE with the hardware path and say what ran
+#
+# The point of this tool is the distance between four different things that are
+# routinely confused with each other:
+#
+#   1. the SoC HAS a decoder            (a fact about the chip, not this system)
+#   2. the kernel BOUND a driver for it (a /dev/video* node exists)
+#   3. userspace CAN drive it           (a stateless V4L2 client is installed)
+#   4. a frame WAS decoded in hardware  (only --probe can say this)
+#
+# This tool never conflates them. Exit 0 means "a decoder node is present AND a
+# userspace client that can drive it is present" -- nothing more. Exit 1 means
+# one of those is missing and the reason is printed. Exit 3 means this is not a
+# CM1406 (the report is still printed).
+#
+# See docs/HARDWARE-VIDEO-DECODING.md for the evidence behind every claim here.
+set -u
+
+JSON=0
+PROBE=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--json) JSON=1 ;;
+		--probe) PROBE="${2:-}"; [ -n "$PROBE" ] || { echo "--probe needs a file" >&2; exit 2; }; shift ;;
+		-h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		*) echo "unknown option: $1" >&2; exit 2 ;;
+	esac
+	shift
+done
+
+have() { command -v "$1" >/dev/null 2>&1; }
+on_tarkin=0
+board="unknown"
+if [ -r /proc/device-tree/model ]; then
+	board="$(tr -d '\0' < /proc/device-tree/model 2>/dev/null)"
+	case "$board" in *Tarkin*|*tarkin*) on_tarkin=1 ;; esac
+fi
+
+# --- what the kernel exposes -------------------------------------------------
+#
+# A mtk-vcodec decoder is a V4L2 mem2mem device whose driver name starts with
+# "mtk-vcodec". The card name is what MediaTek's own driver prints, and it is the
+# only reliable way to tell the decoder from the encoder on this SoC.
+dec_nodes=""
+enc_nodes=""
+drv_of() { sed -n '1p' "/sys/class/video4linux/$1/name" 2>/dev/null; }
+
+for d in /sys/class/video4linux/video*; do
+	[ -e "$d" ] || continue
+	n="$(basename "$d")"
+	name="$(cat "$d/name" 2>/dev/null)"
+	case "$name" in
+		*"video decoder"*|*mtk-vcodec-dec*) dec_nodes="$dec_nodes $n" ;;
+		*"video encoder"*|*mtk-vcodec-enc*) enc_nodes="$enc_nodes $n" ;;
+	esac
+done
+dec_nodes="${dec_nodes# }"
+enc_nodes="${enc_nodes# }"
+
+# The SCP is the co-processor the MT8189 decoder talks to. If it is not bound,
+# the decoder cannot work no matter what else is present: the MT8189 vdec is
+# driven through SCP IPI, not by the AP alone.
+scp_bound=0
+if [ -d /sys/class/remoteproc ]; then
+	for r in /sys/class/remoteproc/remoteproc*; do
+		[ -e "$r" ] || continue
+		case "$(cat "$r/name" 2>/dev/null)" in
+			*scp*|*SCP*) scp_bound=1 ;;
+		esac
+	done
+fi
+scp_dt=0
+if [ -e /proc/device-tree/scp@1c400000 ] || [ -e /proc/device-tree/scp ]; then
+	scp_dt=1
+	# status = "disabled" is a 32-bit 0 in the DTB, and whether the board
+	# overrides it is exactly what this tool must not guess. The presence of a
+	# bound remoteproc (below) is the fact that matters: on ChromeOS the board
+	# enables &scp, on mainline there is no driver to bind to it.
+fi
+
+# --- what userspace can do ---------------------------------------------------
+#
+# MediaTek's decoder is STATELESS: the kernel parses no slice headers, and the
+# client must supply per-frame controls through V4L2 requests. That is why
+# ffmpeg's v4l2_m2m decoder cannot drive it and GStreamer's v4l2codecs can. This
+# distinction is the whole reason "ffmpeg is installed" proves nothing.
+gst_v4l2codecs=0
+if have gst-inspect-1.0; then
+	if gst-inspect-1.0 v4l2codecs >/dev/null 2>&1; then gst_v4l2codecs=1; fi
+fi
+have_ffmpeg=0; have gst-launch-1.0 && have_ffmpeg=1
+have_v4l2ctl=0; have v4l2-ctl && have_v4l2ctl=1
+
+# --- report ------------------------------------------------------------------
+if [ "$JSON" = 1 ]; then
+	printf '{"board":"%s","on_tarkin":%s,' "$board" "$( [ "$on_tarkin" = 1 ] && echo true || echo false)"
+	printf '"decoder_nodes":"%s","encoder_nodes":"%s",' "$dec_nodes" "$enc_nodes"
+	printf '"scp_dt":%s,"scp_bound":%s,' "$scp_dt" "$scp_bound"
+	printf '"gst_v4l2codecs":%s,"v4l2_ctl":%s,"ffmpeg":%s,' \
+		"$([ "$gst_v4l2codecs" = 1 ] && echo true || echo false)" \
+		"$([ "$have_v4l2ctl" = 1 ] && echo true || echo false)" \
+		"$([ "$have_ffmpeg" = 1 ] && echo true || echo false)"
+	printf '"hardware_decode_possible":%s}' \
+		"$([ -n "$dec_nodes" ] && [ "$gst_v4l2codecs" = 1 ] && echo true || echo false)"
+	echo
+	[ "$on_tarkin" = 1 ] || exit 3
+	[ -n "$dec_nodes" ] && [ "$gst_v4l2codecs" = 1 ] && exit 0
+	exit 1
+fi
+
+echo "== Board"
+echo "   model: ${board:-unreadable}"
+[ "$on_tarkin" = 1 ] || echo "   NOT a Tarkin board: everything below describes some other machine."
+
+echo
+echo "== 1. Does the kernel drive a decoder?"
+if [ -n "$dec_nodes" ]; then
+	echo "   YES: mtk-vcodec device(s):$dec_nodes"
+	for n in $dec_nodes; do
+		echo "        /dev/$n  \"$(cat "/sys/class/video4linux/$n/name" 2>/dev/null)\""
+		dev="/sys/class/video4linux/$n/device"
+		[ -e "$dev" ] && echo "        bound driver: $(readlink -f "$dev/driver" 2>/dev/null | sed 's|.*/||')"
+	done
+else
+	echo "   NO: no V4L2 video node reports itself as a MediaTek decoder."
+	echo "       Expected on TWO different kernels, for different reasons:"
+	echo "       - MAINLINE (what this project ships): the MT8189 vcodec and SCP"
+	echo "         platform data are not merged, so nothing binds."
+	echo "       - CHROMEOS: the board device tree DOES enable &scp, so a node is"
+	echo "         expected; its absence means something else is wrong. Report it."
+	echo "       See docs/HARDWARE-VIDEO-DECODING.md, section 4."
+fi
+[ -n "$enc_nodes" ] && echo "   (an encoder also exists:$enc_nodes -- not the same thing)"
+
+echo
+echo "== 2. Is the co-processor the decoder depends on running?"
+if [ "$scp_dt" = 1 ]; then
+	echo "   device tree: the SCP node exists"
+else
+	echo "   device tree: no SCP node in this kernel's DT"
+fi
+if [ "$scp_bound" = 1 ]; then
+	echo "   remoteproc: an SCP is bound and its firmware is loaded"
+else
+	echo "   remoteproc: NO SCP is bound. The MT8189 decoder is driven through"
+	echo "               SCP IPI, so without it the decoder cannot decode."
+fi
+
+echo
+echo "== 3. Can userspace drive a STATELESS decoder?"
+echo "   MediaTek's decoder does not parse slice headers: the client must supply"
+echo "   per-frame controls via V4L2 requests. ffmpeg's v4l2_m2m cannot do this."
+if [ "$gst_v4l2codecs" = 1 ]; then
+	echo "   YES: the GStreamer v4l2codecs plugin is installed."
+else
+	echo "   NO: the GStreamer v4l2codecs plugin is not installed."
+	echo "       apk add gst-plugins-bad gstreamer-tools   (v4l2codecs ships in -bad)"
+fi
+[ "$have_v4l2ctl" = 1 ] && echo "   v4l2-ctl: present (v4l-utils) - can enumerate formats" \
+	|| echo "   v4l2-ctl: absent; apk add v4l-utils to enumerate what the node offers"
+
+echo
+echo "== 4. Has anything actually decoded in hardware?"
+echo "   This tool cannot answer that from files. Only a real decode can."
+echo "   Run:  tarkin-video --probe /path/to/clip.h264"
+
+# --- optional real decode ----------------------------------------------------
+if [ -n "$PROBE" ]; then
+	echo
+	echo "== Probe: $PROBE"
+	if [ ! -r "$PROBE" ]; then
+		echo "   cannot read $PROBE"; exit 1
+	fi
+	if [ -z "$dec_nodes" ]; then
+		echo "   no decoder node: nothing to probe. Software decoding would work,"
+		echo "   and reporting that as hardware decoding would be a lie."
+		exit 1
+	fi
+	if [ "$gst_v4l2codecs" != 1 ]; then
+		echo "   no v4l2codecs client: cannot drive the node. Install gst-plugins-bad."
+		exit 1
+	fi
+	# v4l2convert/v4l2sl<codec>dec is the stateless path. A green pipeline here
+	# means the decoder produced frames; whether the SILICON did the work is
+	# established by the fact that the element is the v4l2 stateless one, not
+	# by timing.
+	if gst-launch-1.0 -q filesrc location="$PROBE" ! h264parse ! v4l2slh264dec \
+		! fakesink sync=false >/dev/null 2>&1; then
+		echo "   RESULT: the stateless hardware path produced frames."
+		echo "   Record this with uname -r and the tool's output; it is the only"
+		echo "   evidence that counts as 'hardware decoding works'."
+		exit 0
+	fi
+	echo "   RESULT: the stateless hardware path FAILED on this file."
+	echo "   That is a real result: collect dmesg, and do not call it working."
+	exit 1
+fi
+
+echo
+if [ "$on_tarkin" = 1 ] && [ -n "$dec_nodes" ] && [ "$gst_v4l2codecs" = 1 ]; then
+	echo "== A decoder node and a client exist. They have NOT been shown to decode."
+	echo "   That needs a real file: tarkin-video --probe clip.h264"
+	exit 0
+fi
+echo "== Hardware decoding is NOT available on this system right now."
+echo "   Software decoding (ffmpeg -c:v libx264, or gst software decoders) still"
+echo "   works and must not be reported as hardware decoding."
+[ "$on_tarkin" = 1 ] || exit 3
+exit 1

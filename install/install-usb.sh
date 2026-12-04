@@ -28,6 +28,10 @@ RESUMING=0
 NET_MODE="${TARKIN_NET_MODE:-wpa}"
 PIPEWIRE="${TARKIN_PIPEWIRE:-0}"
 GPU_EXPERIMENTAL="${TARKIN_GPU_EXPERIMENTAL:-0}"
+# Hardware video decode userspace. Opt-in for the same reason as the GPU one:
+# it cannot do anything on the kernel we boot (the board DT disables the SCP the
+# decoder needs), so installing it by default would be weight with no function.
+HWVIDEO="${TARKIN_HWVIDEO:-0}"
 # Reserve a third, empty kernel partition for the EXPERIMENTAL mainline kernel
 # (docs/BOOT-SELECTION.md). Nothing is written into it: it only removes the need
 # to repartition later, which is the risky operation.
@@ -279,6 +283,7 @@ while [[ $# -gt 0 ]]; do
     --network|-n)   NET_MODE="${2:?missing value for $1}"; shift 2 ;;
     --with-pipewire) PIPEWIRE=1; shift ;;
     --experimental-gpu) GPU_EXPERIMENTAL=1; shift ;;
+    --hwvideo) HWVIDEO=1; shift ;;
     --kernel-slot)  KERNEL_SLOT=1; shift ;;
     --wifi-ssid|-s) WIFI_SSID="${2:?missing value for $1}"; shift 2 ;;
     --wifi-pass|-w) die "Do not pass Wi-Fi passwords on the command line; the installer prompts for it." ;;
@@ -310,6 +315,10 @@ Options:
   --network, -n <wpa|nm>          Wi-Fi stack: wpa_supplicant+dhcpcd (default, what the reference project
                                   uses) or NetworkManager (opt-in, unverified on this board)
   --with-pipewire                 install PipeWire for the console session (per-user daemon, optional)
+  --hwvideo                       install the hardware-video-decode userspace (GStreamer v4l2codecs,
+                                  v4l-utils, ffmpeg). It is opt-in because the ChromeOS kernel we boot
+                                  creates no decoder node: this makes the stick ready for a kernel that
+                                  does, and lets tarkin-video tell 'no client' from 'no node';
   --experimental-gpu              install the panfrost Vulkan userspace (mesa-vulkan-panfrost, vulkan-loader);
                                   it can only work if the kernel exposes a render node - see docs/GRAPHICS.md
   --kernel-slot                   reserve a third partition (64 MiB, label KERN-EXP) for an experimental
@@ -1320,6 +1329,10 @@ else
   if (( GPU_EXPERIMENTAL )); then
     echo "   Graphics: panfrost Vulkan userspace requested (experimental, see docs/GRAPHICS.md)"
     TARKIN_PKGS_MANDATORY="$TARKIN_PKGS_MANDATORY $TARKIN_PKGS_GPU_EXPERIMENTAL"
+  fi
+  if (( HWVIDEO )); then
+    echo "   Video: hardware-decode userspace requested (see docs/HARDWARE-VIDEO-DECODING.md)"
+    TARKIN_PKGS_MANDATORY="$TARKIN_PKGS_MANDATORY $TARKIN_PKGS_HWVIDEO"
   fi
   if (( PKG_OK )); then
     # shellcheck disable=SC2086

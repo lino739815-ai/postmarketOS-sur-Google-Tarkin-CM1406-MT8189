@@ -194,6 +194,29 @@ linux-edge
 linux-postmarketos-mediatek-mt8183
 "
 
+# Hardware video decoding: an OPT-IN set, installed by nobody by default.
+#
+# Why it is opt-in and not part of TARKIN_PKGS_MANDATORY: on the ChromeOS
+# kernel we boot, the MT8189 decoder node exists in the device tree but its SCP
+# co-processor is disabled, so no /dev/video* decoder node is created and these
+# packages can decode nothing. They are shipped as a set because the moment a
+# kernel does bind the decoder (the experimental mainline one, once the posted
+# MT8189 vcodec series is in), the userspace half must already be right -- and
+# because a tester needs gst-inspect-1.0 to tell the difference between
+# "no client" and "no node". See docs/HARDWARE-VIDEO-DECODING.md.
+#
+# The split matters: the MediaTek decoder is STATELESS, so the client must be a
+# V4L2-requests client. In GStreamer that is the v4l2codecs plugin from
+# gst-plugins-bad (v4l2slh264dec, v4l2slvp9dec, ...). ffmpeg's v4l2_m2m is
+# STATEFUL and cannot drive this hardware; ffmpeg is here for software decoding
+# and for probing, never as the hardware path.
+TARKIN_PKGS_HWVIDEO="
+gst-plugins-bad
+gstreamer-tools
+v4l-utils
+ffmpeg
+"
+
 # Experimental GPU path: panfrost's *Vulkan* driver exists in Mesa for aarch64 in
 # Alpine (subpackage mesa-vulkan-panfrost), so Vulkan can be attempted without
 # any blob. It is NOT installed by default: without a render node it only adds
