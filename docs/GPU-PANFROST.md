@@ -111,6 +111,36 @@ Le portage quigon ajoute une ligne :
 
 C'est la partie facile. Elle ne suffit pas — voir 3.2 et 3.3.
 
+### 3.1 bis D'où vient le render node, exactement (vérifié en phase 20)
+
+C'est le point que deux phases de documents ont raconté de travers, alors il est
+écrit ici avec les fichiers :
+
+| Fait | Fichier amont | Conséquence |
+|---|---|---|
+| `panfrost` déclare `DRIVER_RENDER \| DRIVER_GEM \| DRIVER_SYNCOBJ` | `drivers/gpu/drm/panfrost/panfrost_drv.c` | **le render node vient de panfrost**, pas de mediatek-drm |
+| `mediatek-drm` déclare seulement `DRIVER_MODESET \| DRIVER_GEM \| DRIVER_ATOMIC` | `mtk_drm_drv.c` | KMS seul ne crée jamais `/dev/dri/renderD*` |
+| `arm,mali-valhall-jm` → `default_data`, `.num_pm_domains = 1`, `pm_domain_names = NULL` | `panfrost_drv.c` | le repli du second compatible **sonde quand même**, avec un seul domaine : il séquence les mauvais rails |
+| `mediatek,mt8189-mali` est absent de `dt_match[]` | `panfrost_drv.c` | sans notre patch, le DT ne se lie à rien |
+| `mediatek,mt8189-mali` est absent du binding | `arm,mali-bifrost.yaml` | `dtbs_check` rejette l'arbre tant que le binding n'est pas patché |
+
+Sur le noyau ChromeOS, `/dev/dri/card0` existe et `mediatek-drm` ne demande pas
+`DRIVER_RENDER` : **il n'y a donc pas de render node**, et Mesa n'a pas de
+périphérique pour dessiner. Le `renderD128` du projet de référence vient de son
+shim EGL (`egl-mali-shim.c` renvoie cette chaîne littérale pour
+`EGL_DRM_RENDER_NODE_FILE_EXT`). Ce n'est pas un nœud créé par le noyau, et ce
+dépôt ne fait pas ça.
+
+Pour vérifier tout cela **avant** de compiler :
+
+```sh
+tarkin-gpu-preflight --tree <arbre noyau> --config .config
+```
+
+Il refuse quand le compatible du DT, la table de panfrost, le nombre de domaines,
+le binding et la configuration ne s'accordent pas — et il rappelle, quand tout
+passe, que cela prouve seulement que les pièces sont cohérentes.
+
 ### 3.2 La clock MFG, qui vit *dans* le domaine de puissance
 
 C'est le piège de ce SoC, et la raison pour laquelle « il suffit d'ajouter le nœud

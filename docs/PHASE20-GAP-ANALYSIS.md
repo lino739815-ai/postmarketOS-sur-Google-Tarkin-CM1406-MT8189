@@ -1,7 +1,7 @@
 # Phase 20A — gap analysis
 
 > **Historical document.** This records the audit done at the start of phase 20,
-> against `0d1f71a`. Every claim below was produced by reading a file at the path
+> against `0d1f71a` (the GPU patch fix is `f5867d6`). Every claim below was produced by reading a file at the path
 > given. Where a fact could not be checked from this sandbox it says so instead
 > of guessing. The current state of the project is the README.
 

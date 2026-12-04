@@ -185,10 +185,25 @@ sudo bash install.sh --dry-run
 **6. Diagnose.** On the stick, with sudo:
 
 ```sh
+sudo tarkin-doctor     # START HERE: one screen, every subsystem, six statuses
 tarkin-hwinfo          # what is supported, and how far each thing is proven
 sudo tarkin-diag       # one-screen report to paste into a bug report
 sudo bash tests/test-hardware.sh   # the on-board test suite
 ```
+
+`tarkin-doctor` answers "what does this machine actually have" in one command,
+and it is careful about the difference between those answers: `IMPLEMENTED`
+(code exists here), `BUILT` (it compiled), `DETECTED` (the kernel enumerated
+it), `FUNCTIONAL` (something used it just now), `HARDWARE-VERIFIED` (a person
+tested it on this model), `BLOCKED` (a named reason prevents it). It never
+prints `FUNCTIONAL` without doing the work in that run, and it exits non-zero
+on a machine that is not a Tarkin rather than reporting someone else's laptop.
+`--section gpu`, `--short` and `--json` are there for logs and bug reports.
+
+Before building a kernel, `tarkin-gpu-preflight --tree <kernel>` checks that the
+GPU device-tree compatible, panfrost's table, its power-domain count, the
+binding and the config all agree. A mismatch in any of them compiles cleanly and
+boots with no render node, which is why it is checked rather than discovered.
 
 **eMMC installation is a separate, deliberate act.** It **erases ChromeOS and
 your data**, must be typed explicitly, and is never triggered by anything else.
@@ -264,6 +279,8 @@ Read [`docs/EMMC_INSTALLATION.md`](docs/EMMC_INSTALLATION.md) and
 | [`docs/INSTALLATION-SANS-PC.md`](docs/INSTALLATION-SANS-PC.md) | Installing with no other computer |
 | [`docs/REPORT-COMPLETE-PORT.md`](docs/REPORT-COMPLETE-PORT.md) | The latest full audit and integration report |
 | [`docs/PHASE19-1-REPORT.md`](docs/PHASE19-1-REPORT.md) | Phase 19.1: the bootstrap with no git, and which desktop can actually start |
+| [`docs/PHASE20-GAP-ANALYSIS.md`](docs/PHASE20-GAP-ANALYSIS.md) | Phase 20: the audit, feature by feature, against upstream source |
+| [`docs/PHASE20-REPORT.md`](docs/PHASE20-REPORT.md) | Phase 20: the GPU patch that did not parse, and what is blocked upstream |
 
 Documents named `PHASE*` or `REPORT-PHASE*` are **historical**: they record what
 was decided and built at the time. They are kept for the reasoning and the
