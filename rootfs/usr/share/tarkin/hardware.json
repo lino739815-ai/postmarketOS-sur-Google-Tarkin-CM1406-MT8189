@@ -500,7 +500,7 @@
         "on_hardware": null,
         "functional": null
       },
-      "gap": "nothing to fix on the ChromeOS side -- the decoder is reachable there. On the mainline kernel this repository ships: series/50-vcodec.series and series/75-scp.series are posted upstream and not merged, and mt8189/scp.img is a MediaTek binary that cannot be redistributed, so no /dev/video* node exists until a tester supplies both out of tree",
+      "gap": "nothing to fix on the ChromeOS side -- the decoder is reachable there, and its firmware is a package (linux-firmware-mediatek). On the mainline kernel this repository ships, three series are posted but not merged: 24-scp-clock (in linux-next), 75-scp (maintainer asked for generic helper names) and 50-vcodec (binding objection open at v13). Until all three land, no /dev/video* node exists on mainline",
       "proof": "tarkin-video   (ChromeOS kernel: expect a mtk-vcodec-dec node. Mainline kernel: expect no node until the two series and scp.img are supplied. Either way --probe is what answers 'did it decode')",
       "firmware_note": "MediaTek binary, required by the SCP co-processor. NOT redistributable here and NOT in this repository; a tester obtains it from MediaTek's Genio BSP or the ChromeOS image already on the machine. The installer does not fetch it because it cannot: it is not downloadable."
     },
@@ -543,8 +543,8 @@
     {
       "id": "hw-video-decode",
       "name": "Hardware video decode (reaching it)",
-      "why": "the decoder driver and its DT node are present in the ChromeOS kernel, but the board device tree disables the SCP that the decoder requires, so the node never binds; on the experimental mainline path the MT8189 vcodec and SCP series are posted but not merged, and the SCP firmware is not redistributable here",
-      "would_need": "a kernel whose DT enables the SCP for this board, both posted MT8189 series (vcodec + SCP), and mt8189/scp.img from MediaTek"
+      "why": "the decoder driver and its DT node are present in the ChromeOS kernel and the board DOES enable &scp (phase 15 had this backwards), so it is reachable there. On the experimental mainline path three series are posted but not merged: 24-scp-clock (linux-next), 75-scp and 50-vcodec. The SCP firmware is redistributable and packaged (docs/SCP-FIRMWARE.md), so it is not a blocker",
+      "would_need": "Nothing on ChromeOS beyond installing linux-firmware-mediatek and running tarkin-video. On mainline: the three unmerged series, in the order the patch stack applies them"
     },
     {
       "id": "mainline-kernel",

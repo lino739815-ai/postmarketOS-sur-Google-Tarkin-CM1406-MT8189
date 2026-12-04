@@ -290,7 +290,7 @@ stock ChromeOS kernel, and that is a deliberate architectural choice
 | Capability | Why impossible here |
 |---|---|
 | Mesa / OpenGL / Vulkan acceleration | No DRM render node. KBase exposes `/dev/mali0`, which Mesa does not speak |
-| Hardware video decode **on this project's kernel** | The kernel we ship is mainline, where the MT8189 vcodec and SCP platform data are unmerged and the SCP firmware cannot be redistributed. The decoder *is* reachable on the stock ChromeOS kernel (the board enables `&scp`); what is missing is a port of that path, not a working decoder — see `docs/HARDWARE-VIDEO-DECODING.md` §4 |
+| Hardware video decode **on this project's kernel** | The kernel we ship is mainline, where three series are unmerged (the vcodec compatible, the SCP platform data, and the SCP clock provider). The decoder *is* reachable on the stock ChromeOS kernel (the board enables `&scp`); what is missing is a port of that path, not a working decoder — see `docs/HARDWARE-VIDEO-DECODING.md` §4 and §7. The firmware is no longer part of this: it is redistributable and packaged, see `docs/SCP-FIRMWARE.md` |
 | Mainline kernel features | Upstream 6.6 has no `MT8189` arch support, no pinctrl/clk for it, and our DTS does not compile. `docs/KERNEL-MAINLINE.md` covers this |
 | GPU via panfrost | Requires the mainline kernel above; verdict **B** |
 | Any feature requiring a firmware update | This project never writes firmware, GBB, or write protection |
@@ -317,7 +317,7 @@ place where the ChromeOS and mainline answers genuinely differ.
 | driver | `media: mediatek: vcodec`, **stateless** V4L2 mem2mem, single core, driven through the SCP over IPI **[SRC]** |
 | 6.6 | `CONFIG_VIDEO_MEDIATEK_VCODEC=y`, `_VPU=y`, `_MDP=y` in `chromiumos-mediatek.flavour.config`; `mt8189.dtsi` declares the node with `mediatek,scp = <&scp>` **[SRC]** |
 | board | `mt8189-skywalker.dtsi` **enables** `&scp` with `firmware-name = "mediatek/mt8189/scp.img"` and a 0x2900000 reserved region. There is no `&vdec` override, and none is needed: the node has no `status` property **[SRC]** |
-| firmware | `mediatek/mt8189/scp.img`, MediaTek binary. **Not redistributable here and not in this repository** |
+| firmware | `mediatek/mt8189/scp.img`. **Redistributable** per its WHENCE entry, shipped by the distribution in `linux-firmware-mediatek`, and deliberately not in this repository (docs/SCP-FIRMWARE.md) |
 | DT | `/video-codec@16000000`, `/video-codec@16000000/video-codec@16025000`, `/scp@1c400000` |
 | userspace | GStreamer `v4l2codecs` (`v4l2slh264dec`, `v4l2slvp9dec`) — the only stateless client. **Not** ffmpeg `v4l2_m2m`, **not** the old `v4l2h264dec`, **no** VA-API driver exists |
 | codecs | H.264 High-10 L5.2, VP9 p0+p2 L5.2; HEVC is **Main Still Picture L4 only** (still images, not video); VP8 and MPEG-4 are product-sheet claims not in the platform data **[OPEN]**; **no AV1** — that is MT8196 **[SRC]** |

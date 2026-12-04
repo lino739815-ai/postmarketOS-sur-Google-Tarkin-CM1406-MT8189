@@ -192,13 +192,14 @@ ChromeOS question and not one this project changes.
 ### Why it still does not work here
 
 This project does not ship the ChromeOS kernel. `kernel/` contains **only**
-`kernel/mainline/`, and that kernel has three separate gaps:
+`kernel/mainline/`, and that kernel has these separate gaps (three series and a
+clock provider; the firmware is no longer one of them):
 
 | Gap | State | Consequence |
 |---|---|---|
 | `mediatek,mt8189-vcodec-dec` compatible | Series posted to v9, **not merged** | the driver does not know the SoC |
 | `mediatek,mt8189-scp` platform data | Series posted, **not merged** | the SCP node has no driver |
-| `mediatek/mt8189/scp.img` | MediaTek binary, **not redistributable** (§5) | even a bound SCP has nothing to run |
+| `mediatek/mt8189/scp.img` | **not a gap any more** — redistributable and packaged (§5) | nothing: `apk add linux-firmware-mediatek` |
 
 The decoder is also not standalone hardware: it is driven through the SCP
 co-processor over IPI, and the kernel's own reasoning is visible in the vcodec

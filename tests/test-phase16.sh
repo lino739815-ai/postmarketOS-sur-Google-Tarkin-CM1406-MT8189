@@ -299,6 +299,51 @@ test_kernel_strategy_page_names_all_three() {
   return 0
 }
 
+
+test_no_document_still_says_the_firmware_blocks_us() {
+  # Phase 15 stated in six places that the SCP firmware could not be
+  # redistributed. That was wrong, and a wrong claim left in a second document
+  # is how the next reader re-derives the wrong conclusion. Every one of those
+  # places is checked here, because each was found by hand.
+  #
+  # Allowed to say it: docs/SCP-FIRMWARE.md (which quotes it to correct it),
+  # ORDER.md and KERNEL-STRATEGY.md (which record the correction), and this file.
+  local bad="" f
+  for f in "$ROOT"/docs/*.md "$ROOT"/README.md; do
+    case "$(basename "$f")" in
+      SCP-FIRMWARE.md|KERNEL-STRATEGY.md) continue ;;
+    esac
+    # A bare claim is only acceptable if the same line also records that it was
+    # corrected.
+    if grep -in 'not redistributable\|cannot be redistributed\|redistribution terms are not established' "$f" \
+       | grep -vi 'phase 15\|was wrong\|no longer\|not a blocker' >/dev/null; then
+      bad="$bad $f"
+    fi
+  done
+  [[ -z "$bad" ]] || { echo "stale firmware-licence claims in:$bad"; return 1; }
+
+  # The inventory is a document too, and it is the one users read via --json.
+  python3 - "$ROOT/rootfs/usr/share/tarkin/hardware.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+blob = json.dumps(d)
+for phrase in ("cannot be redistributed", "not redistributable"):
+    assert phrase not in blob, "hardware.json still says: " + phrase
+PY
+}
+
+test_firmware_is_in_the_install_path() {
+  # A policy that says "the firmware is resolvable" while the installer never
+  # installs it is the phase 15 gap in a new coat.
+  local m="$ROOT/packages/manifest.sh" i="$ROOT/install/install-usb.sh"
+  awk '/^TARKIN_PKGS_HWVIDEO=/,/^"/' "$m" | grep -qx 'linux-firmware-mediatek' \
+    || { echo "linux-firmware-mediatek is not in TARKIN_PKGS_HWVIDEO"; return 1; }
+  grep -q 'linux-firmware-mediatek' "$i" \
+    || { echo "install-usb.sh never mentions the firmware package"; return 1; }
+  grep -q 'HWVIDEO="${TARKIN_HWVIDEO:-0}"' "$i" \
+    || { echo "--hwvideo must still default to 0"; return 1; }
+}
+
 echo "== phase 16: unblocking work (offline, fixtures only)"
 t_run "tarkin-firmware is POSIX and apk-based"      test_firmware_tool_is_posix
 t_run "absent firmware names its package"           test_firmware_absent_is_reported_with_a_fix
@@ -316,6 +361,8 @@ t_run "the GPU compatible is applied once"          test_gpu_compatible_is_appli
 t_run "the fragment covers every series' CONFIG"    test_fragment_covers_every_series_dependency
 t_run "verify-upstream --offline agrees, read-only" test_verify_upstream_offline_passes_and_is_read_only
 t_run "verify-upstream objects to a wrong claim"    test_verify_upstream_detects_a_wrong_claim
+t_run "no doc still says the firmware blocks us"     test_no_document_still_says_the_firmware_blocks_us
+t_run "the firmware is in the install path"          test_firmware_is_in_the_install_path
 t_run "firmware and driver stay separate claims"    test_verify_upstream_keeps_firmware_and_driver_apart
 t_run "KERNEL-STRATEGY covers all three options"    test_kernel_strategy_page_names_all_three
 
