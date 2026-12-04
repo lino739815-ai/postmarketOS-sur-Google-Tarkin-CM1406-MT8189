@@ -485,6 +485,40 @@ PY
   return $rc
 }
 
+test_historical_docs_are_labelled() {
+  # A past phase report, an analysis or a comparison is genuinely worth keeping,
+  # but only if a reader is told at the top that it is not the current state.
+  # The defect this guards is specific: docs/GPU-COMPATIBILITY.md and friends
+  # were still in French, still listed priorities and paths that had since
+  # changed, and nothing said so -- a beginner landing there from a search would
+  # have followed stale instructions. Anything named like a report, an analysis,
+  # a comparison or a phase document must carry the banner.
+  local f base rc=0 found=0
+  for f in "$ROOT"/docs/*.md; do
+    base="$(basename "$f")"
+    case "$base" in
+      REPORT-*|RAPPORT*|QUIGON-ANALYSIS*|*-ANALYSIS*|VS-ARCH*|SESSIONS*|\
+      TARKIN-DT-VALIDATION*|PHASE[0-9]*|GPU-PANFROST*|GPU-COMPATIBILITY*|\
+      KERNEL-MAINLINE*) ;;
+      *) continue ;;
+    esac
+    found=$((found + 1))
+    # Bilingual on purpose: the retained documents are French, the newer ones
+    # English, and neither should be forced to change language to satisfy a test.
+    if ! head -12 "$f" | grep -qiE 'document historique|historical document'; then
+      echo "docs/$base reads as a historical report but is not labelled as one"
+      rc=1
+    fi
+  done
+  # Guard against the case pattern silently matching nothing and the test
+  # passing because it examined zero files.
+  if (( found < 8 )); then
+    echo "only $found historical document(s) matched; the pattern is wrong, not the docs"
+    rc=1
+  fi
+  return $rc
+}
+
 test_current_docs_do_not_use_the_wrong_lib_layout() {
   # The /lib vs /usr/lib defect (docs/PHASE7-KERNEL-COMPATIBILITY.md) is fixed:
   # the kernel's firmware loader does not read /usr/lib. A *current* guide that
@@ -575,6 +609,7 @@ t_run "executable bits are consistent" test_executable_bits_are_consistent
 t_run "documented script paths all exist" test_docs_reference_real_scripts
 t_run "documented repo paths all exist" test_docs_reference_real_paths
 t_run "documented bare-script commands are runnable" test_documented_commands_are_runnable
+t_run "historical reports say they are historical" test_historical_docs_are_labelled
 t_run "current docs use the right lib layout" test_current_docs_do_not_use_the_wrong_lib_layout
 t_run "the stable ChromeOS kernel path is untouched" test_stable_kernel_untouched
 

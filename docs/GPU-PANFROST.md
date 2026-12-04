@@ -1,6 +1,13 @@
 # Mali-G57 MC2 et Panfrost : compatibilité réelle, sans déclaration DT magique
 
 
+> **Document historique.** Ce document décrit un état passé du projet
+> (analyse, comparaison ou rapport de phase). Il est conservé parce que le
+> raisonnement et les mesures restent utiles, mais il **ne reflète pas** l'état
+> actuel du projet et ses instructions peuvent ne plus fonctionner. Pour la
+> documentation à jour, commencez par [../README.md](../README.md) et
+> [INSTALL.md](INSTALL.md).
+
 > **Note de phase 4.** Ce document est conservé tel quel : il contient la
 > démonstration technique (configuration du noyau ChromeOS, interfaces DRM,
 > absence de render node) qui reste valable. Deux de ses affirmations ont été

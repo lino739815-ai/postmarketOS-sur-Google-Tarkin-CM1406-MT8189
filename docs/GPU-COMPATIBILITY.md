@@ -1,5 +1,12 @@
 # GPU-COMPATIBILITY — le Mali-G57 du CM1406 est-il accélérable ?
 
+> **Document historique.** Ce document décrit un état passé du projet
+> (analyse, comparaison ou rapport de phase). Il est conservé parce que le
+> raisonnement et les mesures restent utiles, mais il **ne reflète pas** l'état
+> actuel du projet et ses instructions peuvent ne plus fonctionner. Pour la
+> documentation à jour, commencez par [../README.md](../README.md) et
+> [INSTALL.md](INSTALL.md).
+
 > Question posée : le GPU du Tarkin est-il compatible avec le driver Panfrost
 > mainline et avec Mesa ? Réponse exigée : **A** compatibilité démontrée,
 > **B** probable avec des éléments manquants, **C** non démontrée, **D**

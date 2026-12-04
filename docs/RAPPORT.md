@@ -1,5 +1,12 @@
 # Rapport final — postmarketOS sur ASUS CM1406 (google-tarkin, MT8189)
 
+> **Document historique.** Ce document décrit un état passé du projet
+> (analyse, comparaison ou rapport de phase). Il est conservé parce que le
+> raisonnement et les mesures restent utiles, mais il **ne reflète pas** l'état
+> actuel du projet et ses instructions peuvent ne plus fonctionner. Pour la
+> documentation à jour, commencez par [../README.md](../README.md) et
+> [INSTALL.md](INSTALL.md).
+
 Commit : `788fd22` (branche `arena/928e7073-postmarketos-sur-google-tarkin`).
 Base conservée : `20cdc4e` — rien n'a été supprimé ni réécrit à partir de zéro.
 

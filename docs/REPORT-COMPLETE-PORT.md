@@ -1,5 +1,11 @@
 # Report — complete port pass on the CM1406
 
+> **Historical document.** This records what was decided and built during one
+> phase of the project. It is kept because the reasoning and the measurements
+> are still worth reading, but it is **not** the current state of the project
+> and its instructions may no longer work. For the current documentation start
+> at [../README.md](../README.md) and [INSTALL.md](INSTALL.md).
+
 Base: `a4b1af6`. This pass: `96b5eed`, `7b0c311`, `d95f125`.
 CI: all three jobs green on `d95f125` (run 47085655711, after one infra rerun).
 
