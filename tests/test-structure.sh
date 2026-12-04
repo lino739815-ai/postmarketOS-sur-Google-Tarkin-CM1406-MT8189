@@ -388,8 +388,11 @@ test_docs_reference_real_scripts() {
 test_ci_shellchecks_the_on_device_tools() {
   # rootfs/ holds every script that runs on the machine, and none of them is
   # named *.sh: bin/tarkin-*, init.d/*, libexec/*. The first version of the
-  # shellcheck step used `find scripts install tests -name '*.sh'` and silently
-  # covered none of them, which is where 'echo -n' in a POSIX script survived.
+  # linting step in CI used `find scripts install tests -name '*.sh'` and
+  # silently covered none of them, which is where 'echo -n' in a POSIX script
+  # survived. (The word "shellcheck" must not begin a comment line in this
+  # file: shellcheck reads "# shellcheck ..." as a directive and fails to parse
+  # it, which is exactly how this comment broke the CI gate once already.)
   local wf="$ROOT/.github/workflows/build.yml" rc=0
   grep -q 'find rootfs' "$wf" \
     || { echo "the shellcheck step does not look at rootfs/"; rc=1; }

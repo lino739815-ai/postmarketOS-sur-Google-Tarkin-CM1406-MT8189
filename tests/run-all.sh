@@ -29,6 +29,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 SUITES=(
+  # Static lint first: it needs no root, no loop device and no fixtures, and it
+  # is the check whose breakage used to be found only after a push. It exits 77
+  # (skipped) when shellcheck is absent, so it never pretends to have checked.
+  "static-lint:test-static-lint.sh"
   "structure:test-structure.sh"
   "hardware-matrix:test-hardware-matrix.sh"
   "boot:test-boot.sh"

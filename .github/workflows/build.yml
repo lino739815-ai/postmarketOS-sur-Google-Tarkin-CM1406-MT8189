@@ -73,6 +73,11 @@ jobs:
         # fail. Errors only: the suites are the gate, and shellcheck's opinion on
         # intentional word splitting over sysfs paths is noise.
         run: |
+          # The same three passes live in tests/test-static-lint.sh, which
+          # `tests/run-all.sh` now runs first. This step stays as the hard gate:
+          # a workflow step that fails says so in the run summary, which a
+          # suite's exit code does not. Keep the two in step by hand -- they
+          # use identical flags, and tests/test-static-lint.sh's header says why.
           if ! command -v shellcheck >/dev/null; then
             sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
           fi

@@ -110,7 +110,16 @@ verify_image() {
   # rather than trusting a magic number.
   local tmpblob
   tmpblob="$(mktemp)"
-  dd if="$img" of="$tmpblob" bs=1 skip="$p1off" count="$p1len" status=none
+  # bs=512, not bs=1: p1off and p1len are sector-aligned by construction
+  # (TARKIN_KPART_START/SECTORS * 512), so this extracts the identical bytes,
+  # but bs=1 would issue one read() and one write() per byte -- 67 million
+  # syscall pairs for a 64 MiB kernel partition, which took this verification
+  # step minutes instead of milliseconds. Every other dd in this file that
+  # copies a whole structure already uses a matching block size; the ones that
+  # still use bs=1 copy a few bytes at a fixed offset and are correct as they
+  # are.
+  dd if="$img" of="$tmpblob" bs=512 skip="$TARKIN_KPART_START" \
+    count="$TARKIN_KPART_SECTORS" status=none
   local vboot_rc=0 vboot_out
   vboot_out="$(python3 "$REPO_ROOT/scripts/vboot/vboot_kernel.py" verify "$tmpblob" \
       --min-size $(( 1024 * 1024 )) 2>&1)" || vboot_rc=$?
