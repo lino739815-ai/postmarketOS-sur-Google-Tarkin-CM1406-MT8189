@@ -132,11 +132,21 @@ sudo bash scripts/preflight-tarkin.sh
 
 **4. Plug in the USB stick and install.**
 
+On the Chromebook itself, with nothing but ChromeOS, the entire procedure is one
+command and **needs no git**:
+
 ```sh
-bash install-usb.sh
+bash bootstrap.sh
 ```
 
-That is the whole installer, and it is the same code as `install.sh` and
+It fetches the pinned commit's archive over HTTPS, checks it is that commit,
+checks the installer's files are inside, unpacks to a temporary directory, runs
+the installer, and cleans up however it exits. `--from FILE` does the same with
+an archive you downloaded elsewhere; `--sha256 H` also pins the bytes. See
+[`bootstrap.sh`](bootstrap.sh) for the argument list.
+
+If you already have a checkout, `bash install-usb.sh` is the installer on its
+own, and it is the same code as `install.sh` and
 `install/install-usb.sh` — three names, one implementation, so there is only one
 answer to "is this disk safe to erase". It shows the candidate disks, asks which
 one to erase, asks **which desktop** to install, then does everything itself:
@@ -146,10 +156,21 @@ diagnostic tools, and the boot flags. Naming a device skips the question but
 never the checks.
 
 The desktop choice is KDE Plasma (default), GNOME, XFCE or Minimal, and the menu
-says what each can render on this kernel: Plasma and GNOME are GL-only and
-cannot draw until a kernel with a DRM render node boots, while XFCE and Minimal
-render in software and work today. Your choice is installed as asked, never
-silently replaced — but the limitation is stated rather than hidden. See
+says what each can render on this kernel. This board's ChromeOS kernel exposes
+no DRM render node, so Mesa cannot draw for an OpenGL compositor:
+
+- **KDE Plasma** and **GNOME** cannot start. KWin 6 has no CPU compositor left
+  (`QPainterCompositing` is an empty branch in `Compositor::createRenderer`),
+  and mutter requires `EGL_KHR_platform_gbm`, which llvmpipe does not provide.
+  Their packages are installed as asked; their session is not enabled.
+- **XFCE** and **Minimal X11** use X11, which draws in software, so they are
+  the two that can start. Neither has been seen running on a CM1406 — the
+  reference project records XFCE's greeter as untested here.
+
+Your choice is installed as asked, never silently replaced. When it cannot
+start, the machine boots to the console with
+`/var/lib/tarkin/desktop-cannot-start` explaining why, and
+`sudo tarkin-desktop --xfce` switches to a session that can. See
 [`docs/PHASE-19-INSTALLATION-GUIDE.md`](docs/PHASE-19-INSTALLATION-GUIDE.md).
 
 A dry run writes nothing:
@@ -242,6 +263,7 @@ Read [`docs/EMMC_INSTALLATION.md`](docs/EMMC_INSTALLATION.md) and
 | [`docs/EMMC_RECOVERY.md`](docs/EMMC_RECOVERY.md) | Getting ChromeOS back |
 | [`docs/INSTALLATION-SANS-PC.md`](docs/INSTALLATION-SANS-PC.md) | Installing with no other computer |
 | [`docs/REPORT-COMPLETE-PORT.md`](docs/REPORT-COMPLETE-PORT.md) | The latest full audit and integration report |
+| [`docs/PHASE19-1-REPORT.md`](docs/PHASE19-1-REPORT.md) | Phase 19.1: the bootstrap with no git, and which desktop can actually start |
 
 Documents named `PHASE*` or `REPORT-PHASE*` are **historical**: they record what
 was decided and built at the time. They are kept for the reasoning and the
@@ -251,6 +273,7 @@ state of the project.
 ## Repository layout
 
 ```
+bootstrap.sh    the one command on a bare Chromebook: no git, pinned, verified
 install-usb.sh  the one command for the USB install (a thin forwarder)
 install/        the installers and their entry points
   install-usb.sh      USB installation (the normal path, with the desktop choice)

@@ -35,10 +35,16 @@ connue pour que cette carte démarre.
 
 Sur le Chromebook, en mode développeur, connecté au Wi-Fi :
 
-1. **Le dépôt du projet** (un ZIP suffit) :
-   `https://github.com/lino739815-ai/postmarketOS-sur-Google-Tarkin-CM1406-MT8189`
-   → bouton *Code* → *Download ZIP*.
-   Il contient tous les scripts. Aucun n'a besoin de `git`.
+1. **Rien, en fait.** `bootstrap.sh` télécharge le dépôt lui-même, à la
+   révision épinglée, et le vérifie : c'est la seule commande nécessaire en VT2
+   (voir §5). Aucune étape n'a besoin de `git` sur ChromeOS.
+
+   Si vous préférez relire le code avant de l'exécuter, ou si le Chromebook
+   n'a pas de réseau, prenez l'archive depuis un autre ordinateur
+   (`https://github.com/lino739815-ai/postmarketOS-sur-Google-Tarkin-CM1406-MT8189`
+   → *Code* → *Download ZIP*), posez-la sur la clé USB, puis
+   `bash bootstrap.sh --from <archive>` : les mêmes contrôles de révision
+   s'appliquent.
 2. **Le rootfs** : le fichier `rootfs` du dernier run vert dans *Actions*.
    Il contient `tarkin-rootfs.tar.gz` et son `.sha256`.
 
@@ -107,11 +113,24 @@ firmware avant même qu'il regarde le noyau.
 Branchez la clé. **Fermez l'application Files** : tant qu'elle a la clé
 ouverte, ChromeOS ne relit pas sa table de partitions et l'installeur refuse.
 
+La commande unique, depuis le dossier où se trouve `bootstrap.sh` :
+
 ```sh
-lsblk                       # repérez la clé, par exemple /dev/sda
-sudo bash install/install-usb.sh --dry-run /dev/sda   # facultatif : ne rien écrire
-sudo bash install/install-usb.sh /dev/sda
+bash bootstrap.sh
 ```
+
+Elle télécharge et vérifie le projet, puis lance l'installeur. Si le projet est
+déjà sur la machine, l'équivalent direct — avec un disque nommé pour sauter la
+question, jamais les contrôles :
+
+```sh
+lsblk                                             # repérez la clé
+sudo bash install/install-usb.sh --dry-run /dev/sdX   # facultatif : ne rien écrire
+sudo bash install/install-usb.sh /dev/sdX
+```
+
+`/dev/sdX` est un exemple, pas une consigne : l'installeur refuse un disque
+interne, un disque qui n'est pas en USB, et une clé occupée.
 
 L'installeur refuse tout seul :
 
