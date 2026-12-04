@@ -122,3 +122,27 @@ Each step is independent; report which one fails. `tarkin-audio --watch` needs
 `python3` and the jack input device to exist (`/sys/class/input/*/name` contains
 `mt8189_rt5650 Headset Jack`). If it does not, jack detection is not wired on
 this kernel build and `--headphones` remains a manual command.
+
+## 7. Probing the front ends instead of guessing
+
+`tarkin-audio` now ends its report with a PCM front-end probe: it walks
+`/proc/asound/pcm` for the card, opens a null stream on every playback and
+capture device in turn, and prints `opens` or `REFUSED` per device. That turns
+the DPCM gap of section 4 from something a reader has to take on trust into
+something visible on the machine in one command:
+
+```sh
+tarkin-audio            # ... "== PCM front ends", one line per device
+```
+
+If a playback front end is refused, the tool says so and points at section 4,
+because PipeWire probes every PCM when it opens a profile and a refusal is what
+makes it fall back to `pro-audio`. "opens" is deliberately weaker wording than
+"plays": a null stream proves the route can be opened, not that sound reaches
+the speaker.
+
+The device number is taken from `/proc/asound/pcm`, which zero-pads it (`02`);
+`hw:0,02` is not the string ALSA wants, so the padding is stripped. That detail
+is covered by an offline test that feeds the classifier a fixed table with a
+card-0 device, a deliberately refused device and a line belonging to card 1,
+and checks that the verdicts and the "1/2" count are right.

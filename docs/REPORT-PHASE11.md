@@ -1,5 +1,12 @@
 # Report — phase 11: the boot chain, checked instead of asserted
 
+> **Historical document.** This records what was decided and built during
+> phase 11. It is kept because the reasoning and the measurements are still
+> worth reading, but it is **not** the current state of the project and its
+> instructions may no longer work. For the current documentation start at
+> [../README.md](../README.md) and [INSTALL.md](INSTALL.md).
+
+
 Phase 11 had one job: find out what the firmware on this board actually loads,
 and make the pipeline refuse to produce anything else.
 

@@ -1,5 +1,12 @@
 # Phase 7 — Boot architecture: two ways to run postmarketOS on a CM1406
 
+> **Historical document.** This records what was decided and built during
+> phase 7 (the boot architecture comparison). It is kept because the reasoning and the measurements are still
+> worth reading, but it is **not** the current state of the project and its
+> instructions may no longer work. For the current documentation start at
+> [../README.md](../README.md) and [INSTALL.md](INSTALL.md).
+
+
 This document compares the **two architectures** that can put a postmarketOS
 userspace on an ASUS Chromebook CM1406 (Google Tarkin, MediaTek MT8189,
 Skywalker), and states which one must be implemented first **and why**.

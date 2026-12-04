@@ -43,7 +43,11 @@ t_run() {
     sed 's/^/      /' "$TMP/err" | head -12
   fi
 }
-fail() { echo "$*"; : > "$TMP/.failed"; return 1; }
+# Diagnostics go to stderr so t_run can show them in the indented block under
+# the FAILED line. On stdout they were printed mid-run, above unrelated later
+# tests, which made a failure look like it belonged to whichever test printed
+# next -- that cost a real debugging session.
+fail() { echo "$*" >&2; : > "$TMP/.failed"; return 1; }
 
 MOCK="$HERE/tools/mockchrome"
 RECOVERY="$ROOT/scripts/chromeos"
@@ -378,9 +382,17 @@ test_repack_failure_leaves_no_kernel() {
 }
 
 test_repack_with_dropped_body_is_refused() {
-  setup_fixture
+  # A SIGNED fixture. With the bare FIT from setup_fixture the repack dies at
+  # "repack failed" before the signing stage, so this test was satisfied by the
+  # wrong refusal and never reached the dropped-body path at all.
+  setup_signed_fixture || return 1
   write_real_futility
-  out="$(MOCK_FUTILITY_DROP_BODY=1 run_recovery --real repack-kernel.sh --stock "$FX/stock.bin" --out "$TMP/rp" 2>&1)"; rc=$?
+  # A directory of its own. $TMP/rp is shared with the happy-path test above,
+  # which leaves a valid kernel.bin in it; reusing it here meant the "no output"
+  # check could be satisfied by that leftover instead of by this run, and the
+  # test then passed or failed depending on which suite ran first.
+  rm -rf "$TMP/rpD"
+  out="$(MOCK_FUTILITY_DROP_BODY=1 run_recovery --real repack-kernel.sh --stock "$FX/stock.bin" --out "$TMP/rpD" 2>&1)"; rc=$?
   (( rc != 0 )) || { fail "an empty repack output was accepted"; return 1; }
   # Two acceptable refusals: the repack refused to write an empty blob, or it
   # wrote one and the verifier rejected it. Both stop the install; what is not
@@ -394,7 +406,10 @@ test_cmdline_that_did_not_land_is_detected() {
   # futility succeeded but wrote the old config: the blob would boot ChromeOS'
   # init. The read-back comparison is the only thing that catches this.
   setup_fixture
-  out="$(MOCK_FUTILITY_IGNORE_CMD=1 run_recovery repack-kernel.sh --stock "$FX/stock.bin" --out "$TMP/rp" 2>&1)"; rc=$?
+  # Its own directory, for the same reason as the dropped-body test: $TMP/rp is
+  # the happy path's, and a leftover kernel.bin there would answer for this run.
+  rm -rf "$TMP/rpC"
+  out="$(MOCK_FUTILITY_IGNORE_CMD=1 run_recovery repack-kernel.sh --stock "$FX/stock.bin" --out "$TMP/rpC" 2>&1)"; rc=$?
   (( rc != 0 )) || fail "a blob whose cmdline did not land was accepted"
   grep -q 'not the one that was asked for' <<<"$out" || fail "no cmdline mismatch reported: $out"
   return 0

@@ -1,5 +1,12 @@
 # TARKIN-DT-VALIDATION — quatre arbres, une seule carte
 
+> **Document historique.** Ce document décrit un état passé du projet
+> (analyse, comparaison ou rapport de phase). Il est conservé parce que le
+> raisonnement et les mesures restent utiles, mais il **ne reflète pas** l'état
+> actuel du projet et ses instructions peuvent ne plus fonctionner. Pour la
+> documentation à jour, commencez par [../README.md](../README.md) et
+> [INSTALL.md](INSTALL.md).
+
 > Objet : comparer les quatre descriptions du même matériel, dire ce que chacune
 > prouve, et justifier **chaque** différence significative entre le DTS
 > expérimental et le DTS ChromeOS du Tarkin.

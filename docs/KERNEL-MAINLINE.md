@@ -1,5 +1,12 @@
 # Noyau mainline MT8189 : état réel, dépendances, et ce qui manque au Tarkin
 
+> **Document historique.** Ce document décrit un état passé du projet
+> (analyse, comparaison ou rapport de phase). Il est conservé parce que le
+> raisonnement et les mesures restent utiles, mais il **ne reflète pas** l'état
+> actuel du projet et ses instructions peuvent ne plus fonctionner. Pour la
+> documentation à jour, commencez par [../README.md](../README.md) et
+> [INSTALL.md](INSTALL.md).
+
 Ce document répond à une question unique, et y répond avec des sources :
 **peut-on faire tourner le CM1406 sur un noyau Linux principal (mainline) plutôt que
 sur le noyau ChromeOS ?**

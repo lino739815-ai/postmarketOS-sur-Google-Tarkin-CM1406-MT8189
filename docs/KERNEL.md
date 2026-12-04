@@ -1,60 +1,59 @@
-# Noyau, modules et micrologiciels — reproductibilité
+# Kernel, modules and firmware — reproducibility
 
-Ce document répond à une seule question : **comment mettre à jour le noyau d'une
-clé Tarkin de façon reproductible et vérifiable, sans jamais perdre la machine ?**
+This document answers one question: **how do you update the kernel of a Tarkin
+stick reproducibly and verifiably, without ever losing the machine?**
 
-Le noyau n'est pas construit par ce projet. Il est fourni par ChromeOS, signé avec
-les clés de développement, et démarré par depthcharge. Ce que ce projet rend
-reproductible, c'est **l'ensemble des fichiers qui doivent voyager avec lui** —
-modules, micrologiciels, version, empreintes — pour qu'une mise à jour de ChromeOS
-puisse être suivie d'une mise à jour déterministe de la clé au lieu d'une
-réinstallation.
+The kernel is not built by this project. It comes from ChromeOS, is signed with
+the developer keys, and is started by depthcharge. What this project makes
+reproducible is **the set of files that must travel with it** — modules,
+firmware, version, checksums — so that a ChromeOS update can be followed by a
+deterministic update of the stick instead of a reinstall.
 
-> **Aucun noyau alternatif n'est proposé ici.** Remplacer le noyau ChromeOS par un
-> noyau principal (mainline) n'a pas été prouvé bootable sur le CM1406 : la
-> condition posée en phase 1 reste entière. Voir la section « Piste mainline » en
-> fin de document — c'est une piste documentée, pas une recette appliquée.
+> **No alternative kernel is offered here.** Replacing the ChromeOS kernel with a
+> mainline one has not been proven bootable on the CM1406: the condition set in
+> phase 1 still stands. See "Mainline direction" at the end — it is a documented
+> avenue, not a recipe that has been applied.
 
-## 1. Ce qui est vérifié, et pourquoi
+## 1. What is checked, and why
 
-| Élément | Emplacement sur la clé | Pourquoi il doit être identique |
+| Item | Location on the stick | Why it must match |
 |---|---|---|
-| Modules | `/lib/modules/<version>/` | Un module d'une autre version ne se charge pas (`Unknown symbol`, ou pire : chargement silencieux d'un module incompatible). La version doit correspondre **exactement** à `uname -r`. |
-| Micrologiciels | `/lib/firmware/updates/` | Le noyau cherche d'abord dans `updates/`, puis dans le dossier du paquet `linux-firmware`. Écrire dans `updates/` garantit que les blobs ChromeOS l'emportent sur ceux d'Alpine. |
-| Image FIT | partition 1 de la clé | Contient le noyau **et** le DTB de la carte **et** les DTBO. Changer le noyau sans re-signer cette image ne change rien au démarrage. |
-| Version | `/etc/tarkin/kernel-release` | Permet de refuser un démarrage sur des modules qui ne correspondent pas. |
-| Manifeste | `/etc/tarkin/kernel-manifest` | La liste `<sha256>  <taille>  <chemin>` qui rend la comparaison possible entre deux machines. |
+| Modules | `/lib/modules/<version>/` | A module from another version does not load (`Unknown symbol`, or worse: silent loading of an incompatible module). The version must match `uname -r` **exactly**. |
+| Firmware | `/lib/firmware/updates/` | The kernel looks in `updates/` first, then in the `linux-firmware` package directory. Writing to `updates/` guarantees the ChromeOS blobs win over Alpine's. |
+| FIT image | partition 1 of the stick | Contains the kernel **and** the board DTB **and** the DTBOs. Changing the kernel without re-signing this image changes nothing about booting. |
+| Version | `/etc/tarkin/kernel-release` | Lets a boot be refused when the modules do not match. |
+| Manifest | `/etc/tarkin/kernel-manifest` | The `<sha256>  <size>  <path>` list that makes comparison between two machines possible. |
 
-Le manifeste est trié avec `LC_ALL=C` et les chemins y sont **relatifs à la
-racine** : deux clés préparées sur deux Chromebooks différents produisent des
-fichiers comparables octet pour octet.
+The manifest is sorted with `LC_ALL=C` and its paths are **relative to the root**:
+two sticks prepared on two different Chromebooks produce byte-for-byte comparable
+files.
 
-## 2. Modules indispensables
+## 2. Required modules
 
-Liste tenue dans `scripts/lib-kernel.sh` (`TARKIN_KERNEL_MODULES_REQUIRED`), donc
-partagée par le script de synchronisation et par les tests :
+The list lives in `scripts/lib-kernel.sh` (`TARKIN_KERNEL_MODULES_REQUIRED`), so it
+is shared by the sync script and by the tests:
 
-| Module | Rôle | Sans lui |
+| Module | Role | Without it |
 |---|---|---|
-| `mt7925e` | Wi-Fi MediaTek MT7925 (PCIe) | pas de réseau |
-| `mtk_drm` | DRM/KMS MediaTek | pas d'affichage après le noyau |
-| `mtk_dsi` | sortie DSI vers le panneau | écran noir |
-| `mtk_mutex` | arbitrage des plans d'affichage | artefacts, écran figé |
-| `cros_ec_spi` | bus de l'EC ChromeOS | pas de clavier, pas de capteurs |
-| `cros_ec_keyb` | clavier via l'EC | pas de clavier interne |
-| `i2c_hid` | périphériques HID I²C | pas de pavé tactile |
-| `hid_multitouch` | pavé tactile Elan | pas de gestes |
-| `snd_soc_rt5650` | codec Realtek RT5650 | pas de son |
-| `snd_soc_mt8189` | carte son de la plateforme | pas de carte ALSA |
+| `mt7925e` | MediaTek MT7925 Wi-Fi (PCIe) | no network |
+| `mtk_drm` | MediaTek DRM/KMS | no display after the kernel |
+| `mtk_dsi` | DSI output to the panel | black screen |
+| `mtk_mutex` | display plane arbitration | artefacts, frozen screen |
+| `cros_ec_spi` | ChromeOS EC bus | no keyboard, no sensors |
+| `cros_ec_keyb` | keyboard through the EC | no internal keyboard |
+| `i2c_hid` | I²C HID devices | no touchpad |
+| `hid_multitouch` | Elan touchpad | no gestures |
+| `snd_soc_rt5650` | Realtek RT5650 codec | no sound |
+| `snd_soc_mt8189` | platform sound card | no ALSA card |
 
-Les modules sont vérifiés *présents* et non *chargés* : beaucoup sont compilés en
-dur (`=y`) dans le noyau ChromeOS et n'ont donc pas de `.ko`. Le test accepte les
-trois cas : `.ko` présent, `builtin` dans la liste du noyau, ou entrée
-`/sys/module/<nom>` sur la carte.
+Modules are checked as *present*, not *loaded*: many are compiled in (`=y`) to the
+ChromeOS kernel and therefore have no `.ko`. The check accepts all three cases: a
+`.ko` present, `builtin` in the kernel's list, or a `/sys/module/<name>` entry on
+the board.
 
-## 3. Micrologiciels indispensables
+## 3. Required firmware
 
-Trois blobs MT7925, sans lesquels ni le Wi-Fi ni le Bluetooth ne fonctionnent :
+Three MT7925 blobs, without which neither Wi-Fi nor Bluetooth works:
 
 ```
 mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin
@@ -62,122 +61,123 @@ mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin
 mediatek/mt7925/BT_RAM_CODE_MT7925_1_1_hdr.bin
 ```
 
-Ils proviennent de ChromeOS (`/lib/firmware/`). Une version distribuée par
-`linux-firmware` peut être plus ancienne ; c'est précisément pourquoi l'installeur
-et `kernel-sync.sh` écrivent dans `updates/`, qui a priorité.
+They come from ChromeOS (`/lib/firmware/`). A version shipped by `linux-firmware`
+may be older; that is precisely why the installer and `kernel-sync.sh` write to
+`updates/`, which takes priority.
 
-## 4. Le cycle de mise à jour
+## 4. The update cycle
 
-### 4.1 Après une mise à jour de ChromeOS
+### 4.1 After a ChromeOS update
 
-ChromeOS met à jour son noyau ; la clé contient encore les modules de l'ancienne
-version. La clé démarre (le noyau est celui de la partition 1 de la clé, re-signé
-lors de la préparation), mais peut se retrouver sans réseau ou sans affichage si
-un module a changé d'ABI.
+ChromeOS updates its kernel; the stick still holds the old version's modules. The
+stick boots (the kernel is the one in partition 1, re-signed when it was
+prepared), but it can end up with no network or no display if a module's ABI
+changed.
 
-Depuis ChromeOS, sur le Chromebook :
+From ChromeOS, on the Chromebook:
 
 ```sh
-sudo bash scripts/kernel-sync.sh --diff      # que ferait --update ?
-sudo bash scripts/kernel-sync.sh --update    # copie modules + firmware, re-signe
+sudo bash scripts/kernel-sync.sh --diff      # what would --update do?
+sudo bash scripts/kernel-sync.sh --update    # copy modules + firmware, re-sign
 ```
 
-`--update` :
+`--update`:
 
-1. supprime les arbres `/lib/modules/*` dont la version n'est pas celle qui
-   tourne — un arbre périmé fait croire à `depmod` qu'il existe des modules
-   qu'aucun noyau ne sait charger ;
-2. copie `/lib/modules/<version>` **tel quel** ;
-3. copie `/lib/firmware/` dans `/lib/firmware/updates/` ;
-4. écrit `/etc/tarkin/kernel-release` et régénère le manifeste **depuis la clé**,
-   pas depuis la machine hôte : le manifeste décrit donc ce qui est réellement
-   parti sur la clé ;
-5. appelle `scripts/repair-boot.sh --kernel-only`, qui re-signe l'image FIT avec
-   `--flags 0` et la réécrit en vérifiant la relecture.
+1. removes `/lib/modules/*` trees whose version is not the running one — a stale
+   tree makes `depmod` believe in modules that no kernel can load;
+2. copies `/lib/modules/<version>` **verbatim**;
+3. copies `/lib/firmware/` into `/lib/firmware/updates/`;
+4. writes `/etc/tarkin/kernel-release` and regenerates the manifest **from the
+   stick**, not from the host machine: the manifest therefore describes what
+   actually went onto the stick;
+5. calls `scripts/repair-boot.sh --kernel-only`, which re-signs the FIT image with
+   `--flags 0` and rewrites it, verifying the read-back.
 
-Aucune étape ne formate, ne repartitionne, ni n'écrit sur le disque interne. Les
-paquets installés et les fichiers de l'utilisateur sont conservés.
+No step formats, repartitions, or writes to the internal disk. Installed packages
+and the user's files are preserved.
 
-### 4.2 Vérification
+### 4.2 Verification
 
-Sur la clé, après redémarrage :
+On the stick, after rebooting:
 
 ```sh
 sudo bash scripts/kernel-sync.sh --verify
 ```
 
-Quatre contrôles, dans cet ordre :
+Four checks, in this order:
 
-1. le dossier de modules de la version du manifeste existe ;
-2. `uname -r` correspond à la version du manifeste ;
-3. les modules et micrologiciels **indispensables** sont présents (§2, §3) ;
-4. chaque fichier du manifeste est présent et son SHA-256 est identique.
+1. the modules directory for the manifest's version exists;
+2. `uname -r` matches the manifest's version;
+3. the **required** modules and firmware are present (§2, §3);
+4. every file in the manifest is present and its SHA-256 is identical.
 
-Code de sortie `0` si tout concorde, `1` sinon, avec la liste des différences.
+Exit code `0` if everything agrees, `1` otherwise, with the list of differences.
 
-Depuis ChromeOS, sur une clé non montée :
+From ChromeOS, on a stick that is not mounted:
 
 ```sh
 sudo bash scripts/kernel-sync.sh --verify --stick /dev/sdX
 ```
 
-La partition 2 est montée **en lecture seule** et démontée automatiquement.
+Partition 2 is mounted **read-only** and unmounted automatically.
 
-### 4.3 Reprise après une mise à jour qui casse la clé
+### 4.3 Recovery when an update breaks the stick
 
-Deux cas, deux gestes :
+Two cases, two actions:
 
-| Symptôme | Cause | Geste |
+| Symptom | Cause | Action |
 |---|---|---|
-| La clé démarre, mais pas de Wi-Fi / pas d'écran | modules plus à jour | `kernel-sync.sh --update` |
-| La clé refuse de démarrer (écran « missing OS ») | image FIT non re-signée, ou priorité perdue | `scripts/repair-boot.sh` |
+| The stick boots, but no Wi-Fi / no display | modules no longer match | `kernel-sync.sh --update` |
+| The stick refuses to boot ("missing OS" screen) | FIT image not re-signed, or priority lost | `scripts/repair-boot.sh` |
 
-`repair-boot.sh` refait la chaîne complète : re-signature du noyau qui tourne,
-copie des modules, `cgpt add -i 1 -S 1 -T 1 -P 15`, réactivation du démarrage USB.
-Il vérifie ensuite la relecture (`cmp` + `vbutil_kernel --verify`) : si la clé
-ment, il s'arrête au lieu de laisser une machine non démarrable.
+`repair-boot.sh` redoes the whole chain: it re-signs the running kernel, copies the
+modules, runs `cgpt add -i 1 -S 1 -T 1 -P 15`, and re-enables USB boot. It then
+verifies the read-back (`cmp` + `vbutil_kernel --verify`): if the stick lies, it
+stops rather than leaving an unbootable machine.
 
-## 5. Ce que ce mécanisme ne prouve pas
+## 5. What this mechanism does not prove
 
-Il rend le **contenu** identique et auditable. Il ne prouve pas que le noyau
-démarre sur le CM1406 : cette preuve ne peut venir que de la carte. Après chaque
-`--update`, la séquence obligatoire est :
+It makes the **content** identical and auditable. It does not prove that the kernel
+boots on the CM1406: that proof can only come from the board. After every
+`--update`, the mandatory sequence is:
 
-1. démarrer la clé (Ctrl+U), se connecter ;
-2. `sudo bash tests/test-hardware.sh --report /tmp/hw.json` ;
+1. boot the stick (Ctrl+U) and log in;
+2. `sudo bash tests/test-hardware.sh --report /tmp/hw.json`;
 3. `sudo bash scripts/kernel-sync.sh --verify`.
 
-Une mise à jour de noyau n'est **terminée** que lorsque ces trois étapes ont
-tourné sur la carte. Les résultats se conservent dans `/var/log/tarkin/` et le
-rapport JSON permet de comparer deux mises à jour.
+A kernel update is **finished** only once those three steps have run on the board.
+Results are kept in `/var/log/tarkin/` and the JSON report allows two updates to be
+compared.
 
-## 6. Piste mainline (documentée, non appliquée)
+## 6. Mainline direction (documented, not applied)
 
-Remplacer le noyau ChromeOS par un noyau principal est la seule voie vers
-l'accélération GPU (voir `docs/GRAPHICS.md`), et c'est aussi la seule qui
-détruirait le filet de sécurité actuel. L'état factuel :
+Replacing the ChromeOS kernel with a mainline kernel is the only route to GPU
+acceleration (see [GRAPHICS.md](GRAPHICS.md)), and it is also the only one that
+would remove the current safety net. The factual state:
 
-- l'arbre principal ne contient pas encore de `mt8189.dtsi` ni de compatible
-  `mediatek,mt8189` ; la série est en revue ;
-- la carte sœur MT8189 (« quigon », Lenovo IdeaPad Slim 3 Chromebook) tourne
-  `linux-next` d'après le fil ALSA UCM ; c'est la meilleure référence existante ;
-- sur MediaTek, depthcharge ne sait pas démarrer un binaire UEFI : il n'y a pas de
-  chemin MrChromebox. Un noyau mainline doit donc être empaqueté en image FIT et
-  signé avec les clés de développement, exactement comme le noyau ChromeOS ;
-- le retour arrière n'est possible que si la clé USB de secours (ChromeOS
-  récupération) est prête **avant** l'essai.
+- the mainline tree does not yet contain an `mt8189.dtsi` or a `mediatek,mt8189`
+  compatible; the series is under review;
+- the sibling MT8189 board ("quigon", Lenovo IdeaPad Slim 3 Chromebook) runs
+  `linux-next` according to the ALSA UCM thread; it is the best existing
+  reference;
+- on MediaTek, depthcharge cannot boot a UEFI binary: there is no MrChromebox
+  path. A mainline kernel must therefore be packaged as a FIT image and signed
+  with the developer keys, exactly like the ChromeOS kernel;
+- rollback is only possible if the backup USB stick (ChromeOS recovery) is ready
+  **before** the attempt.
 
-Conséquence pratique : un noyau mainline s'essaierait **sur la clé**, jamais sur
-le disque interne, et seulement après avoir vérifié la procédure de retour. Ce
-document ne fournit pas de recette, parce qu'aucune n'a été validée sur un CM1406.
+Practical consequence: a mainline kernel would be tried **on the stick**, never on
+the internal disk, and only after verifying the rollback procedure. This document
+provides no recipe, because none has been validated on a CM1406.
 
-## 7. Fichiers concernés
+## 7. Files involved
 
-| Fichier | Rôle |
+| File | Role |
 |---|---|
-| `scripts/lib-kernel.sh` | définitions partagées : modules requis, micrologiciels, manifeste |
+| `scripts/lib-modules.sh` | module and firmware layout, identity verification |
+| `scripts/lib-kernel.sh` | shared definitions: required modules, firmware, manifest |
 | `scripts/kernel-sync.sh` | `--manifest`, `--verify`, `--diff`, `--update` |
-| `scripts/repair-boot.sh` | re-signature complète ; `--kernel-only` pour `kernel-sync` |
-| `scripts/check-usb.sh` | diagnostic de la clé (`--full`) |
-| `tests/test-kernel.sh` | 10 tests hors ligne : déterminisme du manifeste, détection d'un fichier modifié, absence d'écriture sur le disque interne |
-| `tests/test-hardware.sh` | 14 contrôles physiques, dont `modules` et `firmware` |
+| `scripts/repair-boot.sh` | full re-signing; `--kernel-only` for `kernel-sync` |
+| `scripts/check-usb.sh` | stick diagnosis (`--full`) |
+| `tests/test-kernel.sh` | 10 offline tests: manifest determinism, detection of a modified file, no writes to the internal disk |
+| `tests/test-hardware.sh` | the on-board suite, including `modules` and `firmware` |

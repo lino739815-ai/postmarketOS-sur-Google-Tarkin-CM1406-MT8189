@@ -20,6 +20,10 @@ deviceinfo_manufacturer="ASUS"
 deviceinfo_codename="google-tarkin"
 deviceinfo_year="2025"
 deviceinfo_arch="aarch64"
+# The DT compatible string the kernel matches. pmbootstrap and any tool that
+# detects the board by device tree need this here, not only in the prose above.
+deviceinfo_compatible="google,tarkin"
+deviceinfo_soc="mediatek,mt8189"
 
 # Device related
 deviceinfo_chassis="convertible"

@@ -1,5 +1,12 @@
 # Report — phase 13: one command, and the installer does the rest
 
+> **Historical document.** This records what was decided and built during
+> phase 13. It is kept because the reasoning and the measurements are still
+> worth reading, but it is **not** the current state of the project and its
+> instructions may no longer work. For the current documentation start at
+> [../README.md](../README.md) and [INSTALL.md](INSTALL.md).
+
+
 Phase 13 had one job: make `sudo bash install/install-usb.sh` the entire
 instruction, and make it safe to type.
 
@@ -18,7 +25,7 @@ same claim, and only the first five can be made from here.
 
 | # | Claim | Status | Evidence |
 |---|-------|--------|----------|
-| 1 | **It builds** — the tree is consistent, scripts parse, the suite passes | **Verified**, every run | 22 suites, 409 tests, CI |
+| 1 | **It builds** — the tree is consistent, scripts parse, the suite passes | **Verified**, CI green | 22 suites, 409 tests; run 46982660917 |
 | 2 | **Kernel extraction works** — the running ChromeOS kernel partition is found and read | **Verified against a mock Chromebook** | Phase 12 suite + phase 13 e2e |
 | 3 | **Signing works** — a repacked blob is produced with the developer keys | **Verified in format, not in firmware trust** | Phase 11 verifier, vboot's own test data |
 | 4 | **FIT validation works** — a payload without the Tarkin DTB or an overlay is refused | **Verified** | 6 tests, including a validly-signed bad payload |
@@ -232,10 +239,77 @@ Covered, each with a positive control:
 7. `make-fit.py --no-board-dtb` left the board name in the FIT's description,
    so the fixture meant to prove the payload gate worked was proving it did not.
 
-The full suite is **22 suites, 409 tests, 405 passed, 0 failures, 4 skipped**. The skips are
-environmental and named: two need root to build an image, two need vboot's
-published test data, which this sandbox does not have. None of them hides a
-failure.
+The full suite is **22 suites, 409 tests**:
+
+| environment | passed | failed | skipped |
+|---|---|---|---|
+| root-capable | 405 | **0** | 4 |
+| unprivileged, no `sudo` | 353 | **0** | 56 |
+
+The four skips in the first row are environmental and named: two need root to
+build an image, two need vboot's published test data, which this sandbox does
+not have. In the second row the two Phase 13 suites skip entirely (37 + 14 + the
+one installer test in `test-scripts.sh`), because they run the installer under
+`sudo`; anything else that skips is the same root or test-data gap. **No skip is
+a pass, and no skip hides a failure** — a suite in which nothing ran exits 77,
+which `run-all.sh` reports as skipped.
+
+### What CI found that the local run could not
+
+The suite was green locally and red in CI for nine consecutive runs. The cause
+was not in the installer at all:
+
+**The end-to-end fixture hardcoded its kernel version.** `setup_machine` built
+`lib/modules/6.1.158+` — which is `uname -r` on the machine the fixture was
+written on. The preflight looks for `lib/modules/$(uname -r)`. On the runner
+that is `7.0.0-1020-azure`, so the preflight correctly reported
+
+```
+[FAIL] no .../lib/modules/7.0.0-1020-azure: the installer copies those to the
+       stick, and without them the system has no drivers at all
+```
+
+and stopped. It now derives the version from `uname` and asserts the directory
+it made.
+
+That one line produced a failure pattern that was genuinely misleading: **every
+test that needs the installer to make progress failed at the preflight, while
+every test that expects a refusal passed** — because a preflight failure *is* a
+refusal, so those tests were satisfied for the wrong reason. Eight failures,
+one cause, and it read as eight installer bugs.
+
+Finding it took longer than the fix, and the reason is worth recording. The
+Actions job log is served from an object store that this environment cannot
+reach, so the failure had to be reconstructed from annotations, and annotations
+are capped at about seven per step. Four attempts at annotating failed in the
+same way, each time keeping what I predicted was relevant and discarding the
+line that said why. What finally worked was making the *harness* report:
+
+* `run_install` tees the installer's output to a per-test file, so a failure can
+  quote what the installer actually said (`tee`, not a redirect, because the
+  interruption test watches the stream live; `PIPESTATUS`, not `$?`, because a
+  pipe reports `tee`);
+* each suite emits one `FAILURE|name|reason` line per failing test and one
+  `SAID|name|what the installer said` line, which fits an annotation;
+* `run-all.sh` brackets a failing suite and prints its full output in verbose
+  mode too, which it only did in compact mode.
+
+Two further harness defects came out of the same investigation, and both were
+the kind that hides results:
+
+* **`setup_machine`'s failure was discarded.** A test whose fixture could not be
+  built carried on and failed later, somewhere else. It is now `|| return 1`
+  everywhere, and an unbuildable kernel fixture stops the suite with the
+  builder's own error.
+* **`fail()` wrote to stdout, and the runner captured only stderr.** Every
+  annotation came out as `name -- ` with the reason missing. The reason had
+  always been there, one line above where it was needed.
+
+### The other thing CI caught
+
+`shellcheck` had been `|| true` — informational — and had drifted to a real
+error: `local` at top level in `scripts/build/assemble-usb-image.sh`. It is now
+a gate (`shellcheck -S error`), and the tree passes it clean.
 
 ### What the tests cannot show
 
@@ -295,9 +369,35 @@ test that fails if any script mentions `flashrom`, `gbb_set` or `wp_screen`.
   it is NVRAM, and it is performed after the confirmation.
 * The end-to-end suite cannot reach the package install or the password step,
   because this sandbox has no Alpine rootfs and no network. Those paths are
-  covered by `test-packages.sh` and phase 9's suites.
+  covered by `test-packages.sh` and phase 9's suites. The fixture stubs
+  `chroot`, so the step that would run `adduser` and `passwd` inside the stick
+  is recorded rather than executed.
+* **The suite is only as portable as its fixtures.** The one defect that kept CI
+  red for nine runs was a hardcoded kernel version in a test fixture — not in
+  the installer. Tests that run the real script still have to make assumptions
+  about the machine; when those assumptions are wrong, the tests report the
+  installer as broken. That is what happened here, and the mitigations are now
+  in place (derive, do not hardcode; assert the fixture; stop the suite when the
+  fixture cannot be built), but the class of failure remains possible.
 
-## H. The command
+## H. Verification, as performed
+
+```
+shellcheck 0.11.0  -S error -e SC1091,SC2034   scripts/ install/ tests/   clean
+bash -n            every *.sh in the tree                                  clean
+yaml               .github/workflows/build.yml                             valid
+run-all.sh         root-capable        405 passed, 0 failed, 4 skipped
+run-all.sh         unprivileged         353 passed, 0 failed, 56 skipped
+GitHub Actions     run 46982660917      success - all three jobs
+```
+
+The three jobs are *offline tests and static checks*, *rootfs (Alpine aarch64)*
+and *FIT and USB image*. The second and third had been skipped on every run
+before this one, because the first failed and they depend on it.
+
+---
+
+## I. The command
 
 ```
 sudo bash install/install-usb.sh

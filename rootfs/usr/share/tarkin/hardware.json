@@ -1,0 +1,537 @@
+{
+  "_comment": [
+    "Central, machine-readable inventory of the CM1406 hardware support.",
+    "This is the single source of truth the tests, the tooling and the",
+    "documentation are checked against: docs/HARDWARE-AUDIT.md explains it in",
+    "prose, tests/test-hardware-matrix.sh enforces it, and tarkin-hwinfo reads",
+    "it on the stick.",
+    "",
+    "The six states are cumulative and mean exactly this:",
+    "  compiled     - a driver for it exists in the kernel we boot",
+    "  integrated   - this repository configures and ships what it needs",
+    "  detected     - the kernel enumerated the device on the board",
+    "  initialised  - the driver bound and the device is usable",
+    "  on_hardware  - somebody ran a test against the physical machine",
+    "  functional   - the feature does what a user expects, end to end",
+    "",
+    "A state may only be claimed if its evidence string names HOW it was",
+    "established. 'assumed' is not evidence. Anything not measured on the",
+    "board stays at 'integrated' at best and is listed in unsupported[]."
+  ],
+  "board": {
+    "name": "Chromebook CM1406 (Detachable CM14)",
+    "codename": "google-tarkin",
+    "compatible": "google,tarkin",
+    "soc": "mediatek,mt8189",
+    "soc_name": "MediaTek Kompanio 540 (MT8189)",
+    "cpu": "2x Cortex-A78 + 6x Cortex-A55",
+    "ram": "8 GB LPDDR5X",
+    "storage": "eMMC mmcblk0 (never written by this project)",
+    "firmware": "coreboot + depthcharge",
+    "kernel": "6.6.147 (ChromiumOS), booted from the re-signed stock FIT",
+    "arch": "aarch64",
+    "manufacturer": "ASUS"
+  },
+  "features": [
+    {
+      "id": "cpu",
+      "name": "SoC clocks and frequency scaling",
+      "driver": "mtk-cpufreq, clk-mt8189, pinctrl-mt8189",
+      "in_kernel_6_6": "yes",
+      "firmware": [],
+      "dt_nodes": [
+        "/cpus/*/operating-points-v2"
+      ],
+      "userspace": [],
+      "states": {
+        "compiled": "drivers built into the ChromeOS kernel",
+        "integrated": "cmdline sets cpuidle.governor=teo",
+        "detected": "board boots on these clocks [ref]",
+        "initialised": "board boots [ref]",
+        "on_hardware": "boots on every stick [ref]",
+        "functional": null
+      },
+      "gap": "DVFS stepping and idle-state entry have never been read back on this board",
+      "proof": "cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq; cpupower info; 60s load with thermal_zone temps"
+    },
+    {
+      "id": "gpu",
+      "name": "Mali-G57 MC2",
+      "driver": "vendor KBase (/dev/mali0); panfrost would need mainline",
+      "in_kernel_6_6": "KBase only; CONFIG_DRM_PANFROST absent",
+      "firmware": [
+        "vendor KBase firmware, inside the ChromeOS kernel image"
+      ],
+      "dt_nodes": [
+        "/gpu@13000000"
+      ],
+      "userspace": [
+        "mesa-dri-gallium (software rasteriser)"
+      ],
+      "states": {
+        "compiled": "KBase is built into the ChromeOS kernel",
+        "integrated": "panfrost blacklisted; Mesa software path installed",
+        "detected": "GPU node present in the DT [src]",
+        "initialised": "KBase owns the GPU [ref]",
+        "on_hardware": "software rendering only [ref]",
+        "functional": null
+      },
+      "gap": "No DRM render node exists on this kernel, so Mesa cannot accelerate. The vendor blob is glibc-only and this rootfs is musl",
+      "proof": "ls /dev/dri (expect no renderD128); glxinfo -B; eglinfo",
+      "impossible": "acceleration cannot be reached on the ChromeOS kernel; needs mainline panfrost"
+    },
+    {
+      "id": "display",
+      "name": "eDP panel 1920x1200",
+      "driver": "mediatek DRM (edp-tx@11b70000, dp-tx@11b60000)",
+      "in_kernel_6_6": "yes",
+      "firmware": [],
+      "dt_nodes": [
+        "/edp-tx@11b70000",
+        "/dp-tx@11b60000"
+      ],
+      "userspace": [
+        "libdrm",
+        "mesa"
+      ],
+      "states": {
+        "compiled": "mediatek DRM is built in",
+        "integrated": "nothing needed: the DT inside the signed FIT selects the panel",
+        "detected": "EDID CSW:0x143f read [ref]",
+        "initialised": "KMS mode set, /dev/dri/card0 present [ref]",
+        "on_hardware": "panel lights up on every boot [ref]",
+        "functional": null
+      },
+      "gap": "brightness range and panel behaviour across a suspend cycle are unmeasured",
+      "proof": "tarkin-diag; brightnessctl get/set; screenshot before and after suspend"
+    },
+    {
+      "id": "backlight",
+      "name": "Panel backlight",
+      "driver": "pwm-bl on pwm@1100e000",
+      "in_kernel_6_6": "yes",
+      "firmware": [],
+      "dt_nodes": [
+        "/pwm@1100e000"
+      ],
+      "userspace": [
+        "brightnessctl"
+      ],
+      "states": {
+        "compiled": "built in",
+        "integrated": "brightnessctl installed",
+        "detected": "pwm-bl probe [ref]",
+        "initialised": "brightness writable [ref]",
+        "on_hardware": "[ref]",
+        "functional": null
+      },
+      "gap": "the usable brightness range has not been measured",
+      "proof": "brightnessctl set 10%/50%/100% and observe"
+    },
+    {
+      "id": "wifi",
+      "name": "Wi-Fi MT7925",
+      "driver": "mt7925e (PCIe 14c3:7925 behind 14c3:8189)",
+      "in_kernel_6_6": "yes",
+      "firmware": [
+        "mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin",
+        "mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin"
+      ],
+      "firmware_licence": "redistributable (linux-firmware, MediaTek licence); fetched at install time, not vendored",
+      "dt_nodes": [
+        "PCIe root complex (enumerated, not DT-described)"
+      ],
+      "userspace": [
+        "wpa_supplicant",
+        "dhcpcd"
+      ],
+      "states": {
+        "compiled": "mt7925e in the ChromeOS kernel",
+        "integrated": "firmware fetched to /lib/firmware/updates; wpa_supplicant config written by the installer",
+        "detected": "wlan0 enumerated [ref]",
+        "initialised": "associates and passes traffic [ref]",
+        "on_hardware": "[ref]",
+        "functional": "[ref]"
+      },
+      "gap": null,
+      "proof": "tarkin-diag; iw dev; ping through the gateway"
+    },
+    {
+      "id": "bluetooth",
+      "name": "Bluetooth MT7925 combo",
+      "driver": "btusb + btmtk (USB 13d3:3602, unconfirmed id)",
+      "in_kernel_6_6": "yes",
+      "firmware": [
+        "mediatek/mt7925/BT_RAM_CODE_MT7925_1_1_hdr.bin"
+      ],
+      "firmware_licence": "redistributable (linux-firmware)",
+      "dt_nodes": [],
+      "userspace": [
+        "bluez",
+        "bluez-btmgmt"
+      ],
+      "states": {
+        "compiled": "btusb and btmtk in the kernel",
+        "integrated": "bluez enabled, firmware fetched",
+        "detected": null,
+        "initialised": null,
+        "on_hardware": null,
+        "functional": null
+      },
+      "gap": "never brought up on this board; which btmtk variant 13d3:3602 needs is not established, and the USB id itself is second-hand",
+      "proof": "rfkill list; lsusb -t; hciconfig -a; bluetoothctl show"
+    },
+    {
+      "id": "audio-speaker",
+      "name": "Speakers (RT5650 class-D)",
+      "driver": "snd_soc_mt8189 + snd_soc_rt5650",
+      "in_kernel_6_6": "yes",
+      "firmware": [],
+      "dt_nodes": [
+        "/i2c@11b20000/audio-codec@1a",
+        "/sound"
+      ],
+      "userspace": [
+        "alsa-utils",
+        "alsa-ucm-conf",
+        "tarkin UCM profile"
+      ],
+      "states": {
+        "compiled": "in the kernel",
+        "integrated": "UCM profile shipped at /usr/share/alsa/ucm2/mt8189_rt5650",
+        "detected": "card mt8189_rt5650 registers [ref]",
+        "initialised": "PCM 0 plays [ref]",
+        "on_hardware": "plays in plain ALSA [ref]",
+        "functional": null
+      },
+      "gap": "the UCM profile routes no DPCM front end in a BootSequence, so PipeWire may fall back to pro-audio",
+      "proof": "speaker-test -c2 -twav; alsaucm -c mt8189_rt5650 list _devices"
+    },
+    {
+      "id": "audio-mic",
+      "name": "Internal DMIC and headset mic",
+      "driver": "snd_soc_mt8189 (PCM 2 DMIC, PCM 3 headset mic)",
+      "in_kernel_6_6": "yes",
+      "firmware": [],
+      "dt_nodes": [
+        "/sound"
+      ],
+      "userspace": [
+        "alsa-utils",
+        "tarkin UCM profile"
+      ],
+      "states": {
+        "compiled": "in the kernel",
+        "integrated": "UCM devices declared",
+        "detected": "[ref]",
+        "initialised": null,
+        "on_hardware": null,
+        "functional": null
+      },
+      "gap": "capture has never been recorded on the board",
+      "proof": "arecord -D hw:mt8189rt5650,2 /tmp/mic.wav, then aplay it back"
+    },
+    {
+      "id": "headphone",
+      "name": "Headset jack (output + mic)",
+      "driver": "GPIO 30 detect + IRQ on GPIO 4, read as an input device",
+      "in_kernel_6_6": "yes",
+      "firmware": [],
+      "dt_nodes": [
+        "/gpio-keys (headset-jack)"
+      ],
+      "userspace": [
+        "libexec/tarkin/audio-jack (evdev watcher)"
+      ],
+      "states": {
+        "compiled": "GPIO keys in the kernel",
+        "integrated": "evdev watcher + tarkin-audio-jack service",
+        "detected": "[ref]",
+        "initialised": null,
+        "on_hardware": null,
+        "functional": null
+      },
+      "gap": "insertion has never been observed on the board with this watcher; the HP volume control name is asserted, not read",
+      "proof": "plug a headset, watch tarkin-audio --watch, then speaker-test -D hw:mt8189rt5650,1"
+    },
+    {
+      "id": "touchpad",
+      "name": "Elan I2C-HID touchpad",
+      "driver": "i2c-hid -> hid-multitouch (hid-generic claims it first)",
+      "in_kernel_6_6": "yes",
+      "firmware": [],
+      "dt_nodes": [
+        "/i2c@11f30000/trackpad@15"
+      ],
+      "userspace": [
+        "i2c-hid",
+        "hid-multitouch",
+        "libinput quirk"
+      ],
+      "states": {
+        "compiled": "modules present",
+        "integrated": "modules-load.d + tarkin-touchpad rebind service + libinput AttrPressureRange=15:10",
+        "detected": "04F3:31C6 enumerated [ref]",
+        "initialised": "rebound to hid-multitouch [ref]",
+        "on_hardware": "pointer and two-finger scroll work [ref]",
+        "functional": "drag works once the pressure range quirk applies [ref]"
+      },
+      "gap": null,
+      "proof": "tarkin-touchpad --status; libinput list-devices | grep -A8 04F3"
+    },
+    {
+      "id": "keyboard",
+      "name": "Detachable keyboard",
+      "driver": "cros-ec-keyb",
+      "in_kernel_6_6": "yes",
+      "firmware": [],
+      "dt_nodes": [
+        "DT overlays tarkin-kb-cm1406, tarkin-ca-kb-*"
+      ],
+      "userspace": [
+        "console.env XKB_DEFAULT_LAYOUT"
+      ],
+      "states": {
+        "compiled": "in the kernel",
+        "integrated": "the FIT overlays are part of the signed stock image",
+        "detected": "keys report scancodes [ref]",
+        "initialised": "keymap applies [ref]",
+        "on_hardware": "[ref]",
+        "functional": "[ref]"
+      },
+      "gap": null,
+      "proof": "type at the console; localectl / the XKB layout in tarkin-diag"
+    },
+    {
+      "id": "kbd-backlight",
+      "name": "Keyboard backlight",
+      "driver": "cros_ec_led / cros_kbd_led_backlight",
+      "in_kernel_6_6": "yes",
+      "firmware": [],
+      "dt_nodes": [
+        "/spi@11010800/ec@0 (keyboard-backlight subnode)"
+      ],
+      "userspace": [
+        "tarkin-kbd-backlight service"
+      ],
+      "states": {
+        "compiled": "in the kernel",
+        "integrated": "service shipped",
+        "detected": "[ref]",
+        "initialised": null,
+        "on_hardware": null,
+        "functional": null
+      },
+      "gap": "the sysfs LED node has never been toggled on the board",
+      "proof": "ls /sys/class/leds; write to brightness; observe the keys"
+    },
+    {
+      "id": "battery",
+      "name": "Battery gauge",
+      "driver": "sbs-battery at I2C 0x0f",
+      "in_kernel_6_6": "yes",
+      "firmware": [],
+      "dt_nodes": [
+        "/i2c.../battery@0f (sbs-10-000f)"
+      ],
+      "userspace": [],
+      "states": {
+        "compiled": "in the kernel",
+        "integrated": "nothing to configure",
+        "detected": "[ref]",
+        "initialised": null,
+        "on_hardware": null,
+        "functional": null
+      },
+      "gap": "capacity and charge reporting have never been read on the board",
+      "proof": "cat /sys/class/power_supply/*/uevent"
+    },
+    {
+      "id": "charging",
+      "name": "Charging and USB-C roles",
+      "driver": "ucsi (on the EC), cros_ec_charger",
+      "in_kernel_6_6": "yes",
+      "firmware": [],
+      "dt_nodes": [
+        "/spi@11011800/ec@0",
+        "TCPC nodes"
+      ],
+      "userspace": [],
+      "states": {
+        "compiled": "in the kernel",
+        "integrated": "nothing to configure",
+        "detected": "[ref]",
+        "initialised": null,
+        "on_hardware": null,
+        "functional": null
+      },
+      "gap": "charge thresholds, role switching and PD negotiation are untested",
+      "proof": "unplug/replug, lsusb -t per port, cat /sys/class/typec/*/role"
+    },
+    {
+      "id": "usb-storage",
+      "name": "USB storage (the boot device)",
+      "driver": "xhci",
+      "in_kernel_6_6": "yes",
+      "firmware": [],
+      "dt_nodes": [
+        "/usb@11200000 etc."
+      ],
+      "userspace": [
+        "usb-storage in the initramfs-less boot"
+      ],
+      "states": {
+        "compiled": "in the kernel",
+        "integrated": "the whole project boots from this",
+        "detected": "[ref]",
+        "initialised": "[ref]",
+        "on_hardware": "the stick is the root filesystem [ref]",
+        "functional": "[ref]"
+      },
+      "gap": null,
+      "proof": "findmnt / shows the USB device"
+    },
+    {
+      "id": "hdmi",
+      "name": "HDMI / DisplayPort video out",
+      "driver": "mediatek DRM DP (dp-tx@11b60000)",
+      "in_kernel_6_6": "yes",
+      "firmware": [],
+      "dt_nodes": [
+        "/dp-tx@11b60000"
+      ],
+      "userspace": [
+        "libdrm"
+      ],
+      "states": {
+        "compiled": "in the kernel",
+        "integrated": "UCM HDMI/DP audio devices declared",
+        "detected": null,
+        "initialised": null,
+        "on_hardware": null,
+        "functional": null
+      },
+      "gap": "nothing has ever been plugged into the video output",
+      "proof": "plug a monitor; read /sys/class/drm/card0-DP-1/status"
+    },
+    {
+      "id": "suspend",
+      "name": "Suspend / resume",
+      "driver": "MT8189 power domains, cros_ec",
+      "in_kernel_6_6": "yes",
+      "firmware": [],
+      "dt_nodes": [
+        "/cros-ec",
+        "/psci"
+      ],
+      "userspace": [
+        "elogind (suspend deliberately disabled)"
+      ],
+      "states": {
+        "compiled": "in the kernel",
+        "integrated": "suspend disabled by 10-tarkin-no-suspend.conf; this is deliberate",
+        "detected": null,
+        "initialised": null,
+        "on_hardware": null,
+        "functional": null
+      },
+      "gap": "resume has never been verified; a machine that fails to resume is worse than one that stays awake, so suspend is off",
+      "proof": "echo mem > /sys/power/state, then verify the panel and the console log survive"
+    },
+    {
+      "id": "tpm",
+      "name": "TPM",
+      "driver": "tpm_tis_i2c at i2c@11d70000",
+      "in_kernel_6_6": "yes",
+      "firmware": [],
+      "dt_nodes": [
+        "/i2c@11d70000/tpm@50"
+      ],
+      "userspace": [],
+      "states": {
+        "compiled": "in the kernel",
+        "integrated": "tpm2-tss not installed, no consumer",
+        "detected": "[ref]",
+        "initialised": null,
+        "on_hardware": null,
+        "functional": null
+      },
+      "gap": "no userspace uses it; and note the ChromeOS LSM set is deliberately not enabled on our cmdline",
+      "proof": "ls /dev/tpm*; cat /sys/class/tpm/tpm0/tpm_version_major"
+    },
+    {
+      "id": "proximity",
+      "name": "Proximity sensor",
+      "driver": "i2c driver at i2c@11d72000",
+      "in_kernel_6_6": "yes",
+      "firmware": [],
+      "dt_nodes": [
+        "/i2c@11d72000/proximity@28"
+      ],
+      "userspace": [],
+      "states": {
+        "compiled": "in the kernel",
+        "integrated": "no consumer shipped",
+        "detected": "[ref]",
+        "initialised": null,
+        "on_hardware": null,
+        "functional": null
+      },
+      "gap": "no userspace reads it, and nothing on a laptop shell needs it",
+      "proof": "ls /sys/bus/iio/devices; read the raw channel"
+    },
+    {
+      "id": "thermal",
+      "name": "Thermal zones",
+      "driver": "mtk_thermal",
+      "in_kernel_6_6": "yes",
+      "firmware": [],
+      "dt_nodes": [
+        "/thermal-zones"
+      ],
+      "userspace": [],
+      "states": {
+        "compiled": "in the kernel",
+        "integrated": "nothing to configure",
+        "detected": null,
+        "initialised": null,
+        "on_hardware": null,
+        "functional": null
+      },
+      "gap": "no thermal zone has been read from generic userspace; throttling is unmeasured",
+      "proof": "cat /sys/class/thermal/thermal_zone*/temp under load"
+    }
+  ],
+  "unsupported": [
+    {
+      "id": "mesa-acceleration",
+      "name": "Mesa / OpenGL / Vulkan acceleration",
+      "why": "KBase offers /dev/mali0 and no DRM render node; Mesa does not speak KBase. Unreachable on the ChromeOS kernel, and the vendor blob is glibc-only on a musl rootfs",
+      "would_need": "a mainline MT8189 kernel with panfrost and a working eDP binding"
+    },
+    {
+      "id": "hw-video-decode",
+      "name": "Hardware video decode",
+      "why": "the MT8189 V4L2 stateless decoder is not wired into this userspace, and ChromeOS's stack is not reachable from a plain rootfs",
+      "would_need": "V4L2 stateless codec support plus a userspace decoder that uses it"
+    },
+    {
+      "id": "mainline-kernel",
+      "name": "Running a mainline kernel",
+      "why": "upstream has no MT8189 clock, pinctrl or arch support and our DTS does not compile against it",
+      "would_need": "upstreaming the MT8189 platform, which is a multi-month effort"
+    },
+    {
+      "id": "touchscreen",
+      "name": "Touchscreen",
+      "why": "the CM1406 has no touchscreen; this is a fact about the model, not a missing driver",
+      "would_need": "nothing: there is no device"
+    },
+    {
+      "id": "firmware-writes",
+      "name": "EC / GBB / write-protect changes",
+      "why": "this project never writes firmware, the GBB or the write-protect state; those are the user's and ChromeOS's business",
+      "would_need": "not a goal of this port"
+    }
+  ]
+}

@@ -1,5 +1,12 @@
 # Référence technique — postmarketOS sur ASUS CM1406 (google-tarkin)
 
+> **Document historique.** Ce document décrit un état passé du projet
+> (analyse, comparaison ou rapport de phase). Il est conservé parce que le
+> raisonnement et les mesures restent utiles, mais il **ne reflète pas** l'état
+> actuel du projet et ses instructions peuvent ne plus fonctionner. Pour la
+> documentation à jour, commencez par [../README.md](../README.md) et
+> [INSTALL.md](INSTALL.md).
+
 Ce document décrit ce que fait chaque pièce du projet, pourquoi ces choix, et ce
 qui est vérifié sur la machine. Il complète [../README.md](../README.md).
 

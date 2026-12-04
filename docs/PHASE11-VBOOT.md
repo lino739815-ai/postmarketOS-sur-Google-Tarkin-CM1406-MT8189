@@ -1,5 +1,11 @@
 # Phase 11 — what the kernel partition actually has to be
 
+> **Historical document.** This records what was decided and built during one
+> phase of the project. It is kept because the reasoning and the measurements
+> are still worth reading, but it is **not** the current state of the project
+> and its instructions may no longer work. For the current documentation start
+> at [../README.md](../README.md) and [INSTALL.md](INSTALL.md).
+
 This document exists because phase 9 and 10 were building an image around a
 kernel payload that the firmware would never have loaded, and the tests could
 not tell. It states the format, cites how it was established, and says plainly

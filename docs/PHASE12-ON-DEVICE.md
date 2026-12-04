@@ -1,5 +1,11 @@
 # Phase 12 — the installation runs on the Chromebook
 
+> **Historical document.** This records what was decided and built during one
+> phase of the project. It is kept because the reasoning and the measurements
+> are still worth reading, but it is **not** the current state of the project
+> and its instructions may no longer work. For the current documentation start
+> at [../README.md](../README.md) and [INSTALL.md](INSTALL.md).
+
 The procedure is stated for the user, in French, in
 [INSTALLATION-SANS-PC.md](INSTALLATION-SANS-PC.md). This document is the
 technical companion: what each script guarantees, what it refuses, and what has

@@ -1,72 +1,75 @@
-# Démarrage à deux noyaux : ChromeOS stable + mainline expérimental
+# Dual-kernel boot: stable ChromeOS + experimental mainline
 
-Objectif : pouvoir essayer un noyau mainline sur le CM1406 **sans jamais mettre en
-danger** le noyau ChromeOS qui fonctionne, et **sans toucher au firmware ni à
-l'eMMC interne**.
+Goal: be able to try a mainline kernel on the CM1406 **without ever endangering**
+the working ChromeOS kernel, and **without touching the firmware or the internal
+eMMC**.
+
+> This is an optional experiment. It is not what the project boots by default, no
+> mainline kernel has been proven bootable on a CM1406, and nothing here is
+> installed unless you pass `--kernel-slot` and then `kernel-select.sh --arm`.
 
 ---
 
-## 1. Ce qui est déjà vrai aujourd'hui
+## 1. What is already true today
 
-La clé Tarkin utilise le mécanisme natif de ChromeOS :
+The Tarkin stick uses ChromeOS's native mechanism:
 
-* partition **1** de type `kernel` (GUID `fe3a2a5d-4f32-41a7-b725-accc3285a309`),
-  image **FIT signée** avec les clés de développement, `--flags 0` ;
-* depthcharge ne démarre **que** des partitions de ce type, dont la signature
-  vérifie ;
-* `cgpt add -i 1 -S 1 -T 1 -P 15` marque la partition « successful », priorité 15.
+* partition **1** of type `kernel` (GUID `fe3a2a5d-4f32-41a7-b725-accc3285a309`),
+  a **signed FIT** image made with the developer keys, `--flags 0`;
+* depthcharge boots **only** partitions of that type whose signature verifies;
+* `cgpt add -i 1 -S 1 -T 1 -P 15` marks the partition "successful", priority 15.
 
-Rien de tout cela ne change. Le noyau ChromeOS reste le seul noyau de la clé, en
+None of this changes. The ChromeOS kernel remains the stick's primary kernel in
 position 1.
 
-## 2. La place pour un second noyau
+## 2. Room for a second kernel
 
-On ajoute une partition **3** de type `kernel`, 64 Mio, juste après le système de
-fichiers :
+A **third** partition of type `kernel`, 64 MiB, is added after the filesystem:
 
 ```
-p1  kernel  4 MiB   64 MiB   KERN-A    priorité 15, S=1 T=1   ← noyau ChromeOS (statu quo)
-p2  data    68 MiB  reste    PMOS      système de fichiers
-p3  kernel  fin-64M 64 MiB   KERN-EXP  priorité 4,  S=1 T=1    ← noyau expérimental
+p1  kernel  4 MiB    64 MiB   KERN-A    priority 15, S=1 T=1   <- ChromeOS kernel (status quo)
+p2  data    68 MiB   rest     PMOS      file system
+p3  kernel  end-64M  64 MiB   KERN-EXP  priority 4,  S=1 T=1   <- experimental kernel
 ```
 
-Réalisé à l'installation par `install/install-usb.sh --kernel-slot`, qui appelle `cgpt add`
-(autorisation explicite demandée, comme pour tout le reste).
+Created at install time by `install/install-usb.sh --kernel-slot`, which calls
+`cgpt add` (explicit permission is asked, as for everything else).
 
-**Pourquoi `-S 1 -T 1 -P 4` et non `-S 1 -T 1 -P 15` ?** Parce que c'est le
-mécanisme d'amorçage à usage unique de vboot :
+**Why priority 4 when parked, and not 15?** Because 15 is the stable kernel's, and
+the experimental slot must not compete with it except during a single armed
+attempt. The values live in [`kernel/mainline/lib-mainline.sh`](../kernel/mainline/lib-mainline.sh)
+and are the source of truth for this document:
 
-| Champ | Sens | Valeur choisie |
+| Constant | Value | Meaning |
 |---|---|---|
-| `-P` priorité | plus haute = essayée d'abord | **4** (< 15 du noyau ChromeOS… incohérent ? voir ci-dessous) |
-| `-T` tries | nombre d'essais restants | **1** |
-| `-S` successful | marquée bonne ? | **1** au départ, remise à `0` par vboot après l'essai |
+| `TARKIN_ML_PRIO_PARKED` | **4** | the slot's priority at rest: it is never tried |
+| `TARKIN_ML_PRIO_ARMED` | **15** | set by `--arm`, so the next boot tries it |
+| `TARKIN_ML_PRIO_STABLE_DURING_TEST` | **10** | the ChromeOS kernel, lowered while the test is armed |
+| `TARKIN_ML_TRIES` | **1** | one attempt; vboot decrements it |
 
-> **Correction importante, mesurée sur le terrain.** Sur une clé USB, depthcharge
-> n'essaie pas « la priorité la plus haute » comme sur un disque interne : il
-> démarre la partition **`kernel` la plus prioritaire de la clé**, et c'est le
-> noyau ChromeOS qui porte `P 15`. Pour que le noyau expérimental soit réellement
-> essayé, il faut donc **le mettre à `P 15` et redescendre le noyau ChromeOS à
-> `P 10`**, ce qui est exactement ce que fait `kernel-select.sh --arm` :
+> **Measured on real hardware by the sibling MT8189 port, and the reason the
+> priority matters.** On a USB stick, depthcharge does not simply try "the highest
+> priority" the way it does on internal storage: it boots the stick's highest
+> priority `kernel` partition. So to make the experimental kernel be tried at all,
+> `--arm` raises **it** to 15 and lowers the ChromeOS kernel to 10:
+>
+> ```
+> cgpt add -i 3 -S 1 -T 1 -P 15 /dev/sdX     # tried at the next boot
+> cgpt add -i 1 -S 1 -T 1 -P 10 /dev/sdX     # ChromeOS still bootable, just after
+> ```
 
-```
-cgpt add -i 3 -S 1 -T 1 -P 15 /dev/sdX     # essayé au prochain démarrage
-cgpt add -i 1 -S 1 -T 1 -P 10 /dev/sdX     # ChromeOS reste bootable, juste après
-```
+After **one** unsuccessful attempt, vboot decrements `-T`, the partition drops to
+zero tries, and the next boot returns to partition 1. `kernel-select.sh --restore`
+puts the original priorities back (1 → 15, 3 → 4) without erasing anything.
 
-Après **un** essai infructueux, vboot décrémente `-T`, la partition tombe à zéro et
-le démarrage suivant revient sur la 1. `kernel-select.sh --restore` remet les
-priorités d'origine (1 → 15, 3 → 4) sans rien effacer.
+The quigon port validated this mechanism on **MT8189** with exactly these fields
+("boot-once dry run passed, 2026-10-09"). We reuse it as-is, with the same rule:
+the experimental kernel is **never** marked "successful", so it cannot steal the
+boot permanently.
 
-Le portage quigon a validé ce mécanisme sur **MT8189** avec exactement ces champs
-(« boot-once dry run passed (2026-10-09) »). Nous le reprenons tel quel, avec la
-même règle : le noyau expérimental n'est **jamais** marqué « successful », donc il
-ne peut pas voler le démarrage de façon durable.
+## 3. Signature: not negotiable
 
-## 3. Signature : non négociable
-
-Un noyau mainline doit être empaqueté puis signé **exactement** comme celui de
-ChromeOS :
+A mainline kernel must be packaged and signed **exactly** like ChromeOS's:
 
 ```sh
 futility vbutil_kernel --repack kernel.bin \
@@ -75,91 +78,94 @@ futility vbutil_kernel --repack kernel.bin \
   --config cmdline --version 1 --flags 0
 ```
 
-* `--flags 0` : **jamais `0x1`**, qui fige la machine sur cet écran de démarrage ;
-* le FIT contient `Image` (compressé lz4) + **le DTB** + les DTBO ; la
-  configuration FIT doit annoncer un `compatible` que le firmware reconnaît
-  (`google,tarkin` pour nous — quigon utilise `google,obiwan`) ;
-* la taille compte : depthcharge décompresse dans un tampon de taille fixe. Le
-  noyau ChromeOS fait ~33 Mo décompressé ; il faut rester en dessous.
+* `--flags 0`: **never `0x1`**, which freezes this machine at the boot screen;
+* the FIT contains `Image` (lz4-compressed) + **the DTB** + the DTBOs; the FIT
+  configuration must announce a `compatible` the firmware recognises
+  (`google,tarkin` for us — quigon uses `google,obiwan`);
+* size matters: depthcharge decompresses into a fixed-size buffer. The ChromeOS
+  kernel is about 33 MiB decompressed; stay below that.
 
-`kernel/mainline/package-fit.sh` construit ce FIT à partir d'un `Image` et d'un
-`.dtb`, avec une configuration dont le `compatible` est **paramétré** et vérifié
-(`compatible = "google,tarkin", "mediatek,mt8189"`), et refuse de produire un FIT
-dont le DTB ne contient pas `google,tarkin`.
+`kernel/mainline/scripts/package-fit.sh` builds this FIT from an `Image` and a `.dtb`, with
+a configuration whose `compatible` is **parameterised** and checked
+(`compatible = "google,tarkin", "mediatek,mt8189"`), and refuses to produce a FIT
+whose DTB does not contain `google,tarkin`.
 
-## 4. Ligne de commande
+## 4. Command line
 
-Celle du noyau de test diffère de celle du système installé — c'est voulu :
+The test kernel's command line differs from the installed system's — deliberately:
 
 ```
 console=tty0 loglevel=7 panic=5 mtk_wdt.start_timeout=31 \
 clk_ignore_unused pd_ignore_unused regulator_ignore_unused \
-irqchip.gicv3_pseudo_nmi=1 root=/dev/disk/by-partuuid/<uuid de p2> rootwait rw
+irqchip.gicv3_pseudo_nmi=1 root=/dev/disk/by-partuuid/<p2 uuid> rootwait rw
 ```
 
-* `panic=5` : un plantage redémarre au lieu de figer (le noyau ChromeOS, lui, n'a
-  pas de `panic=` — c'est un piège connu du portage quigon) ;
-* `mtk_wdt.start_timeout=31` : le watchdog est armé tôt, donc un gel avant
-  l'userspace provoque un reset propre, qui consomme l'unique essai et rend la main
-  au noyau ChromeOS ;
-* les trois `*_ignore_unused` : sans eux, le noyau coupe des horloges que le
-  firmware a laissées actives et le SoC se fige (leçon quigon) ;
-* la racine est désignée **par UUID de partition**, pas par `PARTNROFF` : le noyau
-  expérimental n'est pas dans la même position que le noyau ChromeOS.
+* `panic=5`: a crash reboots instead of hanging (the ChromeOS kernel has no
+  `panic=` — a known trap from the quigon port);
+* `mtk_wdt.start_timeout=31`: the watchdog is armed early, so a freeze before
+  userspace causes a clean reset, which consumes the single attempt and hands
+  control back to the ChromeOS kernel;
+* the three `*_ignore_unused`: without them the kernel gates clocks the firmware
+  left running and the SoC freezes (a quigon lesson);
+* the root is named **by partition UUID**, not by `PARTNROFF`: the experimental
+  kernel is not in the same position as the ChromeOS one.
 
-## 5. Le journal, quand il n'y a pas d'écran
+## 5. The log, when there is no screen
 
-Un noyau expérimental qui échoue n'affiche souvent rien. Deux filets :
+An experimental kernel that fails often displays nothing. Two safety nets:
 
-1. **pstore/ramoops** : depthcharge décrit une région `reserved-memory/ramoops`
-   dans le DT qu'il transmet, à *n'importe quel* noyau. Avec
-   `CONFIG_PSTORE_RAM=y`, le journal du noyau expérimental est lisible **après** le
-   retour sur le système stable, dans `/sys/fs/pstore/`. C'est le mécanisme que
-   quigon utilise, et il fonctionne sur MT8189.
-2. **L'écran** si l'affichage est déjà porté (étape 3 de `docs/KERNEL-MAINLINE.md`).
+1. **pstore/ramoops**: depthcharge describes a `reserved-memory/ramoops` region in
+   the DT it passes to *any* kernel. With `CONFIG_PSTORE_RAM=y`, the experimental
+   kernel's log is readable **after** returning to the stable system, in
+   `/sys/fs/pstore/`. This is the mechanism quigon uses, and it works on MT8189.
+2. **The screen**, if display support is already ported (step 3 of
+   [KERNEL-MAINLINE.md](KERNEL-MAINLINE.md)).
 
-`scripts/kernel-select.sh --log` lit et vide `/sys/fs/pstore`.
+`scripts/kernel-select.sh --log` reads and clears `/sys/fs/pstore`.
 
-## 6. Ce qui n'est jamais touché
+## 6. What is never touched
 
-| Élément | Statut |
+| Item | Status |
 |---|---|
-| firmware (RO/GBB, mode développeur) | **jamais** modifié ; seul `crossystem dev_boot_usb=1` est déjà posé par l'installeur |
-| eMMC interne / ChromeOS | **jamais** écrit ; `kernel-select.sh` refuse tout disque non-USB |
-| partition 1 (noyau ChromeOS) | jamais réécrite ; seules ses priorités GPT changent, et `--restore` les remet |
-| partition 2 (système) | jamais écrite par `kernel-select.sh` |
+| firmware (RO/GBB, developer mode) | **never** modified; the only thing already set is `crossystem dev_boot_usb=1`, by the installer |
+| internal eMMC / ChromeOS | **never** written; `kernel-select.sh` refuses any non-USB disk |
+| partition 1 (ChromeOS kernel) | never rewritten; only its GPT priorities change, and `--restore` puts them back |
+| partition 2 (system) | never written by `kernel-select.sh` |
 
-## 7. Procédure pour la carte
+## 7. Procedure on the board
 
 ```sh
-# une fois, à l'installation
-sudo bash install/install-usb.sh --kernel-slot   # crée p3 (64 Mio), rien d'autre
+# once, at install time
+sudo bash install/install-usb.sh --kernel-slot   # creates p3 (64 MiB), nothing else
 
-# à chaque essai
+# on each attempt
 sudo bash scripts/kernel-select.sh --status
-sudo bash scripts/kernel-select.sh --install /chemin/vers/image.fit
+sudo bash scripts/kernel-select.sh --install /path/to/image.fit
 sudo bash scripts/kernel-select.sh --arm      # p3 P15/T1, p1 P10
-sudo reboot                                    # Ctrl+U, le noyau expérimental est essayé une fois
+sudo reboot                                    # Ctrl+U; the experimental kernel is tried once
 
-# si ça démarre : on note, puis on revient volontairement
+# if it boots: note it down, then return deliberately
 sudo bash scripts/kernel-select.sh --restore
 
-# si ça ne démarre pas : rien à faire, deux redémarrages suffisent
-# (vboot épuise l'essai, ChromeOS reprend), puis :
+# if it does not boot: do nothing, two reboots are enough
+# (vboot exhausts the attempt, ChromeOS takes over), then:
 sudo bash scripts/kernel-select.sh --status
-sudo bash scripts/kernel-select.sh --log       # pstore du dernier essai
+sudo bash scripts/kernel-select.sh --log       # pstore of the last attempt
 
-# abandon définitif
-sudo bash scripts/kernel-select.sh --remove    # p3 supprimée, p1 restaurée
+# abandon for good
+sudo bash scripts/kernel-select.sh --remove    # p3 deleted, p1 restored
 ```
 
-`--status` affiche, pour chaque partition `kernel` de la clé : index, taille,
-priorité, essais, drapeau « successful », et le `compatible` lu dans le FIT quand
-`dtc`/`fdtget` est disponible.
+`--status` shows, for every `kernel` partition on the stick: index, size,
+priority, tries, the "successful" flag, and the `compatible` read from the FIT when
+`dtc`/`fdtget` is available.
 
 ## 8. Sources
 
-* Mécanisme boot-once / priorité / tries validé sur MT8189 : notes quigon, § « Stage 0
-  progress » — https://github.com/zoan37/lenovo-slim3-chromebook-omarchy/blob/main/notes/mainline-20261009.md
-* Empaquetage FIT et configuration `compatible` : `scripts/mainline-pack.sh` de quigon.
-* Spécification des champs GPT ChromeOS (`-S`, `-T`, `-P`) : `cgpt(1)`, vboot_reference.
+* Boot-once / priority / tries mechanism validated on MT8189: quigon notes,
+  "Stage 0 progress" —
+  <https://github.com/zoan37/lenovo-slim3-chromebook-omarchy/blob/main/notes/mainline-20261009.md>
+* FIT packaging and the `compatible` configuration: quigon's own `mainline-pack.sh`
+  (in that repository, not this one); our equivalent is
+  `kernel/mainline/scripts/package-fit.sh`.
+* ChromeOS GPT field specification (`-S`, `-T`, `-P`): `cgpt(1)`, vboot_reference.

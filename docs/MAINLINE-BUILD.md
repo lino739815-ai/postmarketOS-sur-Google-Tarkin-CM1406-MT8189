@@ -10,12 +10,12 @@
 
 | Script | Rôle | Échoue quand |
 |---|---|---|
-| `scripts/mainline-fetch.sh` | clone la base épinglée, télécharge les séries, hache tout | la version de la base n'est pas celle annoncée ; git.kernel.org injoignable |
-| `scripts/mainline-patch.sh` | applique la pile dans l'ordre de `patches/ORDER.md` | hash ≠ provenance ; rupture de chaîne ; hunk interdit |
-| `scripts/mainline-config.sh` | `defconfig` + fragment, puis vérification | `flex`/`bison` absents ; symbole requis absent |
-| `scripts/mainline-dts-install.sh` | copie le DTS Tarkin dans l'arbre et l'ajoute au Makefile | le DTS local a été modifié après installation (refus de supprimer) |
-| `scripts/mainline-build.sh` | `Image` + `dtbs`, journal complet | config incomplète ; erreur de compilation (cause citée) ; artefact absent malgré un rc 0 |
-| `scripts/mainline-check.sh` | accepte ou rejette la chaîne et les artefacts | un artefact n'est pas ce qu'il prétend être |
+| `kernel/mainline/scripts/mainline-fetch.sh` | clone la base épinglée, télécharge les séries, hache tout | la version de la base n'est pas celle annoncée ; git.kernel.org injoignable |
+| `kernel/mainline/scripts/mainline-patch.sh` | applique la pile dans l'ordre de `patches/ORDER.md` | hash ≠ provenance ; rupture de chaîne ; hunk interdit |
+| `kernel/mainline/scripts/mainline-config.sh` | `defconfig` + fragment, puis vérification | `flex`/`bison` absents ; symbole requis absent |
+| `kernel/mainline/scripts/mainline-dts-install.sh` | copie le DTS Tarkin dans l'arbre et l'ajoute au Makefile | le DTS local a été modifié après installation (refus de supprimer) |
+| `kernel/mainline/scripts/mainline-build.sh` | `Image` + `dtbs`, journal complet | config incomplète ; erreur de compilation (cause citée) ; artefact absent malgré un rc 0 |
+| `kernel/mainline/scripts/mainline-check.sh` | accepte ou rejette la chaîne et les artefacts | un artefact n'est pas ce qu'il prétend être |
 
 Le parcours nominal :
 

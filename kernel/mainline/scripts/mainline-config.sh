@@ -118,7 +118,7 @@ cmd_prepare() {
 
 cmd_verify() {
   [[ -f "$CONFIG" ]] || die "no .config at $CONFIG (run --prepare)"
-  local missing=0 sym want got
+  local incomplete=0 sym want got
   say "verifying $CONFIG"
   while read -r want; do
     [[ -n "$want" ]] || continue
@@ -128,11 +128,11 @@ cmd_verify() {
     else
       got="$(grep -E "^${sym}=|^# ${sym} is not set" "$CONFIG" | head -1)"
       info "[!!] $want (found: ${got:-nothing})"
-      missing=1
+      incomplete=1
     fi
   done <<<"$REQUIRED"
   echo
-  if (( missing )); then
+  if (( incomplete )); then
     info "configuration INCOMPLETE: the experiment would build a kernel missing"
     info "the drivers it exists to test. Nothing will be claimed from it."
     return 1

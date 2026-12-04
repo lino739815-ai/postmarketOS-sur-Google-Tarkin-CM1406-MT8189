@@ -1,5 +1,12 @@
 # Rapport de phase 2 — validation matérielle et amélioration du portage
 
+> **Historical document.** This records what was decided and built during
+> phase 2. It is kept because the reasoning and the measurements are still
+> worth reading, but it is **not** the current state of the project and its
+> instructions may no longer work. For the current documentation start at
+> [../README.md](../README.md) and [INSTALL.md](INSTALL.md).
+
+
 **Version 1.01** — suite de la phase 1 (`f0214e5`), qui reste intacte : aucun
 correctif de phase 1 n'a été annulé, seulement corrigé quand sa justification
 était fausse (cas du GPU, voir §1).

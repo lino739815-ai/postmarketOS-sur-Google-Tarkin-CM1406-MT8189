@@ -86,8 +86,70 @@ show() {
 		amixer -c "$idx" scontrols 2>/dev/null | head -25 | sed 's/^/   /'
 	fi
 	echo
+	echo "== PCM front ends"
+	check_pcms "$idx"
+	echo
 	echo "Useful: sudo tarkin-audio --test | --mic-test | --volume 60 | --watch"
 	return 0
+}
+
+check_pcms() {
+	# The DPCM front ends are the least proven part of this card: the UCM profile
+	# routes the mixer but opens no front end in a BootSequence, and that is what
+	# makes PipeWire fall back to a pro-audio profile. Rather than assert either
+	# way, try each one and say what happened.
+	#
+	# "opens" means a null stream was accepted. That is weaker than "audio
+	# reaches the speaker" and is worded that way on purpose.
+	card="$1"
+	# TARKIN_PCM_FILE lets the offline tests point this at a fixture.
+	pcm="${TARKIN_PCM_FILE:-/proc/asound/pcm}"
+	[ -r "$pcm" ] || { echo "   $pcm unreadable"; return 1; }
+	pb_ok=0; pb_all=0; cap_ok=0; cap_all=0
+	while IFS= read -r line; do
+		# lines look like "00-00: I2S0 Playback :  : playback 1"
+		case "$line" in
+			"$(printf '%02d' "$card")-"*) ;;
+			*) continue ;;
+		esac
+		num="${line%%: *}"
+		desc="${line#*: }"; desc="${desc%% : *}"
+		devnum="${num##*-}"
+		# /proc/asound/pcm zero-pads it ("02"); hw:0,02 is not what aplay wants.
+		# Strip the padding without $((10#...)), which dash does not support.
+		case "$devnum" in
+			0*) devnum="${devnum#0}" ;;
+		esac
+		[ -n "$devnum" ] || devnum=0
+		case "$line" in
+			*" playback "*) kind=playback ;;
+			*" capture "*)  kind=capture ;;
+			*) continue ;;
+		esac
+		if [ "$kind" = playback ]; then
+			pb_all=$((pb_all + 1))
+			if timeout 3 aplay -q -D "hw:$card,$devnum" -d1 /dev/zero >/dev/null 2>&1; then
+				pb_ok=$((pb_ok + 1)); state="opens"
+			else
+				state="REFUSED"
+			fi
+		else
+			cap_all=$((cap_all + 1))
+			if timeout 3 arecord -q -D "hw:$card,$devnum" -d1 /dev/zero >/dev/null 2>&1; then
+				cap_ok=$((cap_ok + 1)); state="opens"
+			else
+				state="REFUSED"
+			fi
+		fi
+		printf '   %-6s %-26s %-8s %s\n' "$num" "$desc" "$kind" "$state"
+	done < "$pcm"
+	echo "   playback front ends open: $pb_ok/$pb_all; capture: $cap_ok/$cap_all"
+	if [ "$pb_all" -gt 0 ] && [ "$pb_ok" -lt "$pb_all" ]; then
+		echo "   A refused front end is the DPCM routing gap of docs/AUDIO.md section 4:"
+		echo "   PipeWire opens every PCM to probe, so it may fall back to pro-audio."
+		echo "   Plain ALSA (aplay -D hw:mt8189rt5650,N) still works."
+	fi
+	[ "$pb_all" -gt 0 ]
 }
 
 enable_profile() {

@@ -1,5 +1,11 @@
 # Phase 12 — audit of the reference implementation, and what we took from it
 
+> **Historical document.** This records what was decided and built during one
+> phase of the project. It is kept because the reasoning and the measurements
+> are still worth reading, but it is **not** the current state of the project
+> and its instructions may no longer work. For the current documentation start
+> at [../README.md](../README.md) and [INSTALL.md](INSTALL.md).
+
 Reference: `codebutnotnerd/boot-arch-linux-on-CM1406-asus-without-using-ssh`
 at commit `f2dbc48` ("Update supported board name in README").
 All line numbers below are from that commit. Nothing here is inferred from a

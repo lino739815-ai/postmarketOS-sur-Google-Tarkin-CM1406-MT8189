@@ -1,5 +1,11 @@
 # Phase 7 — USB layout: partitions, signatures, boot flags, rollback
 
+> **Historical document.** This records what was decided and built during one
+> phase of the project. It is kept because the reasoning and the measurements
+> are still worth reading, but it is **not** the current state of the project
+> and its instructions may no longer work. For the current documentation start
+> at [../README.md](../README.md) and [INSTALL.md](INSTALL.md).
+
 How the stick is organised so that the **internal storage is never touched**,
 the **boot components are separate from the rootfs**, the rootfs can be replaced
 **without re-signing the kernel**, and nothing is ever written to a USB device

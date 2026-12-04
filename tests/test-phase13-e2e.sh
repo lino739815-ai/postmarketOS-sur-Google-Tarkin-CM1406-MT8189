@@ -30,10 +30,15 @@ ROOT="$(cd "$HERE/.." && pwd)"
 TMP="$(mktemp -d)"
 cleanup_all() {
   [[ -z "${STICK_MADE:-}" ]] || sudo -n rm -f /dev/sda 2>/dev/null || true
-  sudo -n rm -f /dev/mmcblk0p2 /dev/sda2 2>/dev/null || true
+  sudo -n rm -f /dev/mmcblk0p2 /dev/sda1 /dev/sda2 /dev/sda3 2>/dev/null || true
   sudo -n rm -rf "$TMP" 2>/dev/null || rm -rf "$TMP"
 }
+# An EXIT trap alone does not fire when the shell is killed by a signal, which is
+# how a timed-out CI job ends. That left /dev/sda1 pointing into a deleted temp
+# directory, and a later, unrelated suite then failed on a device it never made.
+cleanup_signal() { cleanup_all; exit 130; }
 trap cleanup_all EXIT
+trap cleanup_signal INT TERM HUP
 STICK_MADE=""
 SKIP_ALL=0
 
@@ -45,19 +50,52 @@ SKIP_ALL=0
 INSTALLER="$ROOT/install/install-usb.sh"
 MOCK="$HERE/tools/mockchrome"
 
-PASS=0; FAIL=0
+PASS=0; FAIL=0; SKIPPED=0
+SKIP_ALL=0
+SKIP_REASON=""
 t_run() {
   local name="$1"; shift
-  if (( SKIP_ALL )); then printf '  %-56s SKIPPED (cannot write /dev)\n' "$name"; return 0; fi
+  if (( SKIP_ALL )); then
+    SKIPPED=$((SKIPPED + 1))
+    printf '  %-56s SKIPPED (%s)\n' "$name" "${SKIP_REASON:-cannot write /dev}"
+    return 0
+  fi
   # Every test gets its own stick file: a leftover from the previous test is
   # how a suite starts passing on what the last one wrote.
   sudo -n rm -f /dev/sda 2>/dev/null || true
   rm -f "$TMP/.failed"
-  if "$@" 2>"$TMP/err" && [[ ! -e "$TMP/.failed" ]]; then
+  # What the installer says, kept separately: a test captures it with $(...),
+  # so it never reaches this file's stdout and a failure would report only the
+  # assertion, never the installer's own reason.
+  LAST_INSTALL_OUT="$TMP/last.out"
+  : > "$LAST_INSTALL_OUT"
+  export LAST_INSTALL_OUT
+  # Both streams: fail() prints its reason to stdout, and stderr carries the
+  # errors from the commands a test runs. Capturing only stderr gave an empty
+  # reason for every failure, which is a diagnosis with the diagnosis removed.
+  if "$@" >"$TMP/err" 2>&1 && [[ ! -e "$TMP/.failed" ]]; then
     PASS=$((PASS + 1)); printf '  %-56s ok\n' "$name"
+  elif (( SKIP_ALL )); then
+    # The fixture could not be built (no writable /dev, no space, no sudo), so
+    # this test never ran. Reporting it as a failure would be blaming the
+    # installer for the machine, and reporting it as a pass would be inventing
+    # evidence. It is neither.
+    SKIPPED=$((SKIPPED + 1))
+    printf '  %-56s SKIPPED (%s)\n' "$name" "${SKIP_REASON:-fixture unavailable}"
   else
     FAIL=$((FAIL + 1)); printf '  %-56s FAILED\n' "$name"
     sed 's/^/      /' "$TMP/err" | head -20
+    # One compact line per failure, for a CI annotation: the name and the first
+    # line of the reason. A CI annotation budget is small, and a raw dump of the
+    # failing block spends it on passing tests.
+    printf 'FAILURE|%s|%s\n' "$name" \
+      "$(tr '\n' ' ' < "$TMP/err" | cut -c1-300)"
+    # What the installer said before it gave up. The reason a test failed is
+    # usually "the installer refused for a different reason than expected", and
+    # that reason is in the installer's own first line, not in the assertion.
+    printf 'SAID|%s|%s\n' "$name" \
+      "$(grep -E '^\[-\]|^! |^Error on line|^  \[FAIL\]|^  \[warn\]' "$TMP/last.out" 2>/dev/null \
+           | head -6 | tr '\n' ' ' | cut -c1-600)"
   fi
 }
 fail() { echo "$*"; : > "$TMP/.failed"; return 1; }
@@ -100,6 +138,7 @@ setup_machine() {
   # writes anything, and a 0-byte fixture would be rejected as too small.
   if ! truncate -s 16000000000 "$W/stick/sda" 2>/dev/null; then
     fail "fixture: could not create the stick file (no space?)"
+    SKIP_REASON="no space for a 16 GB sparse stick file"
     SKIP_ALL=1
     return 0
   fi
@@ -107,8 +146,17 @@ setup_machine() {
   # makes the installer refuse with "too small", and a test would then "pass"
   # while exercising nothing.
   [[ "$(stat -c %s "$W/stick/sda")" == 16000000000 ]] \
-    || { fail "fixture: the stick file is $(stat -c %s "$W/stick/sda" 2>&1) bytes, not 16 GB"; SKIP_ALL=1; return 0; }
+    || { fail "fixture: the stick file is $(stat -c %s "$W/stick/sda" 2>&1) bytes, not 16 GB"
+         SKIP_REASON="the 16 GB stick file is the wrong size"; SKIP_ALL=1; return 0; }
+  # A runner without passwordless sudo, or with a read-only /dev, cannot host
+  # this fixture at all. Say which, so a skipped suite is diagnosable.
+  if ! sudo -n true 2>/dev/null; then
+    SKIP_REASON="no passwordless sudo"
+    SKIP_ALL=1
+    return 0
+  fi
   if ! sudo -n ln -sf "$W/stick/sda" /dev/sda 2>/dev/null; then
+    SKIP_REASON="cannot write /dev/sda"
     SKIP_ALL=1
     return 0
   fi
@@ -117,8 +165,20 @@ setup_machine() {
   # The running system's module and firmware trees, as fixtures. A CM1406 has
   # /lib/modules/6.6.147 and a populated /lib/firmware; this sandbox has neither,
   # and the installer legitimately refuses to build a stick without drivers.
-  mkdir -p "$W/lib/modules/6.1.158+/kernel/drivers/net" "$W/lib/firmware/mediatek"
-  printf 'fake module\0' > "$W/lib/modules/6.1.158+/kernel/drivers/net/fake.ko"
+  # The version must be THE RUNNING ONE, not a literal. This fixture used to
+  # hardcode 6.1.158+ -- the version of the machine it was written on -- so it
+  # passed there and failed everywhere else: on the CI runner (7.0.0-1020-azure)
+  # the preflight looked for lib/modules/$(uname -r), found nothing, and every
+  # test that needed the installer to make progress failed on a missing fixture
+  # while every test that expected a refusal passed for the wrong reason.
+  KVER="$(uname -r)"
+  [[ -n "$KVER" ]] || { fail "fixture: cannot determine the running kernel version"; SKIP_ALL=1; return 1; }
+  mkdir -p "$W/lib/modules/$KVER/kernel/drivers/net" "$W/lib/firmware/mediatek"
+  printf 'fake module\0' > "$W/lib/modules/$KVER/kernel/drivers/net/fake.ko"
+  # Assert it, rather than trusting the mkdir: a fixture that silently makes the
+  # wrong directory is how the hardcoded version survived this long.
+  [[ -d "$W/lib/modules/$KVER" ]] \
+    || { fail "fixture: lib/modules/$KVER was not created"; SKIP_ALL=1; return 1; }
   printf 'fake firmware' > "$W/lib/firmware/mediatek/fake.bin"
 
   mkdir -p "$W/dt"
@@ -131,8 +191,15 @@ setup_machine() {
   # signed it, so the installer's own verification succeeds for the right
   # reason rather than because verification was skipped.
   rm -rf "$W/keys"
+  # A fixture that cannot be built must stop the suite, not quietly leave the
+  # tests to run against a missing kernel. That is what happened in CI: every
+  # test that expects the installer to make progress failed at the kernel stage,
+  # while every test that expects a REFUSAL passed for the wrong reason, and the
+  # suite looked like eight installer bugs instead of one missing fixture.
   make_signed_stock "$W/kern.bin" "$W/keys" "$W/mksigned.log" \
-    || { echo "fixture: could not build the signed kernel"; return 1; }
+    || { SKIP_REASON="the signed-kernel fixture could not be built: $(tail -4 "$W/mksigned.log" 2>/dev/null | tr '\n' ' ')"
+         fail "fixture: could not build the signed kernel: $(tail -4 "$W/mksigned.log" 2>/dev/null)"
+         SKIP_ALL=1; return 1; }
   # The kernel partition lives at the path a CM1406 uses for it. A symlink, not
   # a copy: the installer reads it once and the fixture must not be duplicated
   # (a stale copy is how a test passes on the previous test's data).
@@ -303,7 +370,11 @@ run_install() {
     CONFIRM_ERASE=/dev/sda ALLOW_NO_WIFI=1 ALLOW_NO_PKGS=1 \
     TARKIN_PASSWORD_FILE="$W/pw" \
     PMOS_ARCHIVE="$W/alpine.tar.gz" \
-    bash "$INSTALLER" "$@" 2>&1
+    bash "$INSTALLER" "$@" 2>&1 | tee "${LAST_INSTALL_OUT:-/dev/null}"
+  # tee, not a redirect: the interruption test watches the output WHILE the
+  # installer runs, so the stream has to be live. PIPESTATUS rather than $?,
+  # because a pipe reports the last command's status and tee always succeeds.
+  return "${PIPESTATUS[0]}"
 }
 
 # wrote_stick: did anything touch the stick? Every command in the recorder is a
@@ -341,7 +412,7 @@ set_kernel_body() {
 # These run against the real recovery library through the installer's own
 # stage 4. Each is a separate failure mode the user can hit on the machine.
 test_extraction_failure_stops_before_the_write() {
-  setup_machine
+  setup_machine || return 1
   # rootdev reports a root partition whose kernel partition does not exist: the
   # extract fails, which is exactly what happens on a Chromebook whose kernel
   # partition layout is not what we expect.
@@ -370,7 +441,7 @@ test_fit_without_the_tarkin_dtb_is_refused() {
   # the format is fine, the repack succeeds; the stick would boot to a black
   # screen. This is the case the payload gate exists for, and nothing before it
   # catches it.
-  setup_machine
+  setup_machine || return 1
   set_kernel_body no-dtb || return 1
   local out rc
   out="$(run_install /dev/sda)"; rc=$?
@@ -386,7 +457,7 @@ test_fit_without_the_tarkin_dtb_is_refused() {
 test_a_bare_image_is_refused_before_the_write() {
   # The other shape of "wrong payload": a signed blob whose body is a bare arm64
   # Image rather than a FIT. It cannot boot this board either.
-  setup_machine
+  setup_machine || return 1
   set_kernel_body bare || return 1
   local out rc
   out="$(run_install /dev/sda)"; rc=$?
@@ -398,7 +469,7 @@ test_a_bare_image_is_refused_before_the_write() {
 }
 
 test_signing_failure_stops_before_the_write() {
-  setup_machine
+  setup_machine || return 1
   # A machine with the devkeys removed: ChromeOS builds without them exist, and
   # then no stick can be made here at all.
   rm -f "$W/keys/kernel_data_key.vbprivk"
@@ -412,7 +483,7 @@ test_signing_failure_stops_before_the_write() {
 }
 
 test_missing_utility_stops_before_the_write() {
-  setup_machine
+  setup_machine || return 1
   # Remove futility from the mock bin: the preflight must catch it.
   rm -f "$W/bin/futility"
   local out rc
@@ -425,7 +496,7 @@ test_missing_utility_stops_before_the_write() {
 }
 
 test_unsupported_chromebook_is_refused() {
-  setup_machine
+  setup_machine || return 1
   printf 'google,kukui\0mediatek,mt8183\0' > "$W/dt/compatible"
   local out rc
   out="$(run_install /dev/sda)"; rc=$?
@@ -437,7 +508,7 @@ test_unsupported_chromebook_is_refused() {
 }
 
 test_running_from_the_target_is_refused() {
-  setup_machine
+  setup_machine || return 1
   # A stick you booted from: rootdev says the root partition is sda3, which is
   # the ChromeOS layout (p2 kernel, p3 root) on a USB disk. That is deliberately
   # a realistic layout, so the refusal has to come from the target rules and not
@@ -477,7 +548,7 @@ test_a_mounted_stick_is_unmounted_first() {
   # run must either unmount it and then proceed, or stop; in both cases the
   # mount must be gone before any write, and if it cannot be released the run
   # must stop with a message that names what holds it.
-  setup_machine
+  setup_machine || return 1
   local mm out rc
   mm="$(cat "$W/fs/sys/block/sda/sda1/dev")"
   fake_sysfs_mount "$W/fs" "${mm% *}:${mm#* }" "/media/STICK"
@@ -502,7 +573,7 @@ test_a_mounted_stick_is_unmounted_first() {
 }
 
 test_cancellation_before_the_confirmation_writes_nothing() {
-  setup_machine
+  setup_machine || return 1
   local out rc
   # No CONFIRM_ERASE, and the answer is not the device path.
   out="$(sudo -n env PATH="$W/bin:$PATH" TARKIN_VBOOT_REPO="$ROOT" TARKIN_SYS="$W/fs/sys" TARKIN_PROC="$W/fs/proc" \
@@ -529,7 +600,7 @@ test_the_emmc_is_refused_in_every_mode() {
   # counts as a legal target.
   local mode out rc
   for mode in "" "--dry-run" "--resume" "--fresh" "--select-only" "--yes"; do
-    setup_machine
+    setup_machine || return 1
     # shellcheck disable=SC2086
     out="$(run_install $mode /dev/mmcblk0)"; rc=$?
     (( rc != 0 )) || { fail "mode '$mode' accepted the internal eMMC"; return 1; }
@@ -543,7 +614,7 @@ test_the_emmc_is_refused_in_every_mode() {
 test_dry_run_writes_nothing() {
   # A dry run goes through the chooser, the preflight and the kernel stage, and
   # must stop before the first write. The recorder is the proof.
-  setup_machine
+  setup_machine || return 1
   local out rc
   out="$(run_install --dry-run /dev/sda)"; rc=$?
   wrote_stick && { fail "the dry run wrote to the stick: $(cat "$W/rec/calls" | head -3)"; return 1; }
@@ -574,7 +645,7 @@ make_partition_nodes() {
 }
 
 test_a_failed_kernel_write_says_the_stick_is_half_written() {
-  setup_machine
+  setup_machine || return 1
   make_partition_nodes
   # dd is stubbed to fail for the kernel write only: writing to /dev/sda1.
   # Everything else about the run is normal.
@@ -597,7 +668,6 @@ DD
   local out rc
   out="$(run_install /dev/sda)"; rc=$?
   (( rc != 0 )) || { fail "a failed kernel write produced a successful install"; return 1; }
-  printf '%s\n' "$out" > /tmp/wdbg.out
   # It must say the stick is partially written, and must not claim bootability.
   grep -q 'HAS been written to, partially' <<<"$out" \
     || { fail "the report does not say the stick is half-written: $(tail -6 <<<"$out")"; return 1; }
@@ -610,7 +680,7 @@ DD
 }
 
 test_a_failed_final_verification_is_reported() {
-  setup_machine
+  setup_machine || return 1
   make_partition_nodes
   # The write succeeds but the read-back differs: the classic flaky-stick case.
   rm -f "$W/bin/dd"
@@ -648,7 +718,7 @@ test_an_interrupted_run_leaves_an_honest_report() {
   # SIGTERM during the write, the way a shutdown or a closed lid arrives. The
   # requirement is a report, a non-zero exit and no claim of success -- not a
   # clean stick, which is impossible once partitioning has started.
-  setup_machine
+  setup_machine || return 1
   make_partition_nodes
   # dd that stalls on the kernel write, so the signal lands mid-write.
   rm -f "$W/bin/dd"
@@ -696,6 +766,19 @@ DD
 # Report the results
 # ---------------------------------------------------------------------------
 echo "== phase 13: the installer, end to end against a mock Chromebook"
+
+# The fixture needs passwordless sudo and a writable /dev. Establish that ONCE,
+# before any test, so the diagnosis is one line rather than one per test, and so
+# no test can start against half a machine.
+if ! sudo -n true 2>/dev/null; then
+  SKIP_REASON="no passwordless sudo"
+  SKIP_ALL=1
+elif ! { sudo -n touch /dev/.tarkin-e2e-probe && sudo -n rm -f /dev/.tarkin-e2e-probe; } 2>/dev/null; then
+  SKIP_REASON="cannot write /dev"
+  SKIP_ALL=1
+fi
+(( SKIP_ALL )) && echo "   the mock Chromebook cannot be built here: $SKIP_REASON"
+
 t_run "kernel extraction failure stops the run"       test_extraction_failure_stops_before_the_write
 t_run "a FIT without the Tarkin DTB is refused"        test_fit_without_the_tarkin_dtb_is_refused
 t_run "a bare Image is refused before the write"      test_a_bare_image_is_refused_before_the_write
@@ -712,5 +795,13 @@ t_run "a dry run writes nothing"                      test_dry_run_writes_nothin
 t_run "cancelling writes nothing"                      test_cancellation_before_the_confirmation_writes_nothing
 
 echo
-echo "== $((PASS + FAIL)) test(s): $PASS passed, $FAIL failed"
-[[ $FAIL -eq 0 ]]
+if (( SKIPPED )); then
+  echo "== $((PASS + FAIL + SKIPPED)) test(s): $PASS passed, $FAIL failed, $SKIPPED skipped"
+else
+  echo "== $((PASS + FAIL)) test(s): $PASS passed, $FAIL failed"
+fi
+(( FAIL == 0 )) || exit 1
+# Nothing ran: the machine cannot host the fixture. 77 is "skipped" to
+# run-all.sh, and must never be read as a green run.
+(( PASS > 0 )) || exit 77
+exit 0

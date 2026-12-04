@@ -52,9 +52,18 @@ jobs:
   # 1. Nothing needs a root filesystem, a partition table or root. This job is
   #    the gate: if it fails, nothing is published.
   # ---------------------------------------------------------------------------
+    # A job with no timeout inherits GitHub's 360-minute default, so a
+    # stalled step holds the whole pipeline for six hours and the
+    # cancel-in-progress rule then kills the NEXT push's run instead. With no
+    # timeout, nothing on GitHub's side distinguishes "still working" from
+    # "wedged". These bounds are ~10x the observed healthy durations
+    # (static ~2 min, rootfs ~4 min, image ~3 min), so they only fire on a
+    # hang, and a timeout failure is a sign to re-run rather than a code bug.
   static:
     name: offline tests and static checks
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
     steps:
       - uses: actions/checkout@v4
 
@@ -67,17 +76,98 @@ jobs:
           exit $fail
 
       - name: shellcheck
+        # A gate, not a comment. It was `|| true` (informational) and it had
+        # drifted to a real error in scripts/build/assemble-usb-image.sh --
+        # `local` at top level -- which nobody saw because the step could not
+        # fail. Errors only: the suites are the gate, and shellcheck's opinion on
+        # intentional word splitting over sysfs paths is noise.
         run: |
-          # Informational for now: the suites are the gate, and shellcheck's
-          # opinion on intentional patterns (word splitting in loops over sysfs
-          # paths) is noisy. Errors only.
-          if command -v shellcheck >/dev/null; then
-            shellcheck -S error -e SC1091,SC2034 \
-              $(find scripts install tests -name '*.sh') || true
+          # The same three passes live in tests/test-static-lint.sh, which
+          # `tests/run-all.sh` now runs first. This step stays as the hard gate:
+          # a workflow step that fails says so in the run summary, which a
+          # suite's exit code does not. Keep the two in step by hand -- they
+          # use identical flags, and tests/test-static-lint.sh's header says why.
+          if ! command -v shellcheck >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
           fi
+          # scripts/, install/ and tests/ by extension, plus every shell script in
+          # rootfs/ -- which has NO .sh extension (bin/tarkin-*, init.d/*,
+          # libexec/*), so the old finder skipped all 23 of them. That is exactly
+          # where two bugs were found by hand this week: 'echo -n' in a POSIX sh
+          # script, and a device number that kept its zero padding.
+          shellcheck -S error -e SC1091,SC2034 $(find scripts install tests -name '*.sh')
+          # OpenRC service scripts are sh, but their shebang is /sbin/openrc-run,
+          # which shellcheck does not recognise: they need -s sh explicitly.
+          shellcheck -s sh -S error -e SC1091,SC2034 $(find rootfs -type f \
+            -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/sbin/openrc-run"' _ {} \; -print)
+          shellcheck -S error -e SC1091,SC2034 $(find rootfs -type f \
+            -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/bin/(ba)?sh"' _ {} \; -print)
 
       - name: offline test suite
-        run: bash tests/run-all.sh -v
+        # The failing suite's own output is raised as annotations: this project
+        # has already lost a debugging session to a red run whose log could not
+        # be fetched, so the diagnosis is put where the API can reach it rather
+        # than only in a log file.
+        run: |
+          set +e
+          bash tests/run-all.sh -v > /tmp/suite.log 2>&1
+          rc=$?
+          if (( rc != 0 )); then
+            # run-all.sh brackets each failing suite with these markers and
+            # prints its complete output between them. Everything else in the
+            # log is other suites passing, which says nothing about the failure.
+            awk '/^----- .*: full output of the failing suite -----$/ {p=1; next}
+                 /^----- end of .* -----$/ {p=0}
+                 p' /tmp/suite.log > /tmp/failed.log
+            # If the brackets are absent (an older run-all), fall back to the
+            # whole log rather than annotating nothing.
+            [[ -s /tmp/failed.log ]] || cp /tmp/suite.log /tmp/failed.log
+            head -200 /tmp/failed.log
+            : > /tmp/ann.log
+            # Annotations are capped per step, so raise the lines that carry a
+            # verdict: the test names, the reasons printed under a FAILED name,
+            # and the fixture/skip diagnostics. Raising the first 45 lines would
+            # stop inside a list of passing tests, which is what happened before.
+            # One annotation per failing test, built by the suite itself: the
+            # test's name and the first line of its reason. Annotations are
+            # capped at about 7 per step, and dumping the failing block spends
+            # that budget on passing tests -- three attempts at a filter all did
+            # exactly that. FAILURE|name|reason is one line, so it fits.
+            grep '^FAILURE|' /tmp/failed.log | head -20 | \
+              while IFS='|' read -r _ name reason; do
+                esc="${name//'%'/'%25'} -- ${reason//'%'/'%25'}"
+                echo "::error::$esc"
+              done
+            # Anything the suites did not label (a fixture that died, a crash)
+            # still needs to be visible, so keep the last few raw lines too.
+            # The installer's own words for each failure: the [-] line that
+            # says what it refused or what broke. Without it an annotation reads
+            # "it stopped without saying the stick was in use", which is true and
+            # tells nobody why.
+            grep '^SAID|' /tmp/failed.log | head -8 | \
+              while IFS='|' read -r _ name said; do
+                echo "::error::installer said [$name]: ${said//'%'/'%25'}"
+              done
+            tail -3 /tmp/failed.log | tr '\r' ' ' | sed 's/%/%25/g' | \
+              while IFS= read -r line; do [[ -n "$line" ]] && echo "::error::$line"; done
+            echo "::error::the offline suite failed (exit $rc)"
+            echo
+            echo "################ full failing output ################"
+            cat /tmp/failed.log
+          fi
+          exit $rc
+
+      - name: keep the failing output
+        # Actions logs are served from an object store that some environments
+        # cannot reach at all. An artifact is fetched through the API instead,
+        # so the diagnosis survives a log that cannot be downloaded.
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failing-suite-output
+          path: /tmp/failed.log
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: the build suite again, as root
         run: |
@@ -125,6 +215,8 @@ jobs:
   rootfs:
     name: rootfs (Alpine aarch64)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
     needs: static
     steps:
       - uses: actions/checkout@v4
@@ -330,6 +422,8 @@ jobs:
   image:
     name: FIT and USB image
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
     needs: rootfs
     steps:
       - uses: actions/checkout@v4

@@ -59,12 +59,10 @@ done
 # The first three fields are little-endian, the last two big-endian.
 guid_to_gpt_bytes() {
   local g="${1//-/}"
-  printf '%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s\n' \
-    "${g:6:2}${g:4:2}${g:2:2}${g:0:2}" \
-    "${g:10:2}${g:8:2}" \
-    "${g:14:2}${g:12:2}" \
-    "${g:16:2}${g:18:2}" \
-    "${g:20:12}"
+  # One argument, one %s: the old form had sixteen %s and five arguments, which
+  # happens to work (bash fills the rest with empty strings) but reads as a bug.
+  printf '%s\n' \
+    "${g:6:2}${g:4:2}${g:2:2}${g:0:2}${g:10:2}${g:8:2}${g:14:2}${g:12:2}${g:16:2}${g:18:2}${g:20:12}"
 }
 
 # hex_byte_at <hexstring> <index>: byte <index> of a hex string, 0-based.
@@ -112,7 +110,16 @@ verify_image() {
   # rather than trusting a magic number.
   local tmpblob
   tmpblob="$(mktemp)"
-  dd if="$img" of="$tmpblob" bs=1 skip="$p1off" count="$p1len" status=none
+  # bs=512, not bs=1: p1off and p1len are sector-aligned by construction
+  # (TARKIN_KPART_START/SECTORS * 512), so this extracts the identical bytes,
+  # but bs=1 would issue one read() and one write() per byte -- 67 million
+  # syscall pairs for a 64 MiB kernel partition, which took this verification
+  # step minutes instead of milliseconds. Every other dd in this file that
+  # copies a whole structure already uses a matching block size; the ones that
+  # still use bs=1 copy a few bytes at a fixed offset and are correct as they
+  # are.
+  dd if="$img" of="$tmpblob" bs=512 skip="$TARKIN_KPART_START" \
+    count="$TARKIN_KPART_SECTORS" status=none
   local vboot_rc=0 vboot_out
   vboot_out="$(python3 "$REPO_ROOT/scripts/vboot/vboot_kernel.py" verify "$tmpblob" \
       --min-size $(( 1024 * 1024 )) 2>&1)" || vboot_rc=$?
@@ -248,7 +255,9 @@ if command -v futility >/dev/null 2>&1; then
   fi
 fi
 if (( ! BLOB_OK )); then
-  local vboot_input_log
+  # Not `local`: this is top-level script code, not a function. shellcheck's
+  # SC2168 was an error in a script that CI only reports as informational, so
+  # it had been sitting there unchecked.
   vboot_input_log="$(mktemp)"
   if python3 "$REPO_ROOT/scripts/vboot/vboot_kernel.py" verify "$KERNEL" \
        --min-size $(( 1024 * 1024 )) >"$vboot_input_log" 2>&1; then

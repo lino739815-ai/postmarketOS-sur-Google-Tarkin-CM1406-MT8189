@@ -78,6 +78,11 @@ test_installer_rejects_unknown_option() {
 
 test_installer_refuses_non_block_device() {
   local out rc=0 bindir
+  # The installer runs as root. Without passwordless sudo the message under test
+  # is never produced, and the silence would be read as "unclear refusal" -- a
+  # verdict about the installer, from a machine that could not run it. 77 is
+  # "this machine cannot host the test": lib-test.sh reports it as a skip.
+  sudo -n true 2>/dev/null || { echo "needs passwordless sudo to run the installer"; return 77; }
   # The installer refuses to run at all off a Chromebook, before it looks at any
   # device. This test is about the DEVICE message, so it provides a rootdev to
   # get past that gate -- otherwise it always passes (or fails) on the

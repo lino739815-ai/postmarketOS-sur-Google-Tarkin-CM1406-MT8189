@@ -1,5 +1,12 @@
 # Rapport de phase 3 — noyau mainline MT8189, GPU Mali-G57, amorçage expérimental
 
+> **Historical document.** This records what was decided and built during
+> phase 3. It is kept because the reasoning and the measurements are still
+> worth reading, but it is **not** the current state of the project and its
+> instructions may no longer work. For the current documentation start at
+> [../README.md](../README.md) and [INSTALL.md](INSTALL.md).
+
+
 **Version 1.02** — suite des phases 1 et 2, qui restent intactes. Aucun correctif
 antérieur n'est annulé. Le noyau qui fait booter la machine aujourd'hui n'est pas
 modifié : tout ce que cette phase ajoute vit dans une branche et un emplacement

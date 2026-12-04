@@ -32,11 +32,19 @@ if [[ -f /etc/tarkin/version ]]; then
 	say "   stick built by version $(cat /etc/tarkin/version)"
 fi
 
-# Firmware for the MT7925 combo (Wi-Fi + Bluetooth)
-fw=/lib/firmware/mediatek/mt7925
-alt=/usr/lib/firmware/updates/mediatek/mt7925
+# Firmware for the MT7925 combo (Wi-Fi + Bluetooth).
+#
+# The installer writes into /lib/firmware/updates (TARKIN_FIRMWARE_DIR in
+# scripts/lib-modules.sh): that is the only path guaranteed to win over any
+# firmware the distro package ships, and it is the path the kernel loader
+# searches first. Checking only /lib/firmware or /usr/lib/firmware -- as this
+# script used to -- reported a correctly built stick as broken.
+fw=/lib/firmware/updates/mediatek/mt7925
+alt=/lib/firmware/mediatek/mt7925
 if [[ -d "$fw" || -d "$alt" ]]; then
 	say "   MT7925 firmware: present"
+elif [[ -d /usr/lib/firmware/updates/mediatek/mt7925 ]]; then
+	bad "The MT7925 firmware is under the stale /usr/lib/firmware/updates, which the kernel never reads. Rebuild the stick with a current installer."
 else
 	bad "The MT7925 firmware (mediatek/mt7925) is missing: Wi-Fi and Bluetooth will not come up."
 fi

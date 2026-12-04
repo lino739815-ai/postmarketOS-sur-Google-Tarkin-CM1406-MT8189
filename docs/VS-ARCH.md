@@ -1,5 +1,12 @@
 # Comparaison : ce projet vs `codebutnotnerd/boot-arch-linux-on-CM1406-asus-without-using-ssh`
 
+> **Document historique.** Ce document décrit un état passé du projet
+> (analyse, comparaison ou rapport de phase). Il est conservé parce que le
+> raisonnement et les mesures restent utiles, mais il **ne reflète pas** l'état
+> actuel du projet et ses instructions peuvent ne plus fonctionner. Pour la
+> documentation à jour, commencez par [../README.md](../README.md) et
+> [INSTALL.md](INSTALL.md).
+
 Deux projets, la même machine (ASUS CM1406, MediaTek MT8189 / Kompanio 540,
 board `google,tarkin`), deux approches qui se ressemblent au départ et divergent
 ensuite. Ce document fait le tri : **ce qui dépend du noyau, ce qui dépend de

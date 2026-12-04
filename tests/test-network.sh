@@ -51,6 +51,79 @@ test_firmware_path_precedence() {
   assert_grep 'BT_RAM_CODE_MT7925_1_1_hdr.bin' "$INSTALLER" "the Bluetooth firmware is not copied"
 }
 
+test_diagnostics_agree_with_the_installer() {
+  # The installer above writes to /lib/firmware/updates. Every script that reads
+  # the firmware back must look there first, or it reports a correctly built
+  # stick as broken. tarkin-bootcheck and tarkin-diag both used to check
+  # /usr/lib/firmware/updates, which nothing writes and the kernel never reads:
+  # bootcheck therefore failed on a good stick.
+  local f
+  for f in "$ROOT/rootfs/usr/local/bin/tarkin-bootcheck" \
+           "$ROOT/rootfs/usr/local/bin/tarkin-diag"; do
+    # Only executable lines matter: a comment that names the wrong path to
+    # explain why it is wrong must not be mistaken for code that uses it.
+    local code first
+    code="$(grep -vE '^[[:space:]]*#' "$f")"
+    # The invariant is about ORDER: the authoritative lookup is the first one the
+    # script performs and it must be under /lib, because
+    # "/usr/lib/firmware/updates" contains "/lib/firmware/updates" as a
+    # substring. A later /usr/lib probe is fine when the file calls it stale.
+    first="$(grep -oE '(/usr)?/lib/firmware/updates' <<<"$code" | head -n1)"
+    [[ -n "$first" ]] \
+      || { echo "${f#"$ROOT"/} never checks /lib/firmware/updates"; return 1; }
+    if [[ "$first" == /usr/* ]]; then
+      echo "${f#"$ROOT"/} looks in /usr/lib/firmware/updates first, which the kernel never reads"
+      return 1
+    fi
+    if grep -qE '^[^#]*/usr/lib/firmware/updates' <<<"$code" && ! grep -qi 'stale' "$f"; then
+      echo "${f#"$ROOT"/} also probes /usr/lib/firmware/updates without calling it stale"
+      return 1
+    fi
+  done
+}
+
+test_bootcheck_rejects_a_stale_layout() {
+  # Behaviour, not text: point bootcheck at a fake root whose firmware sits under
+  # /usr/lib/firmware/updates only, and require it to fail. Then move the same
+  # files to /lib/firmware/updates and require it to pass. A grep cannot tell the
+  # two apart; running it can.
+  local tmp out rc
+  tmp="$(mktemp -d)" || return 1
+  mkdir -p "$tmp/usr/lib/firmware/updates/mediatek/mt7925" \
+           "$tmp/lib/modules/6.6.147" "$tmp/root" "$tmp/fakebin"
+  : > "$tmp/usr/lib/firmware/updates/mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin"
+  # the script reads absolute paths; run it against a rewritten copy
+  sed -e "s#/lib/firmware/updates#$tmp/lib/firmware/updates#g" \
+      -e "s#/lib/firmware/mediatek#$tmp/lib/firmware/mediatek#g" \
+      -e "s#/usr/lib/firmware/updates#$tmp/usr/lib/firmware/updates#g" \
+      -e "s#/lib/modules#$tmp/lib/modules#g" \
+      -e "s#/proc/mounts#$tmp/proc_mounts#g" \
+      "$ROOT/rootfs/usr/local/bin/tarkin-bootcheck" > "$tmp/bc.sh" 2>/dev/null || true
+  : > "$tmp/proc_mounts"
+  printf '/dev/sda1 / ext4 rw 0 0\n' > "$tmp/proc_mounts"
+  out="$(bash "$tmp/bc.sh" 2>&1)"; rc=$?
+  if (( rc == 0 )); then
+    echo "bootcheck accepted firmware that only exists under /usr/lib: $out"
+    rm -rf "$tmp"; return 1
+  fi
+  # now put them where the installer actually writes
+  mkdir -p "$tmp/lib/firmware/updates/mediatek/mt7925"
+  cp "$tmp/usr/lib/firmware/updates/mediatek/mt7925/"*.bin \
+     "$tmp/lib/firmware/updates/mediatek/mt7925/" 2>/dev/null || true
+  out="$(bash "$tmp/bc.sh" 2>&1)"; rc=$?
+  if (( rc != 0 )); then
+    # other bootcheck gates (service state, etc.) may still speak; only the
+    # firmware complaint is this test's business. Match the complaint texts, not
+    # the word "firmware", which also appears in the success line.
+    if grep -qiE 'mt7925 firmware .*missing|never reads' <<<"$out"; then
+      echo "bootcheck still calls the firmware missing after it was installed: $out"
+      rm -rf "$tmp"; return 1
+    fi
+  fi
+  rm -rf "$tmp"
+  return 0
+}
+
 test_one_network_stack_only() {
   # NetworkManager and wpa_supplicant+dhcpcd must never be enabled together.
   assert_grep 'NET_MODE' "$INSTALLER" "the installer has no network mode switch"
@@ -90,6 +163,8 @@ t_run "interface name is wlan0 everywhere" test_interface_name_is_consistent
 t_run "the passphrase is hashed and the file is 600" test_psk_is_hashed_and_protected
 t_run "the installer writes a valid wpa_supplicant config" test_installer_writes_valid_config
 t_run "MT7925 firmware goes to the updates path" test_firmware_path_precedence
+t_run "diagnostics look where the installer writes" test_diagnostics_agree_with_the_installer
+t_run "bootcheck fails on a stale /usr/lib-only layout" test_bootcheck_rejects_a_stale_layout
 t_run "only one network stack is ever enabled" test_one_network_stack_only
 t_run "Bluetooth is enabled and documented as unverified" test_bluetooth_is_enabled_but_honest
 t_run "tarkin-wifi --status covers the real failure causes" test_wifi_status_covers_the_failure_causes

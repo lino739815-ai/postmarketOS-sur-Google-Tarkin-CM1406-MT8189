@@ -1,5 +1,12 @@
 # Physical boot test procedure (phase 9)
 
+> **Historical document.** This records what was decided and built during
+> phase 9 (the first boot procedure). It is kept because the reasoning and the measurements are still
+> worth reading, but it is **not** the current state of the project and its
+> instructions may no longer work. For the current documentation start at
+> [../README.md](../README.md) and [INSTALL.md](INSTALL.md).
+
+
 This is the procedure for taking the artefacts a green CI run produced and
 finding out the only thing nobody has found out yet: **whether it boots.**
 

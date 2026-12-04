@@ -29,7 +29,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 SUITES=(
+  # Static lint first: it needs no root, no loop device and no fixtures, and it
+  # is the check whose breakage used to be found only after a push. It exits 77
+  # (skipped) when shellcheck is absent, so it never pretends to have checked.
+  "static-lint:test-static-lint.sh"
   "structure:test-structure.sh"
+  "hardware-matrix:test-hardware-matrix.sh"
   "boot:test-boot.sh"
   "rootfs:test-rootfs.sh"
   "packages:test-packages.sh"
@@ -77,11 +82,21 @@ for entry in "${SUITES[@]}"; do
   ran=$((ran + 1))
   if (( VERBOSE )); then
     echo "########## $name"
-    bash "$file"; rc=$?
+    # Captured so a failure can be bracketed and re-printed, exactly as the
+    # compact path does. Without this, a verbose CI run has no markers for the
+    # failing suite -- and a reader who cannot fetch the job log then has
+    # nothing to annotate.
+    out="$(bash "$file" 2>&1)"; rc=$?
+    printf '%s\n' "$out"
     case $rc in
       0) : ;;
       77) SKIPPED+=("$name") ;;
-      *) failed+=("$name") ;;
+      *)
+        failed+=("$name")
+        echo "----- $name: full output of the failing suite -----"
+        printf '%s\n' "$out"
+        echo "----- end of $name -----"
+        ;;
     esac
   else
     out="$(bash "$file" 2>&1)"
@@ -93,7 +108,15 @@ for entry in "${SUITES[@]}"; do
       # 77: the machine cannot host the suite (no root, no loop devices, no
       # partition table tool). Reported as skipped, never as passed.
       77) SKIPPED+=("$name") ;;
-      *) failed+=("$name") ;;
+      *)
+        failed+=("$name")
+        # The compact view keeps the per-test lines; a failure needs the detail
+        # too, or a red run says "FAILED" and nothing about why. That detail is
+        # what a CI annotation carries.
+        echo "----- $name: full output of the failing suite -----"
+        printf '%s\n' "$out"
+        echo "----- end of $name -----"
+        ;;
     esac
   fi
   echo

@@ -72,6 +72,21 @@ if mode == "repack":
             subprocess.run(["openssl", "genrsa", "-out", p, "2048"], check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     cmd = open(cfg, "rb").read().strip() if cfg else b""
+    # MOCK_FUTILITY_DROP_BODY: sign an EMPTY body, the way a futility that lost
+    # the kernel payload would. The phase 12 "body dropped" test asks for this,
+    # and until it was implemented here the knob did nothing: the repack
+    # succeeded, the script reported "built and verified", and the test was
+    # satisfied by a different refusal entirely. A knob nobody implements makes
+    # a test that cannot fail.
+    if os.environ.get("MOCK_FUTILITY_DROP_BODY") == "1":
+        # Real futility refuses to pack an empty body ("Kernel blob is empty"),
+        # and that refusal is the point of the phase 12 test. Signing an empty
+        # body instead produced a blob whose config landed at a different offset,
+        # so the script's read-back check failed with a confusing "command line
+        # is not the one that was asked for" and the test passed or failed at
+        # random depending on which check tripped first.
+        print("vbutil_kernel: Kernel blob is empty", file=sys.stderr)
+        sys.exit(1)
     out = V.sign_kernel_partition(body, cmd, dk, sig, flags=flags)
     open(blob, "wb").write(out)
     open(blob + ".meta", "w").write(

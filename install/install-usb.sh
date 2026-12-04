@@ -341,7 +341,7 @@ case "$NET_MODE" in
   *) die "--network must be 'wpa' (wpa_supplicant + dhcpcd) or 'nm' (NetworkManager), not '$NET_MODE'." ;;
 esac
 
-[[ "$EUID" -eq 0 ]]   || die "Run this script as root: sudo bash install/install-usb.sh"
+[[ "$EUID" -eq 0 ]]   || die "Run this script as root, in VT2: sudo bash install.sh (or install/install-usb.sh)"
 
 echo "=== postmarketOS-sur-Google-Tarkin-CM1406 v$TARKIN_VERSION - target: ASUS Chromebook CM1406 (Google Tarkin, MT8189) ==="
 (( DRY_RUN )) && echo "=== DRY RUN: nothing is downloaded, written or changed ==="

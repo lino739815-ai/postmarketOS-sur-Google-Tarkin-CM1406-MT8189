@@ -1,5 +1,12 @@
 # Report — phase 6: preparing real hardware testing
 
+> **Historical document.** This records what was decided and built during
+> phase 6. It is kept because the reasoning and the measurements are still
+> worth reading, but it is **not** the current state of the project and its
+> instructions may no longer work. For the current documentation start at
+> [../README.md](../README.md) and [INSTALL.md](INSTALL.md).
+
+
 Date: 2026-11-29. Branch: `arena/928e7073-postmarketos-sur-google-tarkin`.
 Base: `8ed7cb7` (phase 4). Phase 5 built a kernel but is **not** committed; this
 phase commits only what it created.
