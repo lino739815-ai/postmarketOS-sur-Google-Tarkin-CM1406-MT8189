@@ -49,7 +49,7 @@ exacte — hors périmètre, et non testé ici.
 | **KDE Plasma** | **expérimental** | **indisponible** | exige une composition GPU ou un llvmpipe très rapide ; non testé |
 | **GNOME** | **expérimental** | **indisponible** | idem, et GNOME 4x refuse de démarrer sans accélération dans certaines configurations |
 | **Hyprland** | **indisponible** | **indisponible** | exige un contexte OpenGL accéléré (WL/EGL) ; refus explicite au démarrage sans GPU accéléré |
-| **Décodage vidéo matériel** | **fonctionnel** (via ChromeOS) | **indisponible** | le V4L2 stateless du MT8189 n'est pas dans notre pile |
+| **Décodage vidéo matériel** | **fonctionnel** (via ChromeOS : le board active `&scp`, le driver est `=y`) | **indisponible** | deux séries non mergées (vcodec, SCP) **et** le firmware `scp.img` non redistribuable ; voir `HARDWARE-VIDEO-DECODING.md` §4 |
 | **Jeux 3D** | **indisponible** | **indisponible** | découle des lignes précédentes ; non testé |
 
 ## 3. Ce que cette matrice ne dit pas

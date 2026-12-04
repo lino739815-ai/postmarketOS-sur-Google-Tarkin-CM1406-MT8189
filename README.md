@@ -210,6 +210,8 @@ Read [`docs/EMMC_INSTALLATION.md`](docs/EMMC_INSTALLATION.md) and
 | [`docs/AUDIO.md`](docs/AUDIO.md) | RT5650 codec, UCM, and the DPCM gap |
 | [`docs/GRAPHICS.md`](docs/GRAPHICS.md), [`docs/GRAPHICS-MATRIX.md`](docs/GRAPHICS-MATRIX.md) | What is possible on the display and GPU, and why acceleration is not |
 | [`docs/GPU-PANFROST.md`](docs/GPU-PANFROST.md), [`docs/GPU-COMPATIBILITY.md`](docs/GPU-COMPATIBILITY.md) | The Mali-G57 evidence chain and what a mainline kernel would need |
+| [`docs/HARDWARE-VIDEO-DECODING.md`](docs/HARDWARE-VIDEO-DECODING.md) | The MT8189 video decoder: what exists, why ChromeOS differs from mainline, and the firmware wall |
+| [`docs/GPU-ACCELERATION.md`](docs/GPU-ACCELERATION.md) | The seven layers behind "GPU acceleration", and which one is the wall |
 | [`docs/NETWORK.md`](docs/NETWORK.md) | Wi-Fi and Bluetooth |
 | [`docs/SESSIONS.md`](docs/SESSIONS.md) | The console session |
 | [`docs/KERNEL.md`](docs/KERNEL.md), [`docs/KERNEL-MAINLINE.md`](docs/KERNEL-MAINLINE.md) | The kernel we boot, and the mainline experiment |
