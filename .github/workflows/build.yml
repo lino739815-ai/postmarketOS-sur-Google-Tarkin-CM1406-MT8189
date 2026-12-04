@@ -52,9 +52,18 @@ jobs:
   # 1. Nothing needs a root filesystem, a partition table or root. This job is
   #    the gate: if it fails, nothing is published.
   # ---------------------------------------------------------------------------
+    # A job with no timeout inherits GitHub's 360-minute default, so a
+    # stalled step holds the whole pipeline for six hours and the
+    # cancel-in-progress rule then kills the NEXT push's run instead. With no
+    # timeout, nothing on GitHub's side distinguishes "still working" from
+    # "wedged". These bounds are ~10x the observed healthy durations
+    # (static ~2 min, rootfs ~4 min, image ~3 min), so they only fire on a
+    # hang, and a timeout failure is a sign to re-run rather than a code bug.
   static:
     name: offline tests and static checks
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
     steps:
       - uses: actions/checkout@v4
 
@@ -206,6 +215,8 @@ jobs:
   rootfs:
     name: rootfs (Alpine aarch64)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
     needs: static
     steps:
       - uses: actions/checkout@v4
@@ -411,6 +422,8 @@ jobs:
   image:
     name: FIT and USB image
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
     needs: rootfs
     steps:
       - uses: actions/checkout@v4
