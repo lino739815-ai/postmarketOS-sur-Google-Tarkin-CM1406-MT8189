@@ -133,16 +133,26 @@ sudo bash scripts/preflight-tarkin.sh
 **4. Plug in the USB stick and install.**
 
 ```sh
-sudo bash install.sh
+bash install-usb.sh
 ```
 
-`install.sh` is the entry point and does exactly the same thing as
-`install/install-usb.sh`; both are documented, and the shorter one is used here.
-It shows the candidate disks, asks you to confirm the one to erase, then does
-everything itself: board check, tools, developer keys, extraction and repacking
-of the **running** ChromeOS kernel, firmware download, root filesystem, and the
-boot flags. Naming a device skips the question but never the checks. A dry run
-writes nothing:
+That is the whole installer, and it is the same code as `install.sh` and
+`install/install-usb.sh` — three names, one implementation, so there is only one
+answer to "is this disk safe to erase". It shows the candidate disks, asks which
+one to erase, asks **which desktop** to install, then does everything itself:
+board check, tools, developer keys, extraction and repacking of the **running**
+ChromeOS kernel, firmware download, root filesystem, the chosen desktop, the
+diagnostic tools, and the boot flags. Naming a device skips the question but
+never the checks.
+
+The desktop choice is KDE Plasma (default), GNOME, XFCE or Minimal, and the menu
+says what each can render on this kernel: Plasma and GNOME are GL-only and
+cannot draw until a kernel with a DRM render node boots, while XFCE and Minimal
+render in software and work today. Your choice is installed as asked, never
+silently replaced — but the limitation is stated rather than hidden. See
+[`docs/PHASE-19-INSTALLATION-GUIDE.md`](docs/PHASE-19-INSTALLATION-GUIDE.md).
+
+A dry run writes nothing:
 
 ```sh
 sudo bash install.sh --dry-run
@@ -241,8 +251,9 @@ state of the project.
 ## Repository layout
 
 ```
+install-usb.sh  the one command for the USB install (a thin forwarder)
 install/        the installers and their entry points
-  install-usb.sh      USB installation (the normal path)
+  install-usb.sh      USB installation (the normal path, with the desktop choice)
   install-emmc.sh     eMMC installation (destructive, explicit)
 scripts/        preflight, kernel extraction/repack, verification, recovery
   chromeos/           everything that runs on ChromeOS against the stock kernel
