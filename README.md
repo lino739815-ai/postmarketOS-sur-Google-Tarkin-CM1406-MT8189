@@ -1,5 +1,12 @@
 # postmarketOS on the ASUS Chromebook CM1406 (Google Tarkin, MT8189)
 
+[![offline tests and static checks](https://github.com/lino739815-ai/postmarketOS-sur-Google-Tarkin-CM1406-MT8189/actions/workflows/build.yml/badge.svg?branch=arena%2F928e7073-postmarketos-sur-google-tarkin)](https://github.com/lino739815-ai/postmarketOS-sur-Google-Tarkin-CM1406-MT8189/actions/workflows/build.yml)
+
+This badge is the only one in this README, and it means one thing: the offline
+test suites, the shell lint, the rootfs build and the FIT/USB image check pass
+on the latest commit. It is **not** a hardware claim — nothing in CI has ever
+run on a CM1406. See the status box below for what is and is not verified.
+
 An experimental **postmarketOS** port to the ASUS Chromebook CM1406 — the
 "Detachable CM14" built on the MediaTek **MT8189** (Kompanio 540) SoC. It boots
 from a **USB stick**, without opening the machine, without soldering, and

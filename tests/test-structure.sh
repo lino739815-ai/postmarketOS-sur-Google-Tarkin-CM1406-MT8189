@@ -485,6 +485,28 @@ PY
   return $rc
 }
 
+test_readme_badges_point_at_a_real_workflow() {
+  # A badge is a claim. "badge.svg" for a workflow that does not exist renders
+  # as "no status", and a badge for a workflow that only ever fails is worse
+  # than none. The rule enforced here is the minimum: every badge in the README
+  # names a workflow file that is really in .github/workflows, and every workflow
+  # in this repository is really a workflow (name: and on: present). No network:
+  # the point is to catch a typo or a renamed file before it ships.
+  local rc=0 f wf base
+  while IFS= read -r wf; do
+    [[ -n "$wf" ]] || continue
+    base="$(basename "$wf")"
+    [[ -f "$ROOT/.github/workflows/$base" ]] \
+      || { echo "README badges a workflow that does not exist: $base"; rc=1; }
+  done < <(grep -oE 'actions/workflows/[A-Za-z0-9_.-]+\.ya?ml' "$ROOT/README.md" | sed 's|.*/||' | sort -u)
+  for f in "$ROOT"/.github/workflows/*.ya?ml; do
+    [[ -e "$f" ]] || continue
+    grep -qE '^name:' "$f" || { echo "$(basename "$f") has no name:"; rc=1; }
+    grep -qE '^on:' "$f"   || { echo "$(basename "$f") has no on:"; rc=1; }
+  done
+  return $rc
+}
+
 test_historical_docs_are_labelled() {
   # A past phase report, an analysis or a comparison is genuinely worth keeping,
   # but only if a reader is told at the top that it is not the current state.
@@ -610,6 +632,7 @@ t_run "documented script paths all exist" test_docs_reference_real_scripts
 t_run "documented repo paths all exist" test_docs_reference_real_paths
 t_run "documented bare-script commands are runnable" test_documented_commands_are_runnable
 t_run "historical reports say they are historical" test_historical_docs_are_labelled
+t_run "README badges name a real workflow" test_readme_badges_point_at_a_real_workflow
 t_run "current docs use the right lib layout" test_current_docs_do_not_use_the_wrong_lib_layout
 t_run "the stable ChromeOS kernel path is untouched" test_stable_kernel_untouched
 
