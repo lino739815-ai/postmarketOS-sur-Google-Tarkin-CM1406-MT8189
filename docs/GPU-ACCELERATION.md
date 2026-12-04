@@ -26,20 +26,38 @@ produces the same user-visible symptom — a slow desktop — which is exactly w
 they get conflated. A GPU detected is not a GPU accelerated; `/dev/mali0` proves
 nothing.
 
-| # | Layer | Question | State on this project |
-|---|---|---|---|
-| 1 | silicon | is there a GPU, and which one | **yes** — Mali-G57 MC2, Valhall JM **[REF]** |
-| 2 | kernel driver | is there a driver bound to it | ChromeOS: **KBase**, yes. Mainline: **panfrost, unmerged** |
-| 3 | DRM device | does a DRM card expose it | ChromeOS: `card0` only (KMS). Mainline: **in progress** |
-| 4 | render node | can an off-screen client open it | **no** on ChromeOS — this is the wall |
-| 5 | Mesa driver | does Mesa load `panfrost_dri.so` | **no**, because layer 4 fails |
-| 6 | EGL | does `eglGetDisplay` return a renderer | **no**, falls back to llvmpipe |
-| 7 | rendering | do frames actually come out right | **never tested** |
+| # | Layer | Question | Mesa path (panfrost) | Vendor path (libmali) |
+|---|---|---|---|---|
+| 1 | silicon | is there a GPU, and which one | yes — Mali-G57 MC2, Valhall JM **[REF]** | same |
+| 2 | kernel driver | is a driver bound to it | panfrost: **unmerged** | **KBase: present today** |
+| 3 | DRM device | does a DRM card expose it | `card0` (KMS only) | not needed |
+| 4 | render node | can an off-screen client open it | **no** — this is the wall | **not used by this path** |
+| 5 | userspace driver | what talks to layer 2 | Mesa `panfrost_dri.so` | `libmali.so` (vendor) |
+| 6 | EGL | does `eglGetDisplay` return a renderer | falls back to llvmpipe | **ARM's EGL 1.5, measured elsewhere** |
+| 7 | rendering | do frames actually come out right | never tested | **300/300 frames pixel-exact** (reference, glibc) |
 
-Layers 5-7 are not "not yet done". They are **unreachable** while layer 4 fails,
-and layer 4 is decided by layer 2, which is decided by the kernel choice. That
-chain is the whole architecture of this limitation, and it is why the project
-spends its effort on the kernel rather than on Mesa configuration files.
+**Two corrections to phase 15, both from reading the reference projects
+(`docs/REFERENCE-PROJECT-AUDIT.md`).**
+
+First: the seven layers are not one chain. There are **two independent paths**,
+and phase 15 described only the Mesa one — which is why it concluded that
+acceleration was unreachable. The Mesa path needs a DRM render node. The vendor
+path does not: `libmali` speaks KBase's private ioctl interface through
+`/dev/mali0`, and both reference projects run a compositor on it. The wall on
+layer 4 is a **Mesa** wall, not a GPU wall.
+
+Second: the render node in the reference's result list is not a kernel fact.
+Their EGL shim **returns the string** `/dev/dri/renderD128` when asked, and their
+own notes say buffers are allocated by Mesa's `kms_swrast` under
+`GBM_ALWAYS_SOFTWARE=1`. The rendering is Mali; the *allocation* is software;
+and no render-capable DRM driver is involved. Upstream `mediatek-drm` declares
+`DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC` with no `DRIVER_RENDER`, so on a
+mainline-style kernel that node does not exist at all.
+
+What neither correction establishes is that the vendor path works **here**: both
+references are glibc, and this root filesystem is musl (§ "The musl question"
+below, which phase 16 got wrong in our favour and which is now a measurement, not
+an argument).
 
 ### Layer 2: why Valhall JM means Panfrost and never Panthor
 
@@ -56,23 +74,45 @@ board, see `GPU-COMPATIBILITY.md` §2.
 KBase is a vendor driver. It exposes `/dev/mali0`, a private ioctl interface that
 only ARM's `libmali.so` speaks. Mesa speaks the **DRM render-node** interface
 (`/dev/dri/renderD128` plus the panfrost ioctls). These are not two ways of
-reaching the same API; they are two incompatible contracts. So on ChromeOS:
+reaching the same API; they are two incompatible contracts. So for Mesa on
+ChromeOS:
 
 - `ls /dev/dri` shows `card0` — a KMS node for the display, no 3D;
-- no `renderD*` exists, because `CONFIG_DRM_PANFROST` is not set;
+- there is no node for Mesa to open, because `CONFIG_DRM_PANFROST` is not set;
 - `eglinfo` therefore initialises on llvmpipe, and is **correct** to do so.
 
-`tarkin-gpu-check` prints all three facts separately for this reason. If it ever
+Phase 15 also said "no `renderD*` exists" as a flat statement. That is stronger
+than the evidence: whether ChromeOS's out-of-tree `mediatek-drm` sets
+`DRIVER_RENDER` (which would create a node that supports dumb buffers and
+`PRIME` but **no 3D**) is not verifiable from this repository, and the ChromeOS
+kernel source is not reachable from the build sandbox. It is a one-line check on
+the machine, and `tarkin-gpu-mali probe` performs it and reports "absent" rather
+than "missing" when it cannot tell.
+
+`tarkin-gpu-check` prints the layers separately for this reason. If it ever
 prints a panfrost renderer on a ChromeOS kernel, something has changed and the
 output should be kept — it would be a genuinely new result.
 
-### The musl question, settled
+### The musl question, in two halves — one settled, one not
 
-It is tempting to blame Alpine's musl libc for the graphics situation. It is not
-the cause. A glibc-linked `libmali.so` is a real obstacle for the *vendor blob*
-path, but Mesa on musl is routine and Alpine ships `mesa-panfrost` for armv7 and
-aarch64. **The blocker is the kernel interface, not the C library**, and
+**For Mesa, settled:** musl is not the cause. Mesa on musl is routine and Alpine
+ships `mesa-panfrost` for aarch64. The Mesa blocker is the kernel interface, and
 `tests/test-gpu.sh` enforces that the documentation keeps saying so.
+
+**For the vendor DDK, not settled, and phase 16 overstated it.** `libmali.so` is
+a glibc build. Both reference projects run it on glibc and had to work around one
+glibc-specific problem (`GLIBC_ABI_DT_RELR`, §2.2 of the audit). That workaround
+is a symbol-versioning fix and musl has no symbol versioning, so:
+
+- the documented failure mode **cannot** be what goes wrong here;
+- whether the library loads at all is a different question, and it has not been
+  answered by anyone on musl;
+- if it loads, `libc++` has to be the right one, and Alpine's is not Arch's.
+
+So the vendor path is **untested on this root filesystem**, and "the blocker is
+the kernel, not the C library" is true for Mesa and unknown for libmali. The
+installer refuses to guess: it runs the probe and reports what happened. See
+`docs/VENDOR-GPU.md`.
 
 ---
 

@@ -240,28 +240,60 @@ being vendored here.
 So the ordering of the remaining blockers is now: kernel first, kernel second,
 and the firmware already installed. Details in §7.
 
-## 6. The userspace half: it must be a *stateless* client
+## 6. The userspace half — and phase 16 got this wrong
 
 MediaTek's decoder is **stateless**. The kernel does not parse slice headers; the
 client supplies per-frame metadata (H.264 SPS/PPS/slice params, VP9 tile and
-probability data) through V4L2 requests. Two consequences that decide which
-program can drive it:
+probability data) through V4L2 requests. That much was right.
+
+What was wrong: phase 16 listed "VA-API | there is no VA-API driver for
+mtk-vcodec | **no**" and shipped `gst-plugins-bad` as the only client. There *is*
+a VA-API driver that works on this decoder, and it is the reason Chrome decodes
+on the GPU on this hardware. It is `sofus13/libva-v4l2_request` 1.3, patched.
+
+### The driver that actually works
+
+`zoan37`'s project carries `port/quigon/patches/libva-v4l2-request-mtk-mm21.patch`
+(1040 lines, MIT) against `libva-v4l2_request` tag **1.3** (sha256
+`3670a1712f9f0a5a61bd44a781eba81dd9b2e0fd8271417ca8a9fbbed9dccfe9`). It is not a
+few compatibility fixes; each hunk is a real gap that stops the generic V4L2
+request driver from working on `mtk-vcodec-dec`:
+
+| Hunk | Why it is needed |
+|---|---|
+| MM21 format entry + CPU detiler | the decoder's CAPTURE format is **MM21 only** — tiled luma 16×32, interleaved chroma 16×16 — and VA has no MM21 fourcc, so it goes through the conversion chain |
+| `convert_cpu()` detailes into NV12 | NEON, 64-byte loads; 6 ms → 1.7 ms per 1080p frame once CAPTURE is allocated `V4L2_MEMORY_FLAG_NON_COHERENT` |
+| NV12 backing from `/dev/dma_heap/system` | the driver would otherwise allocate NV12 on the decoder's own CAPTURE queue, which only does MM21 |
+| multi-planar CAPTURE QBUF/DQBUF | `length` was hardcoded to 1; MM21 has 2 planes, so every queue returned `EINVAL` |
+| H.264 `pic_num` = `FrameNumWrap` | the driver passed the raw `frame_num`; with B-pyramids it wraps at 16 refs and the firmware picks wrong references (visible smears from ~frame 25) |
+| no 10-bit/HEVC profiles | a MM21-only decoder advertises none. 10-bit VP9 fails to select a format; **HEVC trips the SCP watchdog and wedges the decoder until reboot** |
+
+Verified by its author with `ffmpeg -hwaccel vaapi … -f framemd5` against
+software decode: **VP9 1080p60 and H.264 High 1080p60 with B-pyramids, bit-exact
+for all 600 frames each**. Chrome's own `VaapiVideoDecoder` then uses it:
+1080p60 VP9 went from **1.97 cores to 0.49 cores**.
+
+### The correct client table
 
 | Client | API | Can it use MT8189? |
 |---|---|---|
-| GStreamer `v4l2codecs` (`v4l2slh264dec`, `v4l2slvp9dec`, …) | V4L2 requests, stateless | **yes** — this is the supported client |
-| ffmpeg `v4l2_m2m` | V4L2 mem2mem, stateful | **no** — it needs a stateful decoder |
-| GStreamer `v4l2h264dec` (the old `gstv4l2` plugin) | V4L2 mem2mem, stateful | **no** |
-| VA-API | a driver would have to exist for this SoC | **no** — there is no VA-API driver for mtk-vcodec |
+| Chrome / Chromium `VaapiVideoDecoder` | VA-API, via the patched driver | **yes — measured bit-exact, on this SoC** |
+| `ffmpeg -hwaccel vaapi` with the patched driver | VA-API | **yes** — and it is the verification tool |
+| GStreamer `v4l2codecs` (`v4l2slh264dec`, `v4l2slvp9dec`) | V4L2 requests, stateless | **decodes**, but the frames read back wrong on this kernel (an `mmap` of the exported CAPTURE dma-buf is zero past the first 4 KiB page) |
+| ffmpeg `v4l2_m2m`, `v4l2h264dec` | V4L2 mem2mem, **stateful** | **no** — the decoder is stateless |
+| VA-API *without* the patch | — | no: no MM21, no NV12 backing |
 
-**[SRC]** MediaTek's series sets `.uses_stateless_api = true` in its platform
-data and reports fluster results from `GStreamer-H.264-V4L2SL-Gst1.0`. The
-`v4l2codecs` element names are from GStreamer's own plugin.
+`TARKIN_PKGS_HWVIDEO` still ships `gst-plugins-bad` and ffmpeg, and that is
+right for probing and software decode. What it must not do is imply that
+installing them is the fix. The fix is a driver built against `libva` and
+pointed at the decoder.
 
-This is why `TARKIN_PKGS_HWVIDEO` ships `gst-plugins-bad` (which contains
-`v4l2codecs` in 1.28) and **not** a VA-API stack: installing `ffmpeg` and
-declaring victory is precisely the mistake this page is written to prevent.
-ffmpeg is in the set for software decoding and for probing, and the tool says so.
+### What this means for the kernel decision
+
+Everything above runs on the **ChromeOS kernel this project already boots**. No
+mainline series, no Panfrost, no SCF clock provider. The mainline picture in §7
+is real and unchanged, but it is the *long-term* path, not the gate on hardware
+video decode.
 
 ## 7. The mainline path: three series, and none of them merged
 

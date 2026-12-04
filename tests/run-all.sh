@@ -42,6 +42,7 @@ SUITES=(
   "gpu:test-gpu.sh"
   "video:test-video.sh"
   "phase16:test-phase16.sh"
+  "vendor-gpu:test-vendor-gpu.sh"
   "audio:test-audio.sh"
   "network:test-network.sh"
   "kernel:test-kernel.sh"

@@ -1,0 +1,208 @@
+#!/bin/sh
+# tarkin-gpu-mali - the experimental ChromeOS-Mali path, and nothing else.
+#
+# This is the vendor path from docs/VENDOR-GPU.md. It is deliberately separate
+# from both the system Mesa stack and the mainline panfrost experiment: the
+# three never share a library directory, and installing one cannot change the
+# other.
+#
+# The rule that shapes every message here: a KBase driver with a working vendor
+# library is a different thing from a DRM render node, and the two are never
+# reported as if they implied each other.
+#
+#   tarkin-gpu-mali status    what is installed and what the kernel exposes
+#   tarkin-gpu-mali probe     run the eight steps the docs number
+#   tarkin-gpu-mali renderer  one line: which EGL renderer libmali gives
+#   tarkin-gpu-mali install   build the shim and probe into the vendor prefix
+#   tarkin-gpu-mali remove    delete the vendor prefix; system Mesa untouched
+#   tarkin-gpu-mali session   print the environment a compositor needs
+#
+# Exit codes: 0 ok, 1 a step that should have worked did not, 2 libmali is not
+# installed, 3 the kernel has no KBase device, 77 nothing to test on this host.
+set -u
+
+PREFIX="${TARKIN_VENDOR_GPU_PREFIX:-/usr/local/lib/tarkin-vendor-gpu}"
+MALI_DIR="$PREFIX/mali"
+SHIM="$PREFIX/lib/tarkin-egl-shim.so"
+PROBE="$PREFIX/bin/tarkin-gpu-probe"
+RENDER="${TARKIN_DRM_RENDER:-}"
+
+say()  { printf '%s\n' "$*"; }
+ok()   { printf '  ok      %s\n' "$*"; }
+no()   { printf '  missing %s\n' "$*"; }
+info() { printf '  ..      %s\n' "$*"; }
+
+# Find the vendor library. ChromeOS ships it at a fixed path; a copy made by the
+# reference installer lands under ~/gpu-test; an explicit --mali-source wins.
+find_mali() {
+	if [ -n "${TARKIN_MALI_SO:-}" ] && [ -r "${TARKIN_MALI_SO}" ]; then
+		printf '%s\n' "$TARKIN_MALI_SO"; return 0
+	fi
+	for f in "$MALI_DIR/libmali.so.0.54.1" "$MALI_DIR/libmali.so.0"; do
+		[ -r "$f" ] && { printf '%s\n' "$f"; return 0; }
+	done
+	# A live ChromeOS partition, read only. Never mounted here: if it is not
+	# already mounted, we say so rather than mounting something ourselves.
+	for f in /mnt/stateful_partition/opt/google/libmali.so.0.54.1 \
+	         /run/chromeos/mnt/root-a/usr/lib64/libmali.so.0.54.1; do
+		[ -r "$f" ] && { printf '%s\n' "$f"; return 0; }
+	done
+	return 1
+}
+
+cmd_status() {
+	say "== kernel"
+	if [ -e /dev/mali0 ]; then
+		ok "/dev/mali0 (KBase present)"
+	else
+		no "/dev/mali0 - this kernel has no Mali KBase driver"
+	fi
+	# A render node is reported as a fact about the kernel, never inferred from
+	# the presence of a GPU. "absent" is normal here; KBase is not a DRM driver.
+	rn=""
+	for r in /dev/dri/renderD*; do
+		[ -e "$r" ] && { rn="$r"; break; }
+	done
+	if [ -n "$rn" ]; then
+		ok "render node $rn exists"
+		dv="$(readlink -f "$rn/device/driver" 2>/dev/null || true)"
+		[ -n "$dv" ] && info "  its driver: $(basename "$dv")"
+	else
+		info "no /dev/dri/renderD* - expected on KBase; it is not a DRM 3D driver"
+	fi
+
+	say "== vendor stack ($PREFIX)"
+	if [ -d "$PREFIX" ]; then
+		for f in "$SHIM" "$PROBE"; do
+			if [ -e "$f" ]; then ok "$f"; else no "$f"; fi
+		done
+		if so="$(find_mali)"; then
+			ok "libmali: $so"
+			info "  $(wc -c <"$so" | tr -d ' ') bytes; a vendor binary, never committed"
+		else
+			no "libmali - install linux-firmware-mediatek does NOT provide it; it comes"
+			info "  from the machine's own ChromeOS partition or a copy you made"
+		fi
+	else
+		info "not installed; 'tarkin-gpu-mali install' builds the shim and the probe"
+	fi
+
+	say "== system Mesa (must stay the default)"
+	if command -v eglinfo >/dev/null 2>&1; then
+		info "eglinfo present; 'tarkin-gpu-mali renderer' compares the two paths"
+	else
+		info "eglinfo not installed (mesa-utils); not required"
+	fi
+	return 0
+}
+
+cmd_renderer() {
+	so="$(find_mali)" || { say "libmali: not installed"; return 2; }
+	[ -x "$PROBE" ] || { say "probe: not built (tarkin-gpu-mali install)"; return 2; }
+	MALI_DIR="$(dirname "$so")"
+	out="$(env LD_LIBRARY_PATH="$MALI_DIR" "$PROBE" 5 2>&1)" || rc=$?
+	printf '%s\n' "$out" | grep -E 'GL_RENDERER|state' | sed 's/^ *//'
+	return "${rc:-0}"
+}
+
+cmd_probe() {
+	[ -e /dev/mali0 ] || { say "no /dev/mali0: nothing to probe (this host has no KBase)"; return 3; }
+	so="$(find_mali)" || { say "libmali not installed; cannot test the vendor path"; return 2; }
+	[ -x "$PROBE" ] || { say "probe not built; run: tarkin-gpu-mali install"; return 2; }
+	MALI_DIR="$(dirname "$so")"
+	# shellcheck disable=SC2086
+	env LD_LIBRARY_PATH="$MALI_DIR" TARKIN_DRM_RENDER="$RENDER" "$PROBE" "$@"
+}
+
+cmd_session() {
+	# Printed rather than applied: this tool never exports into a caller's shell,
+	# because a compositor started from here has to be the *only* thing that sees
+	# it. `eval "$(tarkin-gpu-mali session labwc)"` is the caller's choice.
+	app="${1:-labwc}"
+	say "# experimental ChromeOS-Mali session for $app"
+	say "# reversible: nothing here changes a file"
+	if so="$(find_mali)"; then
+		libdir="$(dirname "$so")"
+	else
+		libdir="$MALI_DIR"
+	fi
+	say "export LD_LIBRARY_PATH=\"$libdir\""
+	say "export LD_PRELOAD=\"$SHIM\""
+	say "export TARKIN_EGL_SHIM_EXE=\"$app\""
+	[ -n "$RENDER" ] && say "export TARKIN_DRM_RENDER=\"$RENDER\""
+	say "export TARKIN_DRM_PRIMARY=\"\${TARKIN_DRM_PRIMARY:-/dev/dri/card0}\""
+	# Buffers are allocated through Mesa's software KMS path on purpose; the
+	# rendering into them is the vendor driver. See docs/VENDOR-GPU.md.
+	say "export GBM_ALWAYS_SOFTWARE=1"
+	say "unset LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE"
+	return 0
+}
+
+cmd_install() {
+	# The shim and the probe are built ON the machine: they link against the
+	# Alpine headers and libc that are actually there, and shipping a
+	# cross-built .so would be a guess about a libc we cannot test here.
+	srcdir="${TARKIN_VENDOR_GPU_SRC:-/usr/local/src/tarkin-vendor-gpu}"
+	cc="${CC:-cc}"
+	if ! command -v "$cc" >/dev/null 2>&1; then
+		say "no C compiler ($cc). Install one: apk add gcc musl-dev"
+		return 1
+	fi
+	for f in tarkin-egl-shim.c tarkin-gpu-probe.c; do
+		[ -r "$srcdir/$f" ] || { say "source missing: $srcdir/$f (is the tarkin rootfs installed?)"; return 1; }
+	done
+	# The probe needs libdrm's headers and EGL/GLES headers; the shim needs only
+	# EGL. Missing headers are a clear message, not a compiler wall.
+	[ -r /usr/include/libdrm/drm.h ] || { say "missing /usr/include/libdrm/drm.h: apk add libdrm-dev"; return 1; }
+	[ -r /usr/include/EGL/egl.h ] || { say "missing /usr/include/EGL/egl.h: apk add mesa-dev (or libegl-dev)"; return 1; }
+
+	mkdir -p "$(dirname "$SHIM")" "$(dirname "$PROBE")" || return 1
+	say "== building the shim (LD_PRELOAD object, no system path touched)"
+	# shellcheck disable=SC2086
+	$cc -O2 -shared -fPIC -o "$SHIM.tmp" "$srcdir/tarkin-egl-shim.c" -ldl || return 1
+	mv "$SHIM.tmp" "$SHIM"
+
+	say "== building the probe"
+	# shellcheck disable=SC2086
+	$cc -O2 -o "$PROBE.tmp" "$srcdir/tarkin-gpu-probe.c" -ldl -ldrm || return 1
+	mv "$PROBE.tmp" "$PROBE"
+
+	# The library itself is never copied by this tool from a place the caller
+	# did not name. If it already sits in the prefix, say where it came from.
+	if so="$(find_mali)"; then
+		ok "libmali already available at $so"
+	else
+		info "libmali is NOT in $MALI_DIR yet. This tool will not copy a"
+		info "proprietary binary from an unnamed location. Either:"
+		info "  TARKIN_MALI_SO=/path/to/libmali.so.0.54.1 tarkin-gpu-mali install"
+		info "or place the file at $MALI_DIR/libmali.so.0.54.1 yourself."
+	fi
+	say "== done. Next: tarkin-gpu-mali probe"
+	return 0
+}
+
+cmd_remove() {
+	if [ -d "$PREFIX" ]; then
+		say "removing $PREFIX (the only thing this tool ever writes)"
+		rm -rf "$PREFIX"
+		ok "removed; system Mesa was never touched"
+	else
+		info "nothing installed at $PREFIX"
+	fi
+	return 0
+}
+
+case "${1:-status}" in
+	status)   cmd_status ;;
+	probe)    shift; cmd_probe "$@" ;;
+	renderer) cmd_renderer ;;
+	session)  shift; cmd_session "$@" ;;
+	install)  cmd_install ;;
+	remove)   cmd_remove ;;
+	libmali-print) find_mali ;;
+	-h|--help|help)
+		sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' ;;
+	*)
+		say "unknown command: $1 (try --help)" >&2
+		exit 2 ;;
+esac
