@@ -376,7 +376,13 @@ case "$NET_MODE" in
   *) die "--network must be 'wpa' (wpa_supplicant + dhcpcd) or 'nm' (NetworkManager), not '$NET_MODE'." ;;
 esac
 
-[[ "$EUID" -eq 0 ]]   || die "Run this script as root, in VT2: sudo bash install.sh (or install/install-usb.sh)"
+# Root, or a test pretending to be. TARKIN_ASSUME_ROOT exists so the argument
+# parsing and the platform refusal can be exercised on a machine where root is
+# not available (CI's runners refuse unshare -r). It bypasses THIS gate only:
+# every later check -- the board, the devkeys, the device safety checks -- still
+# runs, and the thing it would then do is write to a block device that a
+# non-root test does not have. It cannot turn a refusal into a write.
+[[ "${TARKIN_ASSUME_ROOT:-0}" == 1 || "$EUID" -eq 0 ]]   || die "Run this script as root, in VT2: sudo bash install.sh (or install/install-usb.sh)"
 
 echo "=== postmarketOS-sur-Google-Tarkin-CM1406 v$TARKIN_VERSION - target: ASUS Chromebook CM1406 (Google Tarkin, MT8189) ==="
 (( DRY_RUN )) && echo "=== DRY RUN: nothing is downloaded, written or changed ==="

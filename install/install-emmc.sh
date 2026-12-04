@@ -110,7 +110,10 @@ done
 # ---------------------------------------------------------------------------
 # Gate 1: root
 # ---------------------------------------------------------------------------
-[[ ${EUID:-$(id -u)} -eq 0 ]] || die "Run as root: sudo bash install/install-emmc.sh --dry-run"
+# Root, or a test pretending to be (see the same hook in install-usb.sh). It
+# bypasses this gate only; gates 2-8 still run, and gate 7 needs artefacts that
+# a test machine does not have.
+[[ "${TARKIN_ASSUME_ROOT:-0}" == 1 || ${EUID:-$(id -u)} -eq 0 ]] || die "Run as root: sudo bash install/install-emmc.sh --dry-run"
 
 # ---------------------------------------------------------------------------
 # Gate 2: this must be postmarketOS on a Tarkin board, running from USB.

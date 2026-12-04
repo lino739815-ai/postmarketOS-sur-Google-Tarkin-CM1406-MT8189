@@ -30,6 +30,19 @@ with_desklib() {
 
 # ------------------------------------------------------------- platform ------
 
+
+# have_userns: can this machine run unshare -r at all?
+#
+# The installer scripts are exercised through TARKIN_ASSUME_ROOT, which needs no
+# privilege. This probe is kept for the eMMC dry-run, which needs a real root
+# shell to get past its board gate in some environments; a facility that is
+# missing is reported as a skip, never as a failure -- CI's runners refuse
+# unprivileged user namespaces, and a test that assumed them failed there.
+have_userns() {
+	command -v unshare >/dev/null 2>&1 || return 1
+	unshare -r /bin/true >/dev/null 2>&1
+}
+
 test_installer_detects_the_board_and_refuses_others() {
 	# The board check itself is in lib-chromeos.sh and already tested by the
 	# phase 13 suite; what matters here is that the installer still calls it
@@ -50,9 +63,10 @@ test_installer_requires_arm64_and_tarkin() {
 	# Run it as a user who is root, so the first gate that fails is the one
 	# about the machine and not the one about privileges. unshare -r gives a
 	# namespace where this is true without touching the host.
-	command -v unshare >/dev/null 2>&1 || { echo "no unshare(1) to host a fake root"; return 77; }
 	local out
-	out="$(unshare -r "$INSTALLER" --dry-run 2>&1)" || true
+	# TARKIN_ASSUME_ROOT bypasses the root gate only, so this runs everywhere,
+	# CI included. The board check that follows is the real thing being tested.
+	out="$(TARKIN_ASSUME_ROOT=1 "$INSTALLER" --dry-run 2>&1)" || true
 	[[ -n "$out" ]] || { echo "the installer produced no output at all"; return 1; }
 	# It must stop on the platform, saying what is missing, and not proceed.
 	printf '%s\n' "$out" | grep -qi 'rootdev\|not found\|Chromebook\|developer mode' \
@@ -515,9 +529,8 @@ test_minimal_writes_its_xinitrc() {
 test_desktop_flag_is_validated() {
 	# An unknown --desktop must be refused before anything is written, with the
 	# accepted names in the message.
-	command -v unshare >/dev/null 2>&1 || { echo "no unshare(1)"; return 77; }
 	local out
-	out="$(unshare -r "$INSTALLER" --desktop plasma 2>&1)" || true
+	out="$(TARKIN_ASSUME_ROOT=1 "$INSTALLER" --desktop plasma 2>&1)" || true
 	printf '%s\n' "$out" | grep -q -- '--desktop must be one of' \
 		|| { echo "an unknown desktop was not refused: $(printf '%s' "$out" | head -2)"; return 1; }
 }
@@ -561,6 +574,33 @@ test_kernel_verifier_resolves_from_the_stick() {
 	# and the function must actually use it
 	grep -q 'vk="\$TARKIN_VBOOT_PY"' "$lib" \
 		|| { echo "tarkin_verify_kernel does not use the resolved path"; return 1; }
+}
+
+
+test_the_root_hook_cannot_skip_the_real_checks() {
+	# TARKIN_ASSUME_ROOT exists so these tests run on CI. The danger of a hook
+	# like that is that it quietly becomes a blanket "pretend it worked", so
+	# this asserts what it must NOT do: with the hook set, the installer still
+	# stops on a non-CM1406 host, and it still refuses to go on.
+	local out
+	out="$(TARKIN_ASSUME_ROOT=1 "$INSTALLER" --dry-run 2>&1)" || true
+	printf '%s\n' "$out" | grep -q 'FAILED' \
+		|| { echo "with the root hook set, the installer did not stop"; return 1; }
+	printf '%s\n' "$out" | grep -qi 'rootdev\|not found\|Chromebook' \
+		|| { echo "it stopped for a reason other than the platform: $(printf '%s' "$out" | head -3)"; return 1; }
+	# and the hook must be able to bypass exactly one gate: the code has one
+	# occurrence, in the root check, not scattered through the script.
+	local n
+	n="$(grep -c 'TARKIN_ASSUME_ROOT' "$INSTALLER")"
+	(( n >= 1 )) || { echo "the hook is not in install-usb.sh"; return 1; }
+	# Only real code counts: comment lines that explain the hook are not uses.
+	# The single legitimate use is the line that also tests EUID.
+	local other
+	other="$(grep -n 'TARKIN_ASSUME_ROOT' "$INSTALLER" \
+		| grep -vE ':[[:space:]]*#' \
+		| grep -v 'EUID' || true)"
+	[[ -z "$other" ]] || { echo "the root hook is used outside the root gate: $other"; return 1; }
+	return 0
 }
 
 test_the_guide_exists_and_is_honest() {
@@ -615,6 +655,7 @@ t_run "minimal writes its .xinitrc"                     test_minimal_writes_its_
 t_run "--desktop validates its value"                    test_desktop_flag_is_validated
 t_run "each desktop maps to one session"                 test_each_desktop_maps_to_a_session
 t_run "the kernel verifier resolves from the stick"      test_kernel_verifier_resolves_from_the_stick
+t_run "the root hook cannot skip the real checks"        test_the_root_hook_cannot_skip_the_real_checks
 t_run "the guide exists and is honest"                   test_the_guide_exists_and_is_honest
 
 echo
