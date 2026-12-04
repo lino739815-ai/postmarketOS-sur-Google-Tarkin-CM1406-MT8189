@@ -669,10 +669,15 @@ test_devkeys_are_checked_and_the_caveat_is_stated() {
 busybox_only_run() {
   # busybox_only_run <script> args...
   local bb="$TMP/bbpath"
-  if [[ ! -x "$bb/grep" ]]; then
+  # The applet links are created once, but the check below that they exist must
+  # not be the same "if" that builds them: this path is wiped between runs by
+  # the same trap that removes $TMP, and a stale empty directory would make the
+  # function return 77 (skip) -- which run-all.sh counts as "skipped", not as a
+  # failure, so a broken applet path would quietly stop proving anything.
+  if [[ ! -e "$bb/grep" || ! -e "$bb/awk" ]]; then
     local a
     command -v busybox >/dev/null 2>&1 || return 77   # no busybox here
-    mkdir -p "$bb"
+    rm -rf "$bb"; mkdir -p "$bb"
     for a in awk sed grep dd od cut tr head tail sort cat ls stat mktemp \
              printf test chmod mkdir rm ln id date uname basename dirname wc \
              tee env cmp sha256sum; do

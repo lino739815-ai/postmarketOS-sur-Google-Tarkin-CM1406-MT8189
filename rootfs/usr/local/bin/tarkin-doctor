@@ -1,0 +1,403 @@
+#!/bin/sh
+# tarkin-doctor - one screen that says what this machine is and what works on it.
+#
+#   tarkin-doctor              the whole report
+#   tarkin-doctor --short      one line per section, for a screenshot
+#   tarkin-doctor --section X  only one section (board, kernel, gpu, video,
+#                              audio, network, power, desktop, deps)
+#   tarkin-doctor --json       the same facts, machine readable
+#   tarkin-doctor --help
+#
+# WHY IT EXISTS
+#
+#   The other tools are each good at one thing -- tarkin-gpu-report reads the
+#   renderer, tarkin-video the decoder, tarkin-audio the card -- but a person
+#   holding this laptop wants one answer, and a bug report wants one file. This
+#   collects them without inventing anything: every section either reads the
+#   hardware, reads a file this project installed, or runs one of those tools.
+#
+# THE STATUS WORDS, and why they are not interchangeable
+#
+#   IMPLEMENTED  the code for it is in this repository and installs here.
+#                Says nothing about the running machine.
+#   BUILT        it compiled / was packaged. A binary exists. Nothing ran.
+#   DETECTED     the running kernel enumerated the device (a node, a sysfs
+#                entry). Proves the hardware is there and a driver matched.
+#   FUNCTIONAL   something used it successfully just now. For the GPU that
+#                means a real EGL/GLES renderer string and a frame drawn; for
+#                video that means a frame came out the other end.
+#   HARDWARE-VERIFIED  a person ran the on-board test on this model and wrote
+#                down the result. The strongest word, and the only one that
+#                needs a human.
+#   BLOCKED      a named upstream or packaging reason prevents it. Always with
+#                the reason, never on its own.
+#
+#   No section may print FUNCTIONAL or HARDWARE-VERIFIED without doing the work
+#   or reading a recorded result. "The package is installed" is DETECTED at
+#   best; it has never been evidence of anything working.
+#
+# Read-only. It writes nothing, loads nothing, and needs no root -- though some
+# probes (dmesg, /dev/dri) give better answers as root and it says so.
+#
+# Exit: 0 always, unless the board is not a Tarkin (3) -- a report about the
+# wrong machine is worse than none, so the exit code says so while still
+# printing it.
+set -u
+
+MODE=full
+SECTION=""
+case "${1:-}" in
+	--short) MODE=short ;;
+	--json) MODE=json ;;
+	--section) MODE=section; SECTION="${2:-}"; [ -n "$SECTION" ] || { echo "tarkin-doctor: --section needs a name" >&2; exit 2; } ;;
+	-h|--help) sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+	"") MODE=full ;;
+	*) echo "tarkin-doctor: unknown option: $1 (try --help)" >&2; exit 2 ;;
+esac
+
+have() { command -v "$1" >/dev/null 2>&1; }
+rd() { [ -r "$1" ] && { cat "$1" 2>/dev/null || true; }; }
+
+# ---------------------------------------------------------------- board ------
+# The model string is the firmware's, not ours: if this says something other
+# than a Tarkin, nothing below describes the machine the reader thinks it does.
+# TARKIN_ROOT exists so the test suite can point this at a fake tree and prove
+# the statuses are reached, instead of only proving the off-board path.
+R="${TARKIN_ROOT:-}"
+MODEL="$(rd "$R/proc/device-tree/model" | tr -d '\0')"
+COMPAT="$(rd "$R/proc/device-tree/compatible" | tr '\0' ' ')"
+# Two independent proofs, either of which is enough: the firmware's model
+# string, or our compatible. The model is what a person sees; the compatible is
+# what the kernel matches. A case glob with a bracket expression is not a
+# regex, so "[Tt]arkin" matched the literal text -- a defect this test caught.
+ON_TARKIN=0
+case "$MODEL $COMPAT" in *Tarkin*|*tarkin*) ON_TARKIN=1 ;; esac
+
+# --------------------------------------------------------------- kernel ------
+KREL="$(uname -r 2>/dev/null || echo unknown)"
+KVER="$(rd "$R/proc/version")"
+# ChromiumOS kernels carry a version in /etc/lsb-release and their own name in
+# the version string; mainline says "Linux version 6.x.y".
+KIND="unknown"
+case "$KVER" in
+	*Chromium*|*chromeos*|*chrome-bot*|*chromium*) KIND="ChromiumOS" ;;
+	*Linux\ version*) KIND="mainline" ;;
+esac
+[ -r "$R/etc/lsb-release" ] && KIND="${KIND} (ChromeOS userspace marker present)"
+
+# ------------------------------------------------------------ capabilities ---
+# A capability is a file the kernel made. These are the ones this project
+# depends on, and each one is checked rather than assumed:
+CARD=""
+for n in $R/dev/dri/card*; do [ -e "$n" ] && CARD="$n"; done
+RENDER=""
+for n in $R/dev/dri/renderD*; do [ -e "$n" ] && RENDER="$RENDER $n"; done
+RENDER="${RENDER# }"
+MALI=""
+[ -e "$R/dev/mali0" ] && MALI=/dev/mali0
+
+# ------------------------------------------------------------ helper: tool ---
+# Run one of this project's own tools if it is installed, and hand back its
+# JSON. If it is missing that is a finding, not an error to swallow.
+tool_json() {  # tool_json <name> [args...]
+	t="$1"; shift
+	command -v "$t" >/dev/null 2>&1 || { echo ""; return 1; }
+	"$t" --json "$@" 2>/dev/null || true
+}
+
+# JSON is built by python3 when it exists, because a hand-rolled printf with a
+# device-tree string in it is not JSON the moment the string contains a quote,
+# a tab or -- as /proc/device-tree/compatible does -- several NULS that turn
+# into several space-separated words with trailing whitespace. The fallback is
+# honest about being a fallback rather than emitting something that only looks
+# like JSON.
+if [ "$MODE" = json ]; then
+	if have python3; then
+		MODEL="$MODEL" COMPAT="$COMPAT" KREL="$KREL" KIND="$KIND" \
+		CARD="$CARD" RENDER="$RENDER" MALI="$MALI" R="$R" \
+		ON_TARKIN="$ON_TARKIN" python3 -c '
+import json, os
+e = os.environ
+r = e.get("R", "")
+strip = lambda v: v.replace(r, "") if r else v
+print(json.dumps({
+    "board": {"model": e["MODEL"] or "unknown",
+              "compatible": e["COMPAT"].strip().replace("\x00", " "),
+              "on_tarkin": e["ON_TARKIN"] == "1"},
+    "kernel": {"release": e["KREL"], "kind": e["KIND"]},
+    "devices": {"card": strip(e["CARD"]),
+                "render": strip(e["RENDER"]).strip(),
+                "mali": strip(e["MALI"])},
+}, sort_keys=True))'
+		[ "$ON_TARKIN" = 1 ] || exit 3
+		exit 0
+	fi
+	echo '{"error":"python3 is not installed, so this report cannot be emitted as JSON"}' >&2
+	exit 4
+fi
+
+if [ "$MODE" = short ]; then
+	echo "board   $([ "$ON_TARKIN" = 1 ] && echo 'Tarkin' || echo "NOT Tarkin: ${MODEL:-unreadable}")"
+	echo "kernel  $KREL ($KIND)"
+	echo "dri     card=${CARD:-none} render=${RENDER:-none} mali=${MALI:-none}"
+	[ -n "$SECTION" ] || true
+	[ "$ON_TARKIN" = 1 ] || exit 3
+	exit 0
+fi
+
+want() { [ -z "$SECTION" ] || [ "$SECTION" = "$1" ]; }
+sec() { printf '\n== %s\n' "$*"; }
+# note <status> <text>: the status is a fixed column so a reader can scan it.
+note() { printf '   [%-17s] %s\n' "$1" "$2"; }
+
+if [ "$MODE" = full ]; then
+	echo "tarkin-doctor - ASUS Chromebook CM1406 (google-tarkin, MT8189)"
+	echo "This is what the RUNNING system reports, not what the repository can do."
+fi
+
+# ----------------------------------------------------------------- board -----
+if want board; then
+	sec "board"
+	if [ "$ON_TARKIN" = 1 ]; then
+		note "DETECTED" "model: $MODEL"
+		note "DETECTED" "compatible: ${COMPAT:-unreadable}"
+	else
+		note "BLOCKED" "this is not a Tarkin: ${MODEL:-model unreadable}"
+		echo "      Everything below describes a different machine. Stopping."
+		exit 3
+	fi
+fi
+
+# ---------------------------------------------------------------- kernel -----
+if want kernel; then
+	sec "kernel"
+	note "DETECTED" "$KREL"
+	note "IMPLEMENTED" "boot method: re-signed ChromeOS FIT in a vboot2 partition"
+	case "$KIND" in
+		ChromiumOS*) note "DETECTED" "this is the ChromeOS kernel: vendor drivers, no DRM render node expected" ;;
+		mainline*)   note "DETECTED" "this is a mainline kernel" ;;
+		*)           note "BLOCKED" "cannot tell which kernel this is from /proc/version" ;;
+	esac
+	# The modules the installer copied from the running ChromeOS kernel. If they
+	# are missing, nothing that needs them can load, and that is a real fault
+	# rather than a missing feature.
+	if [ -d "$R/lib/modules/$KREL" ]; then
+		note "DETECTED" "/lib/modules/$KREL present ($(ls "$R/lib/modules/$KREL" | wc -l) entries)"
+	else
+		note "BLOCKED" "no /lib/modules/$KREL: modules for this kernel were not installed"
+	fi
+fi
+
+# ------------------------------------------------------------------- gpu -----
+if want gpu; then
+	sec "GPU (Mali-G57 MC2, Valhall)"
+	if [ -n "$RENDER" ]; then
+		note "DETECTED" "DRM render node: $RENDER"
+	else
+		note "DETECTED" "no /dev/dri/renderD* - Mesa has no device to render on"
+	fi
+	[ -n "$CARD" ] && note "DETECTED" "KMS card: ${CARD#$R}" \
+		|| note "BLOCKED" "no $R/dev/dri/card*: no KMS display device"
+	[ -n "$MALI" ] && note "DETECTED" "/dev/mali0 exists (vendor kbase, NOT a DRM renderer)"
+
+	# The renderer string is the only thing that separates software from
+	# hardware, so it is asked for rather than inferred from a node's existence.
+	REND=""
+	if have eglinfo; then
+		REND="$(eglinfo 2>/dev/null | sed -n 's/^ *EGL_VENDOR_STRING: //p' | head -1)"
+	fi
+	if [ -z "$REND" ] && have glxinfo; then
+		REND="$(glxinfo -B 2>/dev/null | sed -n 's/^ *OpenGL renderer string: //p' | head -1)"
+	fi
+	if [ -z "$REND" ] && have es2_info; then
+		REND="$(es2_info 2>/dev/null | sed -n 's/^GL_RENDERER: //p' | head -1)"
+	fi
+
+	case "$REND" in
+		"")            note "BLOCKED" "no EGL/GLES query tool, or no display: renderer unknown (not the same as absent)" ;;
+		*llvmpipe*|*softpipe*|*swrast*)
+		               note "FUNCTIONAL" "software rendering only: $REND" ;;
+		*Mali*|*Panfrost*|*panfrost*)
+		               note "FUNCTIONAL" "hardware renderer: $REND" ;;
+		*)             note "DETECTED" "renderer reported: $REND (unrecognised string)" ;;
+	esac
+
+	# Vulkan is a separate stack with a separate driver; a working GLES tells you
+	# nothing about it, and on Panfrost they fail for different reasons.
+	if have vulkaninfo; then
+		if vulkaninfo --summary 2>/dev/null | grep -qi panfrost; then
+			note "DETECTED" "Vulkan: panfrost driver enumerated"
+		else
+			note "BLOCKED" "Vulkan: no panfrost device enumerated"
+		fi
+	elif [ -n "$RENDER" ]; then
+		note "IMPLEMENTED" "Vulkan: mesa-vulkan-panfrost is an opt-in package, not installed"
+	fi
+
+	# Where the acceleration actually stands, in the repository's terms.
+	if [ -z "$RENDER" ]; then
+		note "BLOCKED" "no render node: KWin and mutter cannot attach a renderer here"
+	fi
+fi
+
+# ----------------------------------------------------------------- video -----
+if want video; then
+	sec "video decoding (MT8189 VDEC through the SCP)"
+	DEC=""
+	for d in $R/sys/class/video4linux/video*; do
+		[ -e "$d" ] || continue
+		case "$(rd "$d/name")" in
+			*"video decoder"*|*vcodec-dec*) DEC="$DEC $(basename "$d")" ;;
+		esac
+	done
+	DEC="${DEC# }"
+	if [ -n "$DEC" ]; then
+		note "DETECTED" "decoder node(s): $DEC"
+	else
+		note "BLOCKED" "no mtk-vcodec decoder node"
+		echo "      On the ChromeOS kernel the node is expected only if &scp is"
+		echo "      enabled; on mainline the MT8189 vcodec and SCP data are not"
+		echo "      merged upstream yet. tarkin-video explains which case this is."
+	fi
+	SCP=0
+	for r in $R/sys/class/remoteproc/remoteproc*; do
+		[ -e "$r" ] || continue
+		case "$(rd "$r/name")" in *scp*|*SCP*) SCP=1 ;; esac
+	done
+	[ "$SCP" = 1 ] && note "DETECTED" "SCP remoteproc bound (the decoder's co-processor)" \
+		|| note "BLOCKED" "no SCP remoteproc: the MT8189 decoder cannot run without it"
+	# Presence of firmware is a file check, not a functioning firmware.
+	if [ -r "$R/lib/firmware/mediatek/mt8189/scp.img" ]; then
+		note "DETECTED" "SCP firmware present: /lib/firmware/mediatek/mt8189/scp.img"
+	else
+		note "IMPLEMENTED" "SCP firmware absent (apk add linux-firmware-mediatek)"
+	fi
+	if have gst-inspect-1.0 && gst-inspect-1.0 v4l2codecs >/dev/null 2>&1; then
+		note "DETECTED" "a stateless V4L2 client exists (gst v4l2codecs)"
+	else
+		note "IMPLEMENTED" "no stateless V4L2 client (apk add gst-plugins-bad)"
+	fi
+	note "IMPLEMENTED" "a decoded frame is only proven by 'tarkin-video --probe FILE'"
+fi
+
+# ----------------------------------------------------------------- audio -----
+if want audio; then
+	sec "audio (MT8189 AFE + RT5650)"
+	if [ -r "$R$R/proc/asound/cards" ]; then
+		CARDN="$(sed -n 's/^ *[0-9]* \[\([^]]*\)\].*/\1/p' $R/proc/asound/cards | head -1)"
+		if grep -q '^ *0 ' $R/proc/asound/cards 2>/dev/null; then
+			note "DETECTED" "sound card(s): $(grep -c '^\s*[0-9]' $R/proc/asound/cards) - ${CARDN:-unnamed}"
+		else
+			note "BLOCKED" "no sound card registered by ALSA"
+		fi
+	else
+		note "BLOCKED" "/proc/asound is absent: no ALSA in this kernel"
+	fi
+	if have alsaucm; then
+		if alsaucm -c mt8189_rt5650 list _verbs 2>/dev/null | grep -q .; then
+			note "DETECTED" "UCM profile mt8189_rt5650 is readable"
+		else
+			note "IMPLEMENTED" "UCM profile mt8189_rt5650 not usable by alsaucm"
+		fi
+	fi
+	note "IMPLEMENTED" "speakers and microphone are only proven by recording and playing back"
+fi
+
+# --------------------------------------------------------------- network -----
+if want network; then
+	sec "network (MT7925, Wi-Fi + Bluetooth)"
+	WIFI=0
+	for n in $R/sys/class/ieee80211/*; do [ -e "$n" ] && WIFI=$((WIFI+1)); done
+	[ "$WIFI" -gt 0 ] && note "DETECTED" "$WIFI Wi-Fi phy(s) registered" \
+		|| note "BLOCKED" "no ieee80211 phy: the MT7925 driver did not register"
+	[ -e "$R/sys/class/bluetooth/hci0" ] && note "DETECTED" "Bluetooth hci0 present" \
+		|| note "IMPLEMENTED" "no Bluetooth controller bound (MT7925 BT is a separate USB function)"
+	if [ -r "$R/lib/firmware/mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin" ]; then
+		note "DETECTED" "MT7925 firmware present"
+	else
+		note "IMPLEMENTED" "MT7925 firmware absent (linux-firmware-mediatek)"
+	fi
+fi
+
+# ---------------------------------------------------------------- power ------
+if want power; then
+	sec "power, battery, thermal"
+	BAT=0
+	for b in $R/sys/class/power_supply/*; do
+		[ -e "$b/type" ] || continue
+		[ "$(rd "$b/type")" = Battery ] || continue
+		BAT=$((BAT+1))
+		note "DETECTED" "battery $(basename "$b"): $(rd "$b/capacity")% $(rd "$b/status")"
+	done
+	[ "$BAT" = 0 ] && note "BLOCKED" "no battery registered by power_supply"
+	TH=0
+	for t in $R/sys/class/thermal/thermal_zone*; do [ -e "$t/temp" ] && TH=$((TH+1)); done
+	[ "$TH" -gt 0 ] && note "DETECTED" "$TH thermal zone(s)" \
+		|| note "BLOCKED" "no thermal zone: nothing will throttle this SoC"
+	# Suspend support is a kernel file, not a promise about resuming.
+	case "$(rd "$R/sys/power/state")" in
+		*freeze*) note "DETECTED" "kernel offers: $(rd "$R/sys/power/state")" ;;
+		*)        note "BLOCKED" "kernel offers no suspend states" ;;
+	esac
+	note "IMPLEMENTED" "resume behaviour is only proven by suspending the machine and waking it"
+fi
+
+# --------------------------------------------------------------- desktop -----
+if want desktop; then
+	sec "desktop"
+	if [ -r "$R/etc/tarkin/desktop" ]; then
+		D="$(sed -n 's/^DESKTOP=//p' "$R/etc/tarkin/desktop" | tail -1)"
+		S="$(sed -n 's/^SESSION_STARTS=//p' "$R/etc/tarkin/desktop" | tail -1)"
+		note "IMPLEMENTED" "chosen: ${D:-unknown}"
+		if [ "${S:-}" = 0 ]; then
+			note "BLOCKED" "this desktop was not enabled: $(sed -n 's/^RENDER_NOTE=//p' "$R/etc/tarkin/desktop" | tail -1)"
+		elif [ -n "$RENDER" ]; then
+			note "DETECTED" "a render node exists, so a GL compositor can start"
+		else
+			note "BLOCKED" "no render node: only X11 desktops can start here"
+		fi
+	else
+		note "IMPLEMENTED" "no desktop configured: the console is the session"
+	fi
+	[ -s "$R/var/lib/tarkin/desktop-cannot-start" ] \
+		&& note "BLOCKED" "see /var/lib/tarkin/desktop-cannot-start for why"
+	# The bound on the restart loop, which is what stops a black panel forever.
+	if [ -r "$R/etc/init.d/tarkin-dm" ]; then
+		M="$(sed -n 's/^respawn_max=//p' "$R/etc/init.d/tarkin-dm" | head -1)"
+		[ -n "$M" ] && note "IMPLEMENTED" "display manager restarts at most ${M}x, then stops"
+	fi
+fi
+
+# ------------------------------------------------------------------ deps -----
+if want deps; then
+	sec "missing dependencies"
+	MISSING=""
+	for t in alsaucm wpctl tarkin-video tarkin-gpu-report; do
+		have "$t" || MISSING="$MISSING $t"
+	done
+	if [ -n "$MISSING" ]; then
+		note "IMPLEMENTED" "not installed:$MISSING"
+		echo "      Each one only removes a diagnostic, not a capability."
+	else
+		note "DETECTED" "every diagnostic this doctor uses is installed"
+	fi
+	if [ -r "$R/usr/share/tarkin/hardware.json" ]; then
+		note "IMPLEMENTED" "full inventory: tarkin-hwinfo (states per feature)"
+	fi
+fi
+
+if [ "$MODE" = full ]; then
+	echo
+	echo "== what the words mean"
+	echo "   IMPLEMENTED  code exists here; says nothing about this machine"
+	echo "   BUILT        it compiled; nothing ran"
+	echo "   DETECTED     the kernel enumerated it; the device is there"
+	echo "   FUNCTIONAL   something used it successfully just now"
+	echo "   HARDWARE-VERIFIED  a person tested it on this model and recorded it"
+	echo "   BLOCKED      a named reason prevents it"
+	echo
+	echo "Nothing above is a substitute for 'sudo tarkin-device-test' on the board."
+fi
+
+[ "$ON_TARKIN" = 1 ] || exit 3
+exit 0

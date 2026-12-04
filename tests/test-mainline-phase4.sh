@@ -25,12 +25,18 @@ QUIGON="$ML/dts/reference/quigon/mt8189-quigon-all.dts"
 test_provenance_hashes_hold() {
   # Every verbatim copy is pinned. If someone edits a copied patch or DTS, the
   # analysis in docs/QUIGON-ANALYSIS.md is no longer about this repository.
+  #
+  # Phase 20 split the two ideas apart: reference/ holds the bytes as the
+  # reference project wrote them and THAT is what the hashes prove. A working
+  # patch may be rebased -- mainline-mt8189-gpu.patch had two hunk headers that
+  # made it unparseable and they were corrected -- so holding the working file
+  # to the reference hash would fail the build for a correct fix.
   local prov="$ML/patches/quigon/PROVENANCE.txt" n h f got
   [[ -f "$prov" ]] || { echo "no PROVENANCE.txt"; return 1; }
   while read -r n h _; do
     case "$n" in \#*|'') continue ;; esac
-    f="$ML/patches/quigon/$n"
-    [[ -f "$f" ]] || { echo "recorded but missing: $n"; return 1; }
+    f="$ML/patches/quigon/reference/$n"
+    [[ -f "$f" ]] || { echo "recorded but missing from reference/: $n"; return 1; }
     got="$(sha256sum "$f" | cut -d' ' -f1)"
     [[ "$got" == "$h" ]] || { echo "$n: $got != $h"; return 1; }
   done <"$prov"

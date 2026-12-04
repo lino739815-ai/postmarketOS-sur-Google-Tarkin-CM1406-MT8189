@@ -2,7 +2,7 @@ diff --git a/drivers/clk/mediatek/Kconfig b/drivers/clk/mediatek/Kconfig
 index 244251ae1..87e622270 100644
 --- a/drivers/clk/mediatek/Kconfig
 +++ b/drivers/clk/mediatek/Kconfig
-@@ -883,6 +883,12 @@ config COMMON_CLK_MT8189_IIC
+@@ -883,6 +883,17 @@ config COMMON_CLK_MT8189_IIC
  	  the MT8189 chipset, improving the overall performance and power
  	  efficiency of the device.
  

@@ -46,6 +46,7 @@ SUITES=(
   "phase18:test-phase18.sh"
   "phase19:test-phase19.sh"
   "phase19.1:test-phase19-1.sh"
+  "phase20:test-phase20.sh"
   "audio:test-audio.sh"
   "network:test-network.sh"
   "kernel:test-kernel.sh"

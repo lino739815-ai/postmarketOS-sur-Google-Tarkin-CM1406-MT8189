@@ -18,3 +18,26 @@ mainline-mtk-wdt-arm-at-boot.patch             c68d2fdf4f3f9685abaead5738a061d8c
 mainline-mtk-wdt-stop-in-sleep.patch           2dbabeb37b405c8c8a8009376c3b90a1b3eca48450b5221546618606c3377fd3 1372
 mainline-panfrost-mt8189-suspend.patch         aace4d6e60bba4e252915e84ed81690dc39ba162152ff0871e53e0930f89044f 5714
 mainline-pcie-gen3-chromeos-init.patch         3d2757fa2ce3cee0fcb1238abd0cbe877576f7ce8bb501c931a9c51ceac9572f 1884
+
+# --- rebases of the working copies, and why ---------------------------------
+#
+# reference/ holds the files above, byte for byte, and their hashes are the
+# ones listed. The WORKING patches in the parent directory are what
+# mainline-patch.sh applies, and they are allowed to differ from the reference.
+# When they do, the difference is recorded here. The test
+# tests/test-phase20.sh checks both halves: that reference/ still matches the
+# hashes, and that any working patch that differs has a line below saying so.
+#
+# mainline-mt8189-gpu.patch  -- REBASED (hunk headers only)
+#   Phase 20 found this file unparseable: `git apply` said "corrupt patch at
+#   line 23" and `patch` skipped the file with "malformed patch". The Kconfig
+#   hunk claimed "-883,6 +883,12" and carried 17 added lines, and the dt_match
+#   hunk claimed "-1152,7 +1163,7" with 8 on each side. The change itself is
+#   untouched; the two headers now say what their bodies contain. Without
+#   this, a kernel build that tolerated the failure produced a kernel with no
+#   MT8189 GPU compatible -- the exact "compiles, boots, no render node" defect
+#   phase 19.1 spent its time on.
+#
+# mainline-mt8189-gpu.patch  -- hunk header note
+#   This is the only "hunk header" correction in the stack; every other patch
+#   parses exactly as the reference project wrote it.

@@ -1,0 +1,170 @@
+#!/bin/sh
+# tarkin-gpu-preflight - will a kernel built from this tree actually give Mesa a GPU?
+#
+#   tarkin-gpu-preflight --tree /path/to/linux      check a prepared source tree
+#   tarkin-gpu-preflight --tree . --config .config  also check the kernel config
+#   tarkin-gpu-preflight --explain                  what it checks, and why
+#
+# Exit 0 = every check passed (the stack is coherent, nothing more);
+#      1 = at least one check failed, each with the file and line to fix;
+#      2 = the tree was not there or was not a kernel tree.
+#
+# WHAT THIS IS FOR
+#
+#   Phase 19.1 established that KWin 6 and mutter cannot start without a DRM
+#   render node. Everything about whether this board gets one is decided by a
+#   handful of facts that a build does not check: whether the GPU node's
+#   compatible string is in panfrost's table, whether the entry that matches it
+#   declares the right number of power domains, and whether the binding allows
+#   the string at all. A mismatch in any of them compiles cleanly and fails on
+#   the board with an empty /dev/dri, which is exactly the failure this project
+#   has spent three phases learning not to ship.
+#
+#   So this reads the SOURCE, the way a reviewer would, and refuses.
+#
+# WHAT IT CANNOT TELL YOU
+#
+#   Nothing here proves the GPU works. It proves the pieces agree with each
+#   other: the DT string exists in panfrost_drv.c, its data has as many power
+#   domains as the DT node names, the binding permits it, and CONFIG_DRM_PANFROST
+#   is on. Power sequencing, clocks and silicon behaviour are measured on the
+#   machine with 'tarkin-gpu-report'.
+set -u
+
+TREE=""
+CONFIG=""
+case "${1:-}" in
+	--explain)
+		sed -n '15,30p' "$0" | sed 's/^# \{0,1\}//'
+		exit 0 ;;
+esac
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--tree) TREE="${2:-}"; shift 2 || exit 2 ;;
+		--config) CONFIG="${2:-}"; shift 2 || exit 2 ;;
+		-h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		*) echo "unknown option: $1" >&2; exit 2 ;;
+	esac
+done
+[ -n "$TREE" ] || { echo "usage: tarkin-gpu-preflight --tree <kernel tree>" >&2; exit 2; }
+[ -d "$TREE" ] || { echo "tarkin-gpu-preflight: no such tree: $TREE" >&2; exit 2; }
+
+PF="$TREE/drivers/gpu/drm/panfrost/panfrost_drv.c"
+[ -r "$PF" ] || { echo "tarkin-gpu-preflight: $PF is missing: not a kernel tree?" >&2; exit 2; }
+
+fails=0
+ok()   { printf '   [ok]   %s\n' "$*"; }
+bad()  { printf '   [FAIL] %s\n' "$*"; fails=$((fails+1)); }
+skip() { printf '   [skip] %s\n' "$*"; }
+
+echo "== 1. the GPU node in our device tree"
+DTS=""
+for c in "$TREE/arch/arm64/boot/dts/mediatek/mt8189-tarkin.dts" \
+         "$(dirname "$0")/../../../kernel/mainline/dts/mt8189-tarkin.dts"; do
+	[ -r "$c" ] && { DTS="$c"; break; }
+done
+GPU_COMPAT=""
+if [ -n "$DTS" ]; then
+	# The first compatible string of the gpu node, e.g. "mediatek,mt8189-mali".
+	GPU_COMPAT="$(sed -n '/^[[:space:]]*gpu:[[:space:]]*gpu@/,/^[[:space:]]*};/p' "$DTS" \
+		| sed -n 's/.*compatible = "\([^"]*\)".*/\1/p' | head -1)"
+fi
+if [ -z "$GPU_COMPAT" ]; then
+	bad "no gpu node with a compatible string found in $DTS"
+else
+	ok "gpu node compatible: $GPU_COMPAT"
+fi
+
+echo
+echo "== 2. panfrost knows that string"
+if [ -n "$GPU_COMPAT" ] && grep -q "\"$GPU_COMPAT\"" "$PF"; then
+	ok "panfrost_drv.c has an of_match entry for $GPU_COMPAT"
+	# The data symbol it points at, then how many power domains that data has.
+	DATA="$(sed -n "s/.*\"$GPU_COMPAT\",[[:space:]]*\.data = &\([a-z0-9_]*\).*/\1/p" "$PF" | head -1)"
+	if [ -n "$DATA" ]; then
+		ok "it uses $DATA"
+		NDOM="$(awk -v sym="$DATA" '
+			$0 ~ "^static const struct panfrost_compatible " sym " = \\{" { on=1 }
+			on && /\.num_pm_domains[ \t]*=/ { gsub(/[^0-9]/,""); print; exit }
+			on && /^\};/ { exit }' "$PF")"
+		if [ -n "$NDOM" ]; then
+			ok "$DATA declares $NDOM power domain(s)"
+		else
+			bad "$DATA declares no .num_pm_domains (default is 1, optional)"
+		fi
+	else
+		bad "$GPU_COMPAT matches a line but no .data = &<symbol> follows it"
+	fi
+else
+	bad "panfrost_drv.c has NO entry for ${GPU_COMPAT:-<no compatible>}: the node binds to nothing"
+	echo "         A node whose first compatible is unknown falls back to its second"
+	echo "         (arm,mali-valhall-jm -> default_data, 1 optional domain), which is"
+	echo "         why this can look like it works while sequencing the wrong rails."
+fi
+
+echo
+echo "== 3. the DT says as many domains as the data expects"
+if [ -n "$DTS" ] && [ -n "${NDOM:-}" ]; then
+	GDT="$(sed -n '/^[[:space:]]*gpu:[[:space:]]*gpu@/,/^[[:space:]]*};/p' "$DTS" \
+		| sed -n '/power-domains = /,/;/p' | grep -o '<&[a-z0-9_]*' | wc -l)"
+	GDN="$(sed -n '/^[[:space:]]*gpu:[[:space:]]*gpu@/,/^[[:space:]]*};/p' "$DTS" \
+		| sed -n 's/.*power-domain-names = \(.*\)/\1/p' | grep -o '"[a-z0-9]*"' | wc -l)"
+	if [ "$GDT" = "$NDOM" ]; then
+		ok "the gpu node lists $GDT power domains, matching $NDOM"
+	else
+		bad "the gpu node lists $GDT power domains but $DATA expects $NDOM"
+	fi
+	if [ "$GDN" = "$GDT" ] && [ "$GDN" != 0 ]; then
+		ok "power-domain-names has $GDN entries, one per domain"
+	else
+		bad "power-domain-names has $GDN entries for $GDT domains: the driver matches by name"
+	fi
+else
+	skip "domain count not compared (no DT node or no data symbol)"
+fi
+
+echo
+echo "== 4. the binding permits the string"
+# The binding is what a dtbs_check enforces; a string the binding rejects makes
+# the DT 'invalid' even when every driver agrees with it.
+BIND=""
+for c in "$TREE/Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml" \
+         "$TREE/Documentation/devicetree/bindings/gpu/arm,mali-valhall-jm.yaml"; do
+	[ -r "$c" ] && BIND="$c"
+done
+if [ -n "$BIND" ]; then
+	if grep -q -- "- $GPU_COMPAT" "$BIND"; then
+		ok "arm,mali-bifrost.yaml lists $GPU_COMPAT"
+	else
+		bad "$GPU_COMPAT is not in $BIND: dtbs_check will reject the tree"
+	fi
+else
+	skip "no GPU binding document in this tree"
+fi
+
+echo
+echo "== 5. the kernel is configured to build it"
+if [ -n "$CONFIG" ] && [ -r "$CONFIG" ]; then
+	if grep -qx 'CONFIG_DRM_PANFROST=y' "$CONFIG" || grep -qx 'CONFIG_DRM_PANFROST=m' "$CONFIG"; then
+		ok "CONFIG_DRM_PANFROST is set (y or m)"
+	else
+		bad "CONFIG_DRM_PANFROST is not set: no panfrost, no render node"
+	fi
+	# devfreq/OPP is how the GPU gets its clock and voltage steps; without it the
+	# GPU still probes on some SoCs, but the OPP table is ignored.
+	if grep -qx 'CONFIG_PM_DEVFREQ=y' "$CONFIG"; then
+		ok "CONFIG_PM_DEVFREQ is set"
+	else
+		bad "CONFIG_PM_DEVFREQ is not set: the OPP table will not be used"
+	fi
+else
+	skip "no --config given: the configuration was not checked"
+fi
+
+echo
+if [ "$fails" -eq 0 ]; then
+	echo "== all checks passed. This says the pieces AGREE, not that the GPU works."
+	exit 0
+fi
+echo "== $fails check(s) failed. A kernel built like this boots with no render node."
+exit 1
