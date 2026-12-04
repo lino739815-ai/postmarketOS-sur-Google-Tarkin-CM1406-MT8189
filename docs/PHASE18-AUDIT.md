@@ -1,5 +1,11 @@
 # Phase 18 — audit of the phase 17 work
 
+> **Historical document.** This is the phase 18 audit of the phase 17 work,
+> carried out against commit `4611a83`. The defects it records are fixed; the
+> measurements are kept because they say what was wrong and why it survived.
+> For the current state see [`VENDOR-GPU.md`](VENDOR-GPU.md) and
+> [`PHASE-18-DEVICE-TEST.md`](PHASE-18-DEVICE-TEST.md).
+
 This is the "correct any defects before proceeding" step, done first and
 committed separately so the defect and its fix are visible in one place.
 
