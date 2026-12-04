@@ -10,9 +10,13 @@
 # comment. The patches are NOT vendored in this repository: they change weekly,
 # and a stale copy pretending to be exact would be worse than no copy.
 #
-# The only patch that lives here is the GPU compatible, which nobody has posted
-# upstream (patches/gpu-mt8189-compatible.patch). It is applied by name, last,
-# and it is expected to need a rebase.
+# The GPU compatible is the one thing nobody has posted upstream. It is NOT a
+# separate patch in the stack: patches/quigon/mainline-mt8189-gpu.patch already
+# carries it, next to the mfgcfg clock driver that has to exist before panfrost
+# can power the GPU up. patches/gpu-mt8189-compatible.patch is kept as a
+# one-hunk reference of that change for reviewers, and apply_gpu() below refuses
+# to apply it when the compatible is already present -- applying both made
+# `git am` fail on the second copy, which looked like a broken stack.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -100,6 +104,14 @@ apply_series() {
 apply_gpu() {
   local p="$ML_ROOT/patches/gpu-mt8189-compatible.patch"
   [[ -f "$p" ]] || { warn "no GPU patch"; return 0; }
+  # The compatible is already in the tree once quigon/mainline-mt8189-gpu.patch
+  # has been applied. Applying the reference patch on top of that duplicates the
+  # same hunk and fails with a conflict that looks like a stack problem. Check
+  # first, and say which case we are in.
+  if grep -q 'mediatek,mt8189-mali' "$TARKIN_ML_SRC/drivers/gpu/drm/panfrost/panfrost_drv.c" 2>/dev/null; then
+    info "the mt8189 compatible is already applied (via quigon/mainline-mt8189-gpu.patch); nothing to do"
+    return 0
+  fi
   say "Applying the GPU compatible (proposal, may need a rebase)"
   if git apply --check "$p" 2>/dev/null; then
     git apply "$p"

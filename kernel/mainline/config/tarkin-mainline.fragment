@@ -114,6 +114,60 @@ CONFIG_HID_MULTITOUCH=m
 CONFIG_BATTERY_SBS=m
 CONFIG_CHARGER_CROS_USBPD=m
 
+# --- video decoding (stage 7) -----------------------------------------------
+# The MT8189 decoder is driven through the SCP co-processor over IPI, not by the
+# AP alone: the device tree node carries `mediatek,scp = <&scp>` and the driver
+# refuses to probe without it ("could not get vdec scp handle" -> -EPROBE_DEFER).
+# So this block is three dependencies, not one, and enabling only the first is
+# the mistake that produces a board with no /dev/video* and no explanation.
+#
+#   1. the decoder driver itself (stateless V4L2 mem2mem)
+#   2. the SCP remoteproc it talks to, and the rpmsg transport it uses
+#   3. the MT8189 SCP platform data -- which does NOT exist upstream yet; see
+#      series/75-scp.series and docs/HARDWARE-VIDEO-DECODING.md section 5
+#
+# With 1 and 2 but not 3, the SCP driver has no compatible for mt8189 and the
+# node never binds; with 3 but not 1 and 2, nothing requests the firmware.
+CONFIG_MEDIA_SUPPORT=y
+CONFIG_MEDIA_PLATFORM_SUPPORT=y
+CONFIG_VIDEO_DEV=y
+CONFIG_V4L2_MEM2MEM_DEV=y
+CONFIG_VIDEOBUF2_CORE=y
+CONFIG_VIDEOBUF2_V4L2=y
+CONFIG_VIDEOBUF2_DMA_CONTIG=y
+CONFIG_VIDEOBUF2_VMALLOC=y
+CONFIG_MEDIA_CONTROLLER=y
+# The Kconfig chain for VIDEO_MEDIATEK_VCODEC is longer than it looks. Read
+# from the driver's Kconfig, it is:
+#   depends on VIDEO_DEV && VIDEO_V4L2
+#   depends on V4L_MEM2MEM_DRIVERS
+#   depends on MTK_IOMMU || COMPILE_TEST
+#   depends on MTK_SMI  || COMPILE_TEST
+#   depends on VIDEO_MEDIATEK_VPU || MTK_SCP
+# Skipping V4L_MEM2MEM_DRIVERS or MTK_SMI silently drops the whole driver from
+# the build, and the result on the board is "no /dev/video*" with no error.
+CONFIG_V4L_MEM2MEM_DRIVERS=y
+CONFIG_MTK_SMI=y
+# V4L2 requests plus the stateless codec controls the client must supply per
+# frame. Without these the driver builds but exposes no usable stateless format.
+CONFIG_VIDEO_V4L2_SUBDEV_API=y
+CONFIG_V4L2_H264=y
+CONFIG_V4L2_VP9=y
+# The MT8189 compatible is added by series/50-vcodec.series. Until that series
+# is filled in, this symbol is set but the driver has no mt8189 entry: the node
+# stays unbound. That is the honest state and tarkin-video reports it as such.
+CONFIG_VIDEO_MEDIATEK_VCODEC=y
+CONFIG_VIDEO_MEDIATEK_VCODEC_SCP=y
+CONFIG_VIDEO_MEDIATEK_MDP=y
+# The co-processor. MTK_SCP compiles the rproc and the SCP IPI mailbox; MTK_SCP
+# alone is not enough on this SoC, because its SCP has two clusters and a
+# secure-domain register that only the mt8189 platform data describes.
+CONFIG_REMOTEPROC=y
+CONFIG_MTK_SCP=y
+CONFIG_RPMSG=y
+CONFIG_RPMSG_MTK_SCP=y
+CONFIG_RPMSG_VIRTIO=y
+
 # --- sound (stage 6) ---------------------------------------------------------
 # The machine driver for mt8189 + RT5650 does not exist upstream: this enables
 # the codec and the platform, the wiring is still to be written.

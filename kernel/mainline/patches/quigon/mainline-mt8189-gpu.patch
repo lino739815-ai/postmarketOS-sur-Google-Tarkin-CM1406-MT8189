@@ -12,6 +12,11 @@ index 244251ae1..87e622270 100644
 +	help
 +	  Clock driver for the MT8189 GPU (MFG) subsystem.
 +
++	  The BG3D gate lives inside the MFG power domain, so this driver needs
++	  runtime PM: reading the gate with the domain off is an SError. It also
++	  carries the MFG PLL reference mux that panfrost's OPP table assumes.
++	  Enable this together with DRM_PANFROST, not instead of it.
++
  config COMMON_CLK_MT8189_SCP
  	tristate "Clock driver for MediaTek MT8189 scp"
  	depends on COMMON_CLK_MT8189

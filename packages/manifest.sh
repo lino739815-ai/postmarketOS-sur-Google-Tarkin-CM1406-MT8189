@@ -194,6 +194,42 @@ linux-edge
 linux-postmarketos-mediatek-mt8183
 "
 
+# Hardware video decoding: an OPT-IN set, installed by nobody by default.
+#
+# Why it is opt-in and not part of TARKIN_PKGS_MANDATORY: on the ChromeOS
+# kernel we boot, the MT8189 decoder node exists in the device tree but its SCP
+# co-processor is disabled, so no /dev/video* decoder node is created and these
+# packages can decode nothing. They are shipped as a set because the moment a
+# kernel does bind the decoder (the experimental mainline one, once the posted
+# MT8189 vcodec series is in), the userspace half must already be right -- and
+# because a tester needs gst-inspect-1.0 to tell the difference between
+# "no client" and "no node". See docs/HARDWARE-VIDEO-DECODING.md.
+#
+# The split matters: the MediaTek decoder is STATELESS, so the client must be a
+# V4L2-requests client. In GStreamer that is the v4l2codecs plugin from
+# gst-plugins-bad (v4l2slh264dec, v4l2slvp9dec, ...). ffmpeg's v4l2_m2m is
+# STATEFUL and cannot drive this hardware; ffmpeg is here for software decoding
+# and for probing, never as the hardware path.
+#
+# linux-firmware-mediatek is in this set because it carries
+# mediatek/mt8189/scp.img, and the decoder is driven by that co-processor: no
+# firmware means no SCP means -EPROBE_DEFER forever. Phase 15 believed the blob
+# could not be redistributed and therefore left it out of every install path,
+# which was wrong -- its WHENCE entry says "Licence: Redistributable" and Alpine
+# packages it. Installing the distribution's package is how a project may ship it
+# without republishing MediaTek's binary; see docs/SCP-FIRMWARE.md.
+#
+# It is ~4 MiB of firmware for one SoC family and is harmless on any board, but
+# it stays in the opt-in set rather than the mandatory one: nothing in the
+# default (ChromeOS-kernel) configuration can use the decoder.
+TARKIN_PKGS_HWVIDEO="
+gst-plugins-bad
+gstreamer-tools
+v4l-utils
+ffmpeg
+linux-firmware-mediatek
+"
+
 # Experimental GPU path: panfrost's *Vulkan* driver exists in Mesa for aarch64 in
 # Alpine (subpackage mesa-vulkan-panfrost), so Vulkan can be attempted without
 # any blob. It is NOT installed by default: without a render node it only adds
@@ -203,7 +239,21 @@ TARKIN_PKGS_GPU_EXPERIMENTAL="
 mesa-vulkan-panfrost
 vulkan-loader
 mesa-utils
+gcc
+musl-dev
+libdrm-dev
 "
+# The last three are for tarkin-gpu-mali install, which compiles the EGL shim
+# and the probe ON the machine (docs/VENDOR-GPU.md 5). They are in this opt-in
+# list rather than in the base set because a Compiler on every stick for a path
+# nobody has validated would be the wrong default. The vendor library itself is
+# never packaged: it is proprietary and comes from the machine's own ChromeOS
+# partition, under the user's control.
+
+# The diagnostics need nothing beyond what the base set already installs:
+# tarkin-gpu-report, tarkin-gpu-mali and scripts/device/* are shell and are
+# copied from this repository's rootfs/ tree, so they are present on every
+# stick whether or not any experimental component is enabled.
 
 # Alternative network stacks. The default (TARKIN_NET_MODE=wpa) installs nothing
 # from here: wpa_supplicant + dhcpcd are already in TARKIN_PKGS_NETWORK.

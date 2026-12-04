@@ -177,14 +177,18 @@ test_firmware_paths_are_consistent_everywhere() {
   [[ -n "$dir" ]] || { echo "lib-modules.sh no longer defines TARKIN_FIRMWARE_DIR"; return 1; }
   [[ "$dir" == /lib/* ]] \
     || { echo "firmware goes to $dir, which the kernel's loader does not read"; return 1; }
-  # the inventory's firmware files must all be fetched by the installer
+  # the inventory's firmware files must be accounted for by the installer:
+  # either it fetches them, or the entry explains why it cannot. A firmware entry
+  # with no note must be fetchable BY NAME; "inside the kernel image" or
+  # "not redistributable" is not a path, and used to pass this check only because
+  # the join produced a single line and the loop therefore never ran.
   local fw rc=0
-  while read -r fw; do
+  while read -r fw note; do
     [[ -n "$fw" ]] || continue
     fw="${fw##*/}"
-    grep -qF -- "$fw" "$INSTALLER" \
-      || { echo "the inventory lists $fw but the installer never fetches it"; rc=1; }
-  done < <(jget '"\\n".join(x for f in d["features"] for x in f["firmware"])')
+    grep -qF -- "$fw" "$INSTALLER" && continue
+    [[ -n "$note" ]] || { echo "the inventory lists $fw but the installer never fetches it, and nothing explains why"; rc=1; }
+  done < <(jget '"\n".join(x + "\t" + (f.get("firmware_note") or "") for f in d["features"] for x in f["firmware"])')
   return $rc
 }
 
@@ -258,6 +262,22 @@ test_matrix_can_be_printed_on_the_stick() {
     || { echo "tarkin-hwinfo does not parse"; return 1; }
 }
 
+test_jget_joins_produce_real_lines() {
+  # Regression, found in phase 15. The expression was written as
+  #     jget '"\\n".join(...)'
+  # which is a LITERAL backslash-n, not a newline: the output was one long line.
+  # A loop over it then checked one nonsense string instead of every dependency,
+  # so the manifest test could neither find a missing package nor fail honestly.
+  # Every join in this file must produce one line per item.
+  local n_lines
+  # No outer double quotes: the argument already contains double quotes, and
+  # wrapping the substitution in "..." makes the first of them close the string.
+  n_lines=$(jget '"\n".join(x for f in d["features"] for x in f["userspace"])' | wc -l)
+  (( n_lines > 5 )) || { echo "the userspace join produced $n_lines line(s); it must produce one per dependency"; return 1; }
+  n_lines=$(jget '"\n".join(x for f in d["features"] for x in f["firmware"])' | wc -l)
+  (( n_lines > 2 )) || { echo "the firmware join produced $n_lines line(s)"; return 1; }
+}
+
 test_manifest_packages_every_userspace_dependency() {
   # A userspace dependency the inventory names must actually be installable: it
   # must appear in the package manifest. This is how a missing package is caught
@@ -267,13 +287,13 @@ test_manifest_packages_every_userspace_dependency() {
     [[ -n "$dep" ]] || continue
     case "$dep" in
       # provided by tarkin-config / tarkin itself, not an apk package
-      "tarkin UCM profile"|"usb-storage in the initramfs-less boot"|"libexec/tarkin/audio-jack (evdev watcher)"|"console.env XKB_DEFAULT_LAYOUT"|"i2c-hid"|"hid-multitouch"|"libinput quirk") continue ;;
+      "tarkin UCM profile"|"usb-storage in the initramfs-less boot"|"libexec/tarkin/audio-jack (evdev watcher)"|"console.env XKB_DEFAULT_LAYOUT"|"i2c-hid"|"hid-multitouch"|"libinput quirk"|"tarkin-kbd-backlight (an OpenRC service in this rootfs)"|"libdrm (pulled in by mesa-gbm)") continue ;;
     esac
     # strip a parenthetical
     dep="${dep%% (*}"
     grep -qF -- "$dep" "$MANIFEST" \
       || { echo "the inventory needs '$dep' but packages/manifest.sh does not install it"; rc=1; }
-  done < <(jget '"\\n".join(x for f in d["features"] for x in f["userspace"])')
+  done < <(jget '"\n".join(x for f in d["features"] for x in f["userspace"])')
   return $rc
 }
 
@@ -290,6 +310,7 @@ t_run "every integrated feature has an integration" test_every_integrated_featur
 t_run "the on-board suite covers open items"       test_hardware_suite_covers_the_open_items
 t_run "the matrix is printable on the stick"       test_matrix_can_be_printed_on_the_stick
 t_run "userspace deps are all in the manifest"     test_manifest_packages_every_userspace_dependency
+t_run "inventory joins yield one line per item"     test_jget_joins_produce_real_lines
 
 echo
 t_summary

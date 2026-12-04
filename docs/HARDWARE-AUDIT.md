@@ -290,14 +290,48 @@ stock ChromeOS kernel, and that is a deliberate architectural choice
 | Capability | Why impossible here |
 |---|---|
 | Mesa / OpenGL / Vulkan acceleration | No DRM render node. KBase exposes `/dev/mali0`, which Mesa does not speak |
-| Hardware video decode | The MT8189 V4L2 stateless decoder is not in our userspace stack, and ChromeOS's is not reachable from a plain rootfs |
+| Hardware video decode **on this project's kernel** | The kernel we ship is mainline, where three series are unmerged (the vcodec compatible, the SCP platform data, and the SCP clock provider). The decoder *is* reachable on the stock ChromeOS kernel (the board enables `&scp`); what is missing is a port of that path, not a working decoder — see `docs/HARDWARE-VIDEO-DECODING.md` §4 and §7. The firmware is no longer part of this: it is redistributable and packaged, see `docs/SCP-FIRMWARE.md` |
 | Mainline kernel features | Upstream 6.6 has no `MT8189` arch support, no pinctrl/clk for it, and our DTS does not compile. `docs/KERNEL-MAINLINE.md` covers this |
 | GPU via panfrost | Requires the mainline kernel above; verdict **B** |
 | Any feature requiring a firmware update | This project never writes firmware, GBB, or write protection |
 
-The path to acceleration is a mainline MT8189 kernel with panfrost and a working
-eDP binding. That is a multi-month upstream effort, and pretending otherwise
-would be the exact overstatement the project's evidence rules forbid.
+The path to GPU acceleration is a mainline MT8189 kernel with panfrost and a
+working eDP binding. That is a multi-month upstream effort, and pretending
+otherwise would be the exact overstatement the project's evidence rules forbid.
+
+The path to hardware video decode is shorter but has a wall at the end: two
+posted series (`50-vcodec`, `75-scp`) plus a MediaTek `scp.img` that this project
+will not ship. The software side of that is prepared and tested here; the
+firmware is the part no amount of work in this repository can supply.
+
+A new section follows on the decoding path specifically, because it is the one
+place where the ChromeOS and mainline answers genuinely differ.
+
+---
+
+## 14. Hardware video decoding — MT8189 VDEC
+
+| | |
+|---|---|
+| block | `vdec@16000000` + `vcodec_core@16025000`, decoder only; `venc@17020000` is a separate block and out of scope **[SRC]** |
+| driver | `media: mediatek: vcodec`, **stateless** V4L2 mem2mem, single core, driven through the SCP over IPI **[SRC]** |
+| 6.6 | `CONFIG_VIDEO_MEDIATEK_VCODEC=y`, `_VPU=y`, `_MDP=y` in `chromiumos-mediatek.flavour.config`; `mt8189.dtsi` declares the node with `mediatek,scp = <&scp>` **[SRC]** |
+| board | `mt8189-skywalker.dtsi` **enables** `&scp` with `firmware-name = "mediatek/mt8189/scp.img"` and a 0x2900000 reserved region. There is no `&vdec` override, and none is needed: the node has no `status` property **[SRC]** |
+| firmware | `mediatek/mt8189/scp.img`. **Redistributable** per its WHENCE entry, shipped by the distribution in `linux-firmware-mediatek`, and deliberately not in this repository (docs/SCP-FIRMWARE.md) |
+| DT | `/video-codec@16000000`, `/video-codec@16000000/video-codec@16025000`, `/scp@1c400000` |
+| userspace | GStreamer `v4l2codecs` (`v4l2slh264dec`, `v4l2slvp9dec`) — the only stateless client. **Not** ffmpeg `v4l2_m2m`, **not** the old `v4l2h264dec`, **no** VA-API driver exists |
+| codecs | H.264 High-10 L5.2, VP9 p0+p2 L5.2; HEVC is **Main Still Picture L4 only** (still images, not video); VP8 and MPEG-4 are product-sheet claims not in the platform data **[OPEN]**; **no AV1** — that is MT8196 **[SRC]** |
+| gap | On **ChromeOS**: none for reachability. On the **mainline kernel this repo ships**: `mediatek,mt8189-vcodec-dec` and `mediatek,mt8189-scp` are unmerged (series 50-vcodec, 75-scp), and the firmware cannot be shipped |
+| proof | `sudo tarkin-video`, `--json`, then `--probe clip.h264`. `v4l2-ctl --list-devices` and `gst-inspect-1.0 v4l2codecs` name the layers |
+
+The states, applied without optimism: `compiled` **yes**, `integrated` **yes**
+(the tooling, the packages, the mainline config, the two named series),
+`detected` / `initialised` / `on_hardware` / `functional` **null**. No CM1406 has
+run this project's software, so nothing beyond `integrated` can be claimed.
+
+This section corrects an error in the first draft of the audit, which said the
+board disabled the SCP. `test-video.sh` now pins the corrected claim so it
+cannot drift back.
 
 ---
 

@@ -1,0 +1,240 @@
+#!/bin/sh
+# tarkin-gpu-report - one GPU report, human-readable or JSON, from facts only.
+#
+# The rule this tool lives by: every line is something measured on this machine,
+# and nothing is inferred from anything else. In particular EGL initialising does
+# NOT mean the GPU is used, and a renderer string is only a GPU renderer if it
+# says so.
+#
+#   tarkin-gpu-report            readable report
+#   tarkin-gpu-report --json     the same findings as one JSON object
+#   tarkin-gpu-report --out FILE write it to FILE as well
+#
+# Exit codes:
+#   0  a hardware renderer was identified AND dma-buf was verified
+#   1  something that should have worked failed
+#   2  the vendor stack is not installed (not a failure: the default state)
+#   3  rendering works but scanout is unverified (no DRM card)
+#   4  rendering works but a compositor would need the EGL shim
+#   77 no GPU path on this machine at all
+set -u
+
+JSON=0
+OUT=""
+PREFIX="${TARKIN_VENDOR_GPU_PREFIX:-/usr/local/lib/tarkin-vendor-gpu}"
+PROBE="$PREFIX/bin/tarkin-gpu-probe"
+MALI_DIR="$PREFIX/mali"
+REPORT="$(mktemp "${TMPDIR:-/tmp}/tarkin-gpu-report.XXXXXX")" || {
+	echo "cannot create a temporary file" >&2
+	exit 1
+}
+trap 'rm -f "$REPORT"' EXIT INT TERM HUP
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--json) JSON=1 ;;
+	--out)
+		[ $# -ge 2 ] || { echo "--out needs a path" >&2; exit 2; }
+		OUT="$2"; shift ;;
+	-h|--help)
+		sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+		exit 0 ;;
+	*)
+		echo "unknown option: $1 (try --help)" >&2
+		exit 2 ;;
+	esac
+	shift
+done
+
+# ---- helpers --------------------------------------------------------------
+
+# A JSON string, escaped. The report embeds kernel strings and dmesg lines, so
+# this is not optional.
+jstr() {
+	printf '%s' "$1" | tr -d '\000' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' \
+		-e 's/	/\\t/g' | tr '\n' ' ' | sed -e 's/  */ /g'
+}
+
+# Collect kernel facts once.
+KBASE=0
+[ -e /dev/mali0 ] && KBASE=1
+# TARKIN_FAKE_KBASE=1 makes the tools behave as if KBase were present, so the
+# probe and the classification can be exercised on a machine that has no Mali.
+# It exists for the test suite and is documented as such; it does NOT make the
+# probe succeed at anything, because the probe still has to load a real library
+# and render through it. A fake can therefore never produce a HARDWARE verdict
+# on its own -- which is exactly the property that keeps "never simulate a
+# hardware pass" true.
+if [ "${TARKIN_FAKE_KBASE:-0}" = 1 ]; then
+	KBASE=1
+fi
+RENDER_NODE=""
+for r in /dev/dri/renderD*; do
+	[ -e "$r" ] && { RENDER_NODE="$r"; break; }
+done
+CARD=""
+for c in /dev/dri/card*; do
+	[ -e "$c" ] && { CARD="$c"; break; }
+done
+PANFROST_LOADED=0
+[ -d /sys/module/panfrost ] && PANFROST_LOADED=1
+KERNEL_DRIVER=""
+if [ -n "$CARD" ]; then
+	KERNEL_DRIVER="$(basename "$(readlink -f "$CARD/device/driver" 2>/dev/null)" 2>/dev/null || true)"
+fi
+KERNEL="$(uname -r 2>/dev/null || echo unknown)"
+MALI_SO=""
+for m in "$MALI_DIR/libmali.so.0.54.1" "$MALI_DIR/libmali.so.0"; do
+	[ -r "$m" ] && { MALI_SO="$m"; break; }
+done
+
+# The software renderer, as *Mesa* would report it, if Mesa is installed. This is
+# a separate probe from the vendor one on purpose: the two drivers must never be
+# confused, and the comparison is the interesting part of the report.
+MESA_RENDERER=""
+if command -v eglinfo >/dev/null 2>&1; then
+	MESA_RENDERER="$(eglinfo 2>/dev/null | sed -n 's/.*OpenGL ES profile renderer: *//p' | head -1)"
+	if [ -z "$MESA_RENDERER" ]; then
+		MESA_RENDERER="$(eglinfo 2>/dev/null | sed -n 's/.*renderer: *//p' | head -1)"
+	fi
+fi
+
+# ---- the vendor probe -----------------------------------------------------
+
+VENDOR_EXIT=77
+VENDOR_JSON=""
+if [ -x "$PROBE" ] && [ "$KBASE" = 1 ]; then
+	VENDOR_JSON="$(env LD_LIBRARY_PATH="$MALI_DIR" "$PROBE" --json 5 2>/dev/null)"
+	VENDOR_EXIT=$?
+elif [ "$KBASE" = 0 ]; then
+	VENDOR_EXIT=77
+else
+	VENDOR_EXIT=2
+fi
+
+# Pull two values out of the probe's JSON without a JSON parser: the probe
+# emits one line with fixed keys, and we only need the verdict word and the
+# renderer. A parser would be nicer; python3 is not guaranteed on this image.
+VENDOR_MEANING=""
+if [ -n "$VENDOR_JSON" ]; then
+	VENDOR_MEANING="$(printf '%s' "$VENDOR_JSON" | sed -n 's/.*"meaning":"\([^"]*\)".*/\1/p')"
+fi
+
+# ---- classification -------------------------------------------------------
+
+# HARDWARE / SOFTWARE / NONE, from the vendor probe's verdict, never from the
+# mere presence of a library or a device node.
+CLASS="NONE"
+CLASS_WHY="no KBase device on this kernel"
+if [ "$KBASE" = 1 ]; then
+	if [ -z "$MALI_SO" ]; then
+		CLASS="NONE"
+		CLASS_WHY="KBase is present but the vendor library is not installed"
+	elif [ -z "$VENDOR_JSON" ]; then
+		CLASS="NONE"
+		CLASS_WHY="the probe did not run (not built?)"
+	else
+		case "$VENDOR_EXIT" in
+		0|3|4)
+			CLASS="HARDWARE"
+			CLASS_WHY="the vendor probe rendered through libmali"
+			;;
+		1)
+			CLASS="SOFTWARE"
+			CLASS_WHY="a probe step failed; if the renderer was llvmpipe then the vendor stack is not in use"
+			;;
+		*)
+			CLASS="NONE"
+			CLASS_WHY="the probe could not test anything"
+			;;
+		esac
+	fi
+fi
+
+# ---- output ---------------------------------------------------------------
+
+emit_text() {
+	echo "== GPU report"
+	echo "   kernel:          $KERNEL"
+	echo "   kbase device:    $([ "$KBASE" = 1 ] && echo yes || echo no) (/dev/mali0)"
+	echo "   panfrost module: $([ "$PANFROST_LOADED" = 1 ] && echo loaded || echo not loaded)"
+	echo "   drm card:        ${CARD:-none}${KERNEL_DRIVER:+ (driver: $KERNEL_DRIVER)}"
+	echo "   drm render node: ${RENDER_NODE:-none}"
+	echo "   vendor library:  ${MALI_SO:-not installed}"
+	echo "   mesa renderer:   ${MESA_RENDERER:-not queried (install mesa-utils)}"
+	echo
+	echo "== vendor path (the only one that can use KBase)"
+	if [ "$KBASE" = 0 ]; then
+		echo "   not applicable: no /dev/mali0"
+	elif [ -z "$MALI_SO" ]; then
+		echo "   not installed: the vendor library is not in $MALI_DIR"
+		echo "   (this is the default state; see tarkin-gpu-mali --help)"
+	else
+		env LD_LIBRARY_PATH="$MALI_DIR" "$PROBE" 5 2>&1 | sed 's/^/   /'
+	fi
+	echo
+	echo "== verdict"
+	echo "   $CLASS - $CLASS_WHY"
+	case "$CLASS" in
+	HARDWARE)
+		echo "   A compositor can use this if step 8 passed or the shim is loaded."
+		echo "   Applications still render on the CPU: that is not a bug, it is"
+		echo "   what libmali supports (docs/VENDOR-GPU.md section 6)." ;;
+	SOFTWARE)
+		echo "   The desktop is rendering in software. Nothing is broken; the"
+		echo "   vendor path either is not installed or is not being used." ;;
+	*)
+		echo "   No GPU path is available on this kernel. Mesa cannot accelerate"
+		echo "   without a DRM render node, which KBase does not provide." ;;
+	esac
+}
+
+emit_json() {
+	printf '{'
+	printf '"schema":"tarkin-gpu-report/1",'
+	printf '"kernel":"%s",' "$(jstr "$KERNEL")"
+	printf '"kbase":{"present":"%s","device":"/dev/mali0"}' \
+		"$([ "$KBASE" = 1 ] && echo yes || echo no)"
+	printf ',"panfrost":{"module_loaded":"%s"}' \
+		"$([ "$PANFROST_LOADED" = 1 ] && echo yes || echo no)"
+	printf ',"drm":{"card":"%s","card_driver":"%s","render_node":"%s"}' \
+		"$(jstr "$CARD")" "$(jstr "$KERNEL_DRIVER")" "$(jstr "$RENDER_NODE")"
+	printf ',"vendor":{"library":"%s","probe_exit":%d,"meaning":"%s"}' \
+		"$(jstr "$MALI_SO")" "$VENDOR_EXIT" "$(jstr "$VENDOR_MEANING")"
+	if [ -n "$VENDOR_JSON" ]; then
+		# Embed the probe's own object rather than re-deriving it.
+		printf ',"vendor_probe":%s' "$VENDOR_JSON"
+	fi
+	printf ',"mesa":{"renderer":"%s"}' "$(jstr "$MESA_RENDERER")"
+	printf ',"classification":{"renderer":"%s","why":"%s"}' "$CLASS" "$(jstr "$CLASS_WHY")"
+	printf ',"dma_buf":{"tested":"%s"}' \
+		"$(case "$VENDOR_EXIT" in 0) echo yes ;; 3) echo no ;; *) echo not-attempted ;; esac)"
+	printf ',"compositor":{"platform_ok":"%s"}' \
+		"$(case "$VENDOR_EXIT" in 0|3) echo yes ;; 4) echo needs-shim ;; *) echo unknown ;; esac)"
+	printf '}\n'
+}
+
+if [ "$JSON" = 1 ]; then
+	emit_json >"$REPORT"
+else
+	emit_text >"$REPORT"
+fi
+
+cat "$REPORT"
+if [ -n "$OUT" ]; then
+	cp "$REPORT" "$OUT" || { echo "cannot write $OUT" >&2; exit 1; }
+	[ "$JSON" = 1 ] || echo
+	[ "$JSON" = 1 ] || echo "written to $OUT"
+fi
+
+# The exit code has to carry the verdict, or a script that ignores the text will
+# read a report of "no GPU path" as success. 77 means "nothing to test here",
+# which is the truth on a machine without the hardware and is not an error.
+case "$VENDOR_EXIT" in
+	0) exit 0 ;;
+	1) exit 1 ;;
+	3) exit 3 ;;
+	4) exit 4 ;;
+	2|77) exit "$VENDOR_EXIT" ;;
+	*) exit 1 ;;
+esac

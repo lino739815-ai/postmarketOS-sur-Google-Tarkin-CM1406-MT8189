@@ -104,6 +104,34 @@ if [ -d /usr/lib/dri ]; then
 fi
 
 echo
+echo "== EGL: does a renderer actually initialise?"
+# "mesa is installed" and "EGL works" are different claims, and only the second
+# one lets a compositor start. This layer was missing: the tool reported the
+# presence of libEGL.so.1, which proves a package is installed and nothing more.
+# eglinfo is read-only and returns quickly even on a render-node-less kernel, so
+# running it here cannot hang a session; a timeout is defensive, not decorative.
+if command -v eglinfo >/dev/null 2>&1; then
+	egl_out="$(timeout 10 eglinfo -B 2>/dev/null || true)"
+	renderers="$(printf '%s\n' "$egl_out" | grep -iE 'renderer|vendor' | sort -u | sed 's/^[[:space:]]*//' | head -4)"
+	if [ -n "$renderers" ]; then
+		printf '%s\n' "$renderers" | sed 's/^/   /'
+		if printf '%s\n' "$renderers" | grep -qiE 'llvmpipe|softpipe|swrast'; then
+			echo "   -> a SOFTWARE renderer. Correct on this kernel; not acceleration."
+		elif printf '%s\n' "$renderers" | grep -qiE 'panfrost|mali|bifrost|valhall'; then
+			echo "   -> a PANFROST renderer initialised. Acceleration may be real:"
+			echo "      confirm with a render, do not stop at this line."
+		else
+			echo "   -> renderer named above; decide from it, not from this line."
+		fi
+	else
+		echo "   eglinfo produced no renderer: EGL did not initialise."
+	fi
+else
+	echo "   eglinfo not installed (apk add mesa-utils): EGL cannot be probed here."
+	echo "   Absence of the probe is not evidence either way."
+fi
+
+echo
 echo "== Vulkan (panvk / experimental)"
 if [ -d /usr/share/vulkan/icd.d ]; then
 	printf '   ICDs: %s\n' "$(ls /usr/share/vulkan/icd.d 2>/dev/null | tr '\n' ' ')"
