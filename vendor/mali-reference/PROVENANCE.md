@@ -37,6 +37,22 @@ attribution chain instead of two.
 | `src/scplog.c` | `77ff0da5853f94bb2734ad7c68fdc0ded66d61088999cf1632ec08b0279d36d6` | polls the SCP firmware's 256-byte printf buffer at SRAM `0x2ca8c` and prints new lines |
 | `src/vdec-dump.sh` | `147cc437166a3136c9dd3068da6ef7c89e138040c42e853fd3f83c2b86151520` | snapshots the decoder's registers, clocks and power domains while a decode runs |
 
+## Our own derivatives of these files (not verbatim, listed for the chain)
+
+Two files in `rootfs/usr/local/src/tarkin-vendor-gpu/` are **adapted** from the
+vendored sources above rather than copied. They are not third-party code, but
+they carry that code's copyright and they are the files that actually run, so
+they are listed here to keep one attribution chain:
+
+| Our file | Derived from | What changed | SHA-256 |
+|---|---|---|---|
+| `tarkin-egl-shim.c` | `src/egl-mali-shim.c` | the synthetic device **no longer invents `/dev/dri/renderD128`**: it reports the render node only if one exists, and otherwise reports a device-backed node with no path, so no caller can be handed a path that is not there | `97daacfd5d84f44a4ba405b7cb7f349c2fb0d8ab061d9eec29a5c1d8e305fff7` |
+| `tarkin-gpu-probe.c` | `src/mali-probe.c` | rebuilt as eight separately reported steps with distinct exit codes (0/1/2/3/4/77) instead of one pass/fail; links no EGL or GLES at build time (`dlsym` only); rejects `llvmpipe`/`softpipe`/`swrast` as a renderer | `609e6c4799a80c6b92163bb5313af195dcbdfbe2f1c805e8245fb9b5c594af78` |
+
+Both remain MIT, copyright (c) 2026 zoan37, with our modifications noted in each
+file's header. They are not vendored copies and are edited freely; the "do not edit" rule above
+applies only to `vendor/mali-reference/src/`.
+
 ## What is deliberately **not** vendored
 
 | Not here | Why |

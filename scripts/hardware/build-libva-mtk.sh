@@ -48,6 +48,7 @@ usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--check) MODE=check ;;
+	--explain) MODE=explain ;;
 		--build) MODE=build ;;
 		--test)  MODE="test" ;;
 		--patch) [ $# -ge 2 ] || { say "--patch needs a path"; exit 2; }; PATCH="$2"; shift ;;
@@ -94,6 +95,23 @@ cmd_check() {
 	for t in cc pkg-config meson ninja; do
 		if command -v "$t" >/dev/null 2>&1; then ok "$t"; else no "$t"; rc=2; fi
 	done
+	# meson is python; on a minimal Alpine it may be absent even when the
+	# package that would provide it is installed under another name.
+	if command -v python3 >/dev/null 2>&1; then
+		ok "python3 $(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null)"
+	else
+		no "python3 (meson needs it; apk add python3)"; rc=2
+	fi
+	# A C library fact that decides how much of this can work: the reference
+	# builds are all glibc. musl is what this rootfs has, and it is UNTESTED for
+	# this driver. Say so here rather than discovering it at link time.
+	if ldd --version 2>&1 | grep -qi musl; then
+		ok "libc: musl (this is the untested case; see --check notes below)"
+	elif ldd --version 2>&1 | grep -qi 'GNU C Library\|GLIBC'; then
+		ok "libc: glibc (the configuration the reference measured)"
+	else
+		info "libc: could not identify (neither musl nor glibc reported)"
+	fi
 	if pkg-config --exists libdrm 2>/dev/null; then
 		ok "libdrm $(pkg-config --modversion libdrm)"
 	else
@@ -168,6 +186,27 @@ cmd_build() {
 	cp "$so" "$DEST/v4l2_request_drv_video.so" || return 1
 	chmod 0755 "$DEST/v4l2_request_drv_video.so"
 	ok "$DEST/v4l2_request_drv_video.so"
+
+	# The install is deliberately OUTSIDE every path libva searches, so nothing
+	# picks the driver up by accident and the system's own state is unchanged:
+	# a program only sees it through LIBVA_DRIVERS_PATH. Same rule as the GPU
+	# vendor stack, for the same reason.
+	cat >"$DEST/README" <<-TXT
+		This directory holds a VA-API driver built outside the package manager.
+
+		It is NOT on libva's search path. A program uses it only when started with:
+		  LIBVA_DRIVERS_PATH=$DEST LIBVA_DRIVER_NAME=v4l2_request
+
+		tarkin-video and scripts/device/test-video-runtime.sh do that themselves.
+
+		Source: sofus13/libva-v4l2_request $VER (MIT), plus the MT8189 MM21 patch
+		(MIT, zoan37/lenovo-slim3-chromebook-omarchy 27ba99f3). Provenance and
+		hashes: docs/REFERENCE-PROJECT-AUDIT.md.
+
+		Remove with: rm -rf $DEST
+		Nothing else on the system refers to this directory.
+	TXT
+	ok "$DEST/README (isolation note)"
 	say ""
 	say "This is not proof of anything yet. Next:"
 	say "  tarkin-video --probe clip.h264"
@@ -207,7 +246,53 @@ cmd_test() {
 	return $rc
 }
 
+cmd_explain() {
+cat <<'TXT'
+The exact musl question, stated so it can be answered rather than argued.
+
+WHAT THE REFERENCE PROVED
+  sofus13/libva-v4l2_request 1.3 plus the MM21 patch builds and runs on
+  Arch/Omarchy, both glibc. It produced bit-exact VP9 and H.264 on a real
+  MT8189. That result is not in doubt; it is just not about musl.
+
+WHAT IS UNKNOWN HERE
+  This rootfs is Alpine/musl. Three things could break, in order of likelihood:
+
+  1. libva's driver ABI. The built driver exposes __vaDriverInit_1_xx and
+     libva loads it by that symbol. Alpine's libva version decides xx. If the
+     driver is built against a newer libva than the one installed, libva
+     silently refuses to load it ("driver not initialized"). --check prints the
+     installed libva version for exactly this reason; the build must use the
+     same one.
+
+  2. The patch itself. It is C against libdrm and libva, no glibc-specific
+     calls that were noticed on reading it, but nobody has compiled it on musl.
+     A compile error is the good outcome: it is visible. A build that succeeds
+     and then misbehaves at runtime is the bad one.
+
+  3. The detiler's NEON code. It uses 64-byte loads and byte shuffles. This is
+     compiler-generic C with NEON intrinsics, so musl is irrelevant to it; the
+     risk here is the compiler, not the libc.
+
+WHAT WE DID NOT DO
+  We did not switch the rootfs to glibc, and we will not. musl is what the
+  postmarketOS port is built on; changing it to make one driver build would
+  trade a known-good base for an unvalidated one. If the driver cannot be built
+  on musl, the report says so and the path stops there -- the decision to move
+  the whole rootfs belongs to whoever owns the port, not to a build script.
+
+HOW TO ANSWER IT ON THE MACHINE
+  scripts/hardware/build-libva-mtk.sh --check     prerequisites, ABI, patch
+  scripts/hardware/build-libva-mtk.sh --build --patch /path/to/mm21.patch
+  scripts/hardware/build-libva-mtk.sh --test      does it load and bind
+
+  If --build fails, the message is the answer to this question. Send it back
+  rather than working around it.
+TXT
+}
+
 case "$MODE" in
+	explain) cmd_explain ;;
 	check) cmd_check ;;
 	build) cmd_build ;;
 	test)  cmd_test ;;

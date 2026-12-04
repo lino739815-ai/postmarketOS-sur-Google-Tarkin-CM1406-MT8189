@@ -1,0 +1,32 @@
+#!/bin/sh
+# tarkin-device-test - run the phase 18 diagnostics from the booted system.
+#
+# The scripts live in /usr/local/libexec/tarkin/device/ (they are copied there
+# from the repository at install time). This is a short front door so the
+# commands in the physical test guide are easy to type and hard to get wrong.
+#
+#   tarkin-device-test gpu [--json]
+#   tarkin-device-test video [--json] [--decode FILE]
+#   tarkin-device-test report [--out DIR] [--decode FILE]
+#   tarkin-device-test                -> usage
+#
+# Nothing here is destructive. See docs/PHASE-18-DEVICE-TEST.md.
+set -u
+D="${TARKIN_DEVICE_SCRIPT_DIR:-/usr/local/libexec/tarkin/device}"
+
+case "${1:-}" in
+gpu)
+	shift
+	exec sh "$D/test-gpu-runtime.sh" "$@" ;;
+video)
+	shift
+	exec sh "$D/test-video-runtime.sh" "$@" ;;
+report)
+	shift
+	exec sh "$D/collect-phase18-report.sh" "$@" ;;
+-h|--help|help)
+	sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' ;;
+*)
+	sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+	exit 2 ;;
+esac

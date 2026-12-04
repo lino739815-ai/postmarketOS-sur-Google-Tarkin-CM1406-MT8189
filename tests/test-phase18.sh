@@ -376,6 +376,52 @@ test_probe_compiles_without_egl_libraries() {
 	return 0
 }
 
+test_rootfs_copies_match_the_scripts() {
+  # Three device scripts exist twice: once for a developer to run from the
+  # checkout, once inside rootfs/ so they reach the stick. Two copies drift
+  # unless something compares them, and the copy on the stick is the one that
+  # matters because that is the only one a tester can run.
+  local f rc=0
+  for f in test-gpu-runtime.sh test-video-runtime.sh collect-phase18-report.sh; do
+    cmp -s "$ROOT/scripts/device/$f" "$ROOT/rootfs/usr/local/libexec/tarkin/device/$f" \
+      || { echo "$f differs between scripts/device and rootfs/"; rc=1; }
+  done
+  return $rc
+}
+
+test_device_front_door_dispatches() {
+  # The commands in the physical test guide go through this wrapper, so a typo
+  # in its dispatch would send the tester to the wrong test.
+  local tool="$ROOT/rootfs/usr/local/bin/tarkin-device-test" out
+  [ -x "$tool" ] || { echo "tarkin-device-test is missing or not executable"; return 1; }
+  out="$(TARKIN_DEVICE_SCRIPT_DIR="$ROOT/rootfs/usr/local/libexec/tarkin/device" sh "$tool" gpu 2>&1)" || true
+  printf '%s\n' "$out" | grep -q 'Mali kernel driver' \
+    || { echo "gpu did not reach the GPU test"; return 1; }
+  out="$(TARKIN_DEVICE_SCRIPT_DIR="$ROOT/rootfs/usr/local/libexec/tarkin/device" sh "$tool" video 2>&1)" || true
+  printf '%s\n' "$out" | grep -q 'decoder node' \
+    || { echo "video did not reach the video test"; return 1; }
+  return 0
+}
+
+test_experimental_packages_are_opt_in_only() {
+  # The stick must not install a compiler or a Vulkan stack unless asked.
+  local m="$ROOT/packages/manifest.sh" i="$ROOT/install/install-usb.sh"
+  # the build tools are in the experimental list, not in the base or mandatory one
+  awk '/^TARKIN_PKGS_GPU_EXPERIMENTAL=/,/^"/' "$m" | grep -qx 'gcc' \
+    || { echo "gcc is not in the experimental GPU list"; return 1; }
+  awk '/^TARKIN_PKGS_BASE=/,/^"/' "$m" | grep -qx 'gcc' \
+    && { echo "gcc is in the base package list"; return 1; }
+  awk '/^TARKIN_PKGS_MANDATORY=/,/^"/' "$m" | grep -qx 'gcc' \
+    && { echo "gcc is in the mandatory package list"; return 1; }
+  # and the install path must still gate it behind a flag that defaults to 0
+  grep -q 'GPU_EXPERIMENTAL="${TARKIN_GPU_EXPERIMENTAL:-0}"' "$i" \
+    || { echo "the experimental GPU flag does not default to 0"; return 1; }
+  # the diagnostics themselves must need no flag: they are in rootfs/ and always copied
+  [ -d "$ROOT/rootfs/usr/local/libexec/tarkin/device" ] \
+    || { echo "the device scripts are not in rootfs/"; return 1; }
+  return 0
+}
+
 echo "== phase 18: runtime tools (offline, fixtures only)"
 t_run "the report separates hardware from software"    test_report_distinguishes_hardware_from_software
 t_run "the report JSON agrees with its text"           test_report_is_valid_json_and_says_the_same_thing
@@ -397,6 +443,9 @@ t_run "the tools are in the installed rootfs"          test_tools_are_in_the_ins
 t_run "nothing experimental runs at boot"              test_nothing_experimental_runs_by_default
 t_run "removal is complete"                            test_removal_is_complete
 t_run "the audit records both defects"                 test_audit_is_recorded
+t_run "rootfs copies match scripts/device"             test_rootfs_copies_match_the_scripts
+t_run "the device front door dispatches"               test_device_front_door_dispatches
+t_run "experimental packages stay opt-in"              test_experimental_packages_are_opt_in_only
 t_run "the probe has no link-time EGL"                 test_probe_has_no_link_time_egl_dependency
 t_run "the real probe compiles"                        test_probe_compiles_without_egl_libraries
 

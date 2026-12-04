@@ -239,7 +239,21 @@ TARKIN_PKGS_GPU_EXPERIMENTAL="
 mesa-vulkan-panfrost
 vulkan-loader
 mesa-utils
+gcc
+musl-dev
+libdrm-dev
 "
+# The last three are for tarkin-gpu-mali install, which compiles the EGL shim
+# and the probe ON the machine (docs/VENDOR-GPU.md 5). They are in this opt-in
+# list rather than in the base set because a Compiler on every stick for a path
+# nobody has validated would be the wrong default. The vendor library itself is
+# never packaged: it is proprietary and comes from the machine's own ChromeOS
+# partition, under the user's control.
+
+# The diagnostics need nothing beyond what the base set already installs:
+# tarkin-gpu-report, tarkin-gpu-mali and scripts/device/* are shell and are
+# copied from this repository's rootfs/ tree, so they are present on every
+# stick whether or not any experimental component is enabled.
 
 # Alternative network stacks. The default (TARKIN_NET_MODE=wpa) installs nothing
 # from here: wpa_supplicant + dhcpcd are already in TARKIN_PKGS_NETWORK.
