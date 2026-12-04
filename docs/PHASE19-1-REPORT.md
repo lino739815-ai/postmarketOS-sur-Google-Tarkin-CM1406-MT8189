@@ -168,7 +168,22 @@ Two existing tests were amended, neither to hide a failure:
   suite names and would have declared `test-phase19-1.sh` missing; it now allows
   a dot.
 
-Full run: **30 suites, all passing.**
+Full run at `d4375d0`: **30 suites, 575 passed, 0 failed, 6 skipped** (~150 s).
+The 6 skips are the tests that need a physical Chromebook or a socket only
+present on the device; they are reported as skipped, never as passed.
+
+CI run **47379460744** — `conclusion: success` — on `d4375d0`, all three jobs:
+
+| job | result |
+|---|---|
+| offline tests and static checks | success |
+| rootfs (Alpine aarch64) | success |
+| FIT and USB image | success |
+
+The Alpine job matters more than usual this time: it is a real aarch64 Alpine,
+so `bootstrap.sh`, `tarkin-render-check` and the modified OpenRC services were
+checked by that platform's `/bin/sh` and `shellcheck`, not only by this host.
+**Green CI still does not mean a stick booted.**
 
 ---
 
