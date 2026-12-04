@@ -3,6 +3,18 @@
 Two ways to get the files onto the Chromebook. Neither needs SSH, a second Linux
 machine, or opening the device.
 
+## What you need
+
+| Requirement | Detail |
+|---|---|
+| The machine | an ASUS Chromebook CM1406 (google-tarkin, MT8189) |
+| Developer mode | enabled (`Esc + Refresh + Power`, then `Ctrl+D`) |
+| USB stick | **8 GB or more**; 16 GB is comfortable. The installer refuses anything under about 4 GiB, which is roughly what the system needs |
+| Network | internet access from ChromeOS: the root filesystem and packages are downloaded |
+| Time | about 10 minutes, plus the first boot |
+
+The installer checks all of this itself before writing anything.
+
 ## A. From the Chromebook (recommended)
 
 ```sh

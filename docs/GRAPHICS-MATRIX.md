@@ -78,7 +78,7 @@ ce dépôt.
 ## 5. Le garde-fou, dans le code
 
 `scripts/install-session.sh` refuse d'installer une session qui demande OpenGL
-lorsqu'aucun render node n'est présent, et `scripts/tarkin-session-info` mesure le
+lorsqu'aucun render node n'est présent, et `rootfs/usr/local/bin/tarkin-session-info` mesure le
 renderer au lieu de le déclarer. Les tests correspondants
 (`tests/test-sessions.sh`) vérifient ces deux comportements, y compris qu'aucune
 session n'est appelée « accélérée » dans le catalogue.

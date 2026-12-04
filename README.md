@@ -74,7 +74,7 @@ why.
 
 1. An **ASUS Chromebook CM1406** (google-tarkin, MT8189).
 2. **Developer mode enabled** (`Esc + Refresh + Power`, then `Ctrl+D`).
-3. A **USB stick of 8 GB or more** — **it will be erased**.
+3. A **USB stick of 8 GB or more** (16 GB is comfortable; the installer refuses anything under about 4 GiB) — **it will be erased**.
 4. **Internet access** from ChromeOS: the root filesystem and packages are
    downloaded during installation.
 5. About **10 minutes**, plus patience for the first boot.
@@ -149,7 +149,7 @@ sudo bash install.sh --dry-run
 ```sh
 tarkin-hwinfo          # what is supported, and how far each thing is proven
 sudo tarkin-diag       # one-screen report to paste into a bug report
-sudo tests/test-hardware.sh   # the on-board test suite
+sudo bash tests/test-hardware.sh   # the on-board test suite
 ```
 
 **eMMC installation is a separate, deliberate act.** It **erases ChromeOS and
@@ -271,7 +271,7 @@ Test results are the most valuable contribution right now, because physical
 verification is the main gap. If you have a CM1406:
 
 1. Follow [`docs/HARDWARE_TESTING.md`](docs/HARDWARE_TESTING.md).
-2. Run `sudo tests/test-hardware.sh --report /tmp/hw.json` and
+2. Run `sudo bash tests/test-hardware.sh --report /tmp/hw.json` and
    `sudo tarkin-diag > /tmp/diag.txt`.
 3. Open an issue with both files and the `VERSION` of the stick.
 

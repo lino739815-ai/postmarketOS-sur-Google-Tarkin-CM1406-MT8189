@@ -76,7 +76,18 @@ jobs:
           if ! command -v shellcheck >/dev/null; then
             sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
           fi
+          # scripts/, install/ and tests/ by extension, plus every shell script in
+          # rootfs/ -- which has NO .sh extension (bin/tarkin-*, init.d/*,
+          # libexec/*), so the old finder skipped all 23 of them. That is exactly
+          # where two bugs were found by hand this week: 'echo -n' in a POSIX sh
+          # script, and a device number that kept its zero padding.
           shellcheck -S error -e SC1091,SC2034 $(find scripts install tests -name '*.sh')
+          # OpenRC service scripts are sh, but their shebang is /sbin/openrc-run,
+          # which shellcheck does not recognise: they need -s sh explicitly.
+          shellcheck -s sh -S error -e SC1091,SC2034 $(find rootfs -type f \
+            -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/sbin/openrc-run"' _ {} \; -print)
+          shellcheck -S error -e SC1091,SC2034 $(find rootfs -type f \
+            -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/bin/(ba)?sh"' _ {} \; -print)
 
       - name: offline test suite
         # The failing suite's own output is raised as annotations: this project

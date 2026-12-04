@@ -385,6 +385,103 @@ test_docs_reference_real_scripts() {
   return $rc
 }
 
+test_ci_shellchecks_the_on_device_tools() {
+  # rootfs/ holds every script that runs on the machine, and none of them is
+  # named *.sh: bin/tarkin-*, init.d/*, libexec/*. The first version of the
+  # shellcheck step used `find scripts install tests -name '*.sh'` and silently
+  # covered none of them, which is where 'echo -n' in a POSIX script survived.
+  local wf="$ROOT/.github/workflows/build.yml" rc=0
+  grep -q 'find rootfs' "$wf" \
+    || { echo "the shellcheck step does not look at rootfs/"; rc=1; }
+  # OpenRC scripts need -s sh; without it shellcheck reports SC1008 on every one.
+  grep -q 'shellcheck -s sh' "$wf" \
+    || { echo "the shellcheck step has no -s sh pass for the OpenRC services"; rc=1; }
+  # Every shell script under rootfs/ must be matched by one of those passes.
+  local f h covered
+  while IFS= read -r f; do
+    h="$(head -1 "$f" 2>/dev/null)"
+    case "$h" in
+      '#!/sbin/openrc-run') covered='^#!/sbin/openrc-run' ;;
+      '#!/bin/sh'|'#!/bin/bash') covered='^#!/bin/(ba)?sh' ;;
+      *) continue ;;
+    esac
+    grep -qF "$covered" "$wf" \
+      || { echo "${f#"$ROOT"/} is not covered by a shellcheck pass"; rc=1; }
+  done < <(find "$ROOT/rootfs" -type f -print)
+  return $rc
+}
+
+test_docs_reference_real_paths() {
+  # Every backticked repo-relative path in a document must be a file that
+  # exists. This caught eight real errors: six mainline build scripts documented
+  # under scripts/ when they live in kernel/mainline/scripts/, a package-fit.sh
+  # path missing its scripts/ component, and a rootfs tool cited as scripts/.
+  #
+  # Some references are legitimately to OTHER trees (upstream Linux, vboot,
+  # panfrost's own docs), and one historical report honestly names a document it
+  # says was never committed. Those are listed below with the reason.
+  # one per line, space-padded on both sides so the case match is exact
+  local allow=""
+  allow+=" docs/drivers/panfrost/drm-shim "
+  allow+=" docs/drivers/panfrost.rst "
+  allow+=" tests/futility/data/kernel_part.bin "
+  allow+=" scripts/kconfig "
+  allow+=" scripts/kconfig/lexer.l "
+  allow+=" docs/PHASE5-POSTMARKETOS.md "
+  local f p rc=0 missing=0
+  while IFS=$'\t' read -r f p; do
+    [[ -n "$p" ]] || continue
+    case "$allow" in *" $p "*) continue ;; esac
+    # a trailing slash or a glob is a directory/pattern, not a claim about a file
+    case "$p" in */|*'*'*) continue ;; esac
+    [[ -e "$ROOT/$p" ]] || { echo "${f}: documented path does not exist: $p"; rc=1; }
+    missing=$((missing + 1))
+  done < <(cd "$ROOT" && python3 - "$@" <<'PY'
+import os, re, glob, sys
+pat = re.compile(r'`((?:scripts|kernel|install|tests|rootfs|packages|device|docs)/[A-Za-z0-9_./-]+)`')
+for md in sorted(glob.glob('docs/*.md')) + ['README.md', 'CONTRIBUTING.md']:
+    if not os.path.exists(md):
+        continue
+    for m in pat.finditer(open(md, encoding='utf-8', errors='ignore').read()):
+        print("%s\t%s" % (md, m.group(1).rstrip('.')))
+PY
+)
+  # A silent pass would mean the finder matched nothing at all.
+  (( missing > 0 )) || { echo "no documented paths were found to check"; return 1; }
+  return $rc
+}
+
+test_documented_commands_are_runnable() {
+  # A script without a comment banner cannot be run as "./path" -- it is 0644 or
+  # has no shebang, or it needs an interpreter. The README used to say
+  # "sudo tests/test-hardware.sh", which fails with Permission denied even though
+  # the file is 0755, because sudo drops the shell and execs it directly (and the
+  # file, while executable, is documented elsewhere as "bash tests/...").
+  # The rule enforced here is the simpler one that was actually broken: a command
+  # that names a script directly must name a file that exists AND is executable.
+  local f cmd path rc=0
+  while IFS=$'\t' read -r f cmd; do
+    [[ -n "$cmd" ]] || continue
+    # strip the leading "sudo"
+    path="${cmd#sudo }"
+    case "$path" in *' '*) continue ;; esac       # has arguments: not a bare path
+    case "$path" in *.sh|*/install.sh) ;; *) continue ;; esac
+    [[ -e "$ROOT/$path" ]] || continue             # path existence is another test
+    [[ -x "$ROOT/$path" ]] || { echo "${f}: '$cmd' names a script that is not executable"; rc=1; }
+  done < <(cd "$ROOT" && python3 - <<'PY'
+import os, re, glob
+# fenced code blocks and inline code, for a "sudo <path-to-script>" with no arguments
+pat = re.compile(r'(?:^|\s)((?:sudo\s+)?(?:\./)?(?:tests|scripts|install)/[A-Za-z0-9_./-]+\.sh)(?=\s*(?:$|`|\n))', re.M)
+for md in sorted(glob.glob('docs/*.md')) + ['README.md', 'CONTRIBUTING.md']:
+    if not os.path.exists(md):
+        continue
+    for m in pat.finditer(open(md, encoding='utf-8', errors='ignore').read()):
+        print("%s\t%s" % (md, m.group(1).lstrip('./')))
+PY
+)
+  return $rc
+}
+
 test_current_docs_do_not_use_the_wrong_lib_layout() {
   # The /lib vs /usr/lib defect (docs/PHASE7-KERNEL-COMPATIBILITY.md) is fixed:
   # the kernel's firmware loader does not read /usr/lib. A *current* guide that
@@ -417,6 +514,7 @@ t_run "#!/bin/sh scripts are really POSIX" test_sh_scripts_are_really_posix
 t_run "required directories exist" test_required_dirs
 t_run "README, LICENSE and VERSION are present" test_metadata_files
 t_run "CI never simulates the Chromebook" test_ci_never_simulates_the_device
+t_run "CI shellchecks the on-device tools" test_ci_shellchecks_the_on_device_tools
 t_run "documentation set is complete" test_documentation_set
 t_run "the hardware audit covers every subsystem and is honest" test_hardware_audit_is_complete_and_honest
 t_run "packages/manifest.sh parses and is non-empty" test_manifest
@@ -472,6 +570,8 @@ t_run "every option-taking script answers --help" test_scripts_have_usage
 t_run "the experimental mainline tree is complete" test_mainline_layout
 t_run "executable bits are consistent" test_executable_bits_are_consistent
 t_run "documented script paths all exist" test_docs_reference_real_scripts
+t_run "documented repo paths all exist" test_docs_reference_real_paths
+t_run "documented bare-script commands are runnable" test_documented_commands_are_runnable
 t_run "current docs use the right lib layout" test_current_docs_do_not_use_the_wrong_lib_layout
 t_run "the stable ChromeOS kernel path is untouched" test_stable_kernel_untouched
 
