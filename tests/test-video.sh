@@ -268,7 +268,18 @@ test_no_vendor_firmware_is_committed() {
   local hits
   hits="$(find "$ROOT" -name 'scp.img' -not -path '*/.git/*' 2>/dev/null)"
   [[ -z "$hits" ]] || { echo "a MediaTek SCP firmware image is committed: $hits"; return 1; }
-  grep -rn 'scp\.img' "$ROOT/install" 2>/dev/null && { echo "the installer tries to fetch scp.img"; return 1; }
+  # It may NAME the file (the installer warns when its package is absent), but it
+  # may never download or carry one: the blob is a distribution package, and this
+  # project does not re-host MediaTek's binary. Look for fetching, not mentioning.
+  if grep -rnE '(curl|wget|http[s]?://)[^\n]*scp\.img' "$ROOT/install" "$ROOT/scripts" 2>/dev/null; then
+    echo "something tries to download scp.img; it must come from linux-firmware-mediatek"
+    return 1
+  fi
+  # and no script may copy a blob out of a device or another system's firmware dir
+  if grep -rnE 'cp .*/scp\.img' "$ROOT/install" "$ROOT/scripts" 2>/dev/null; then
+    echo "something copies scp.img from outside the package manager"
+    return 1
+  fi
   return 0
 }
 

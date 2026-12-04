@@ -57,28 +57,37 @@ const struct mtk_vcodec_dec_pdata mtk_vdec_8189_pdata = {
 Which gives a codec table that is **narrower than the one this page first
 carried**, and the difference matters:
 
-| Codec | Declared in the driver | Can it play video? |
+| Codec | Declared in the driver (v13) | Can it play video? |
 |---|---|---|
-| H.264 | High 10 profile, level 5.2 | **yes** |
-| VP9 | profile 0 and 2, level 5.2 | **yes** |
-| H.265 / HEVC | **Main Still Picture, level 4** | **no** — still pictures only |
-| VP8 | not in the platform data | **[OPEN]** |
-| MPEG-4 | not in the platform data | **[OPEN]** |
+| H.264 | level 5.2, profile **High 10** | **yes** |
+| VP9 | level 5.2, **profile 2 only**, `VP9_4K_PROB_BUF_SIZE` | **yes, with a caveat** — see below |
+| H.265 / HEVC | level 4, profile **Main Still Picture** | **no** — still pictures only |
+| VP8 | **no entry at all** | **no** |
+| MPEG-4 | **no entry at all** | **no** |
 | **AV1** | not present | **no** |
 
-Two corrections belong here, because the first draft of this page got both
-wrong by trusting a summary instead of the struct:
+Three corrections belong here. The first draft of this page got two of them
+wrong by trusting summary text instead of the struct, and one of them is the
+mistake the brief explicitly warns about — carrying a neighbouring SoC's answer
+across to this one.
 
-1. **HEVC is not "Main L5.1".** The SoC declares `MAIN_STILL_PICTURE` at
-   `LEVEL_4`, which is the profile for single still images, not for decoded
-   sequences. A `.mkv` of H.265 video will not be hardware-decoded here. This is
-   exactly the kind of assumption about an MT81xx part that the brief warns
-   against, and it survived one round of review because "H.265 L5.1" is what the
-   neighbouring SoCs do.
-2. **VP8 and MPEG-4 are not confirmed.** They appear in MediaTek's product
-   material and in the spec sheet, but not in the platform data for this chip.
-   They are marked `[OPEN]` rather than dropped, because the hardware may well
-   have them and only a probe would settle it.
+1. **HEVC is not video.** `V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_STILL_PICTURE` at
+   `LEVEL_4` is the still-image profile. An `.mkv` of H.265 will not be
+   hardware-decoded. The earlier "H.265 Main L5.1" line was borrowed from the
+   MT8192/MT8195 spec sheets.
+2. **There is no VP8 and no MPEG-4 entry for MT8189.** MediaTek's cover letters
+   for all thirteen revisions report fluster runs for H.264 and VP9 only, and
+   the platform data declares exactly three codecs. Phase 15 listed VP8 and
+   MPEG-4 as `[OPEN]` "product-sheet claims"; the honest state is stronger than
+   that — nothing in the driver advertises them, so a stateless client cannot
+   negotiate them. They are **not supported**, not "unconfirmed".
+3. **VP9 profile 2 only is narrower than it sounds.** `profile = ..._PROFILE_2`
+   means the driver advertises profile 2. Most VP9 web video is profile 0. A
+   profile-0 stream is expected to be rejected rather than mis-decoded, and
+   whether MediaTek's firmware actually decodes p0 anyway is a hardware
+   question this repository cannot answer. Do not promise VP9 "works" on the
+   strength of the fluster number: the 276/305 was measured on whatever the
+   GStreamer-VP9-V4L2SL test harness offered, which is not the same as "all VP9".
 
 **There is no AV1 decoder here.** AV1 arrives with MT8196, a different block.
 MT8192 and MT8195 have their own arrangements, which is precisely why this page
@@ -218,18 +227,17 @@ decoder: no decoder.
 > power domains we have not described. On ChromeOS the SCP is already enabled by
 > the board, which is another reason our job is smaller there than it looks.
 
-## 5. The firmware is not redistributable here
+## 5. The firmware: resolved, and it was never the wall
 
-The SCP runs `mt8189/scp.img`, a **MediaTek binary**. It is not in this
-repository and it will not be added to it: its redistribution terms are not
-established (the same rule this project applies to the MT7925 Wi-Fi blobs).
-A tester can obtain it from MediaTek's Genio BSP or from the ChromeOS image
-already on the machine. **[SRC]** the `mediatek: Add MT8189 SCP firmware` post to
-linux-mediatek, which documents the image and its version, not its licence.
+Phase 15 said this firmware could not be redistributed and therefore capped the
+whole feature. That was wrong. `mediatek/mt8189/scp.img` is in linux-firmware,
+`WHENCE` marks it `Licence: Redistributable. See LICENCE.mediatek for details.`,
+and Alpine ships it in **`linux-firmware-mediatek`**. `docs/SCP-FIRMWARE.md` has
+the licence text, the permitted use, and why the file stays a package instead of
+being vendored here.
 
-This is a real constraint on any "just enable it" plan: even with a kernel that
-binds the SCP, the firmware has to come from somewhere the user is entitled to
-take it from.
+So the ordering of the remaining blockers is now: kernel first, kernel second,
+and the firmware already installed. Details in §7.
 
 ## 6. The userspace half: it must be a *stateless* client
 

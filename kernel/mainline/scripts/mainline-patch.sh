@@ -70,6 +70,11 @@ STACK=(
   # merged; they are entries in the stack so that --plan lists them and --apply
   # refuses with a named reason instead of silently building a kernel whose
   # decoder node binds to nothing. See docs/HARDWARE-VIDEO-DECODING.md.
+  #
+  # 24-scp-clock comes first because it is a dependency neither of the other two
+  # names: mtk_scp cannot get its clock without a provider, and it fails before
+  # it ever looks for firmware. It is in linux-next, not in a release.
+  "series:24-scp-clock"
   "series:75-scp"
   "series:50-vcodec"
   "patch:quigon/mainline-mt8189-display.patch"

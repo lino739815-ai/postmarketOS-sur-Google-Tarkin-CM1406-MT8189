@@ -291,10 +291,11 @@ test_patch_script_plan_and_check() {
     || { echo "--plan failed"; return 1; }
   local n
   n="$(grep -c '^ *[0-9]*\. \(patch\|series\)' "$TMP/plan" || true)"
-  # 17 driver/series steps + the board DTS row that ORDER.md documents but the
-  # script does not apply = 18 rows. The video decoder and SCP series are two of
-  # the 17 since phase 15; if this number moves again, ORDER.md moves with it.
-  [[ "$n" -eq 19 ]] || { echo "the plan lists $n steps, ORDER.md says 20"; return 1; }
+  # 20 driver/series steps + the board DTS row that ORDER.md documents but the
+  # script does not apply = 21 rows. Phase 16 added 24-scp-clock (the SCP's own
+  # clock provider, which neither the vcodec nor the mtk_scp series names); if
+  # this number moves again, ORDER.md moves with it.
+  [[ "$n" -eq 20 ]] || { echo "the plan lists $n steps, ORDER.md says 21"; return 1; }
   # the stack's local files all exist and are hashed in the plan
   TARKIN_ML_ART="$TMP/art" bash "$ML/scripts/mainline-patch.sh" --check >"$TMP/check" 2>&1 \
     || { echo "--check failed; see below"; cat "$TMP/check"; return 1; }

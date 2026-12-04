@@ -1,0 +1,50 @@
+# MT8189 SCP clock provider: the dependency neither vcodec nor mtk_scp names.
+#
+# WHY THIS FILE EXISTS
+#   The MT8189 SCP node takes a clock. Without a registered provider for it,
+#   mtk_scp probes, fails to get the clock, and returns before it ever loads
+#   firmware -- so the decoder that waits on the SCP never binds either. The
+#   symptom is identical to "the SCP platform data is missing" (no
+#   /dev/video*), which is why this dependency is worth its own file rather than
+#   a sentence in 75-scp.series.
+#
+#   This gap was invisible in phase 15. Our fragment enables
+#   CONFIG_COMMON_CLK_MT8189_SCP=y, which reads like "we turned the clock on",
+#   but a CONFIG symbol only selects a driver if that driver exists in the tree
+#   we build. At the time of writing, drivers/clk/mediatek has NO mt8189 files
+#   at all in torvalds/master and Kconfig has no MT8189 symbol: every
+#   CONFIG_COMMON_CLK_MT8189_* line in tarkin-mainline.fragment refers to
+#   something a series has to add first. This file names which series.
+#
+# STATE AS OF 2026-12-04: NOT in torvalds/master; present in linux-next.
+#   drivers/clk/mediatek/clk-mt8189-scp.c, "clk: mediatek: Add MT8189 scp clock
+#   support", Louis-Alexis Eyraud <louisalexis.eyraud@collabora.com>, committed
+#   in linux-next on 2026-09-04 (commit e87051328cf2 as it appeared there).
+#   Compatible strings: "mediatek,mt8189-scp-clk" and
+#   "mediatek,mt8189-scp-i2c-clk".
+#
+#   It is in linux-next, i.e. it has a maintainer's ack and is queued, but it is
+#   not in a release and therefore not in the tree this stack patches. Treat it
+#   like the other two series: fetch, expect it to apply, do not assume it is
+#   stable.
+#
+#   Known noise: kernel test robot reported a sparse warning against it on
+#   2026-12-03 ("Initializer entry defined twice" at clk-mt8189-scp.c:60/61,
+#   the of_match table). It compiles and is harmless for us, but if the series
+#   is respun the warning is why.
+#
+# RELATED, SEPARATE SERIES
+#   - series 20-clocks: MT8189 topckgen/apmixedsys etc. The system clock pull
+#     ("clk: mediatek: Add MT8189 system/main clocks") was queued for v7.5 as of
+#     2026-12-03. This clock driver is NOT part of that pull; it is its own
+#     submission, which is why it is its own file.
+#   - series 75-scp: the mtk_scp platform data that consumes this clock.
+#
+# WHERE TO GET IT
+#   lore:        https://lore.kernel.org/all/?q=%22mt8189-scp-clk%22
+#   patchwork:   https://patchwork.kernel.org/project/linux-mediatek/list/?q=mt8189+scp+clk
+#   Paste the mbox URL(s) below, then: fetch-series.sh 24-scp-clock
+#
+# ATTRIBUTION
+#   Author: Louis-Alexis Eyraud <louisalexis.eyraud@collabora.com>
+#   License: GPL-2.0 (kernel submission, same terms as the tree it patches).

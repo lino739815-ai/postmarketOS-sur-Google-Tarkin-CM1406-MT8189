@@ -1,0 +1,123 @@
+#!/bin/sh
+# tarkin-firmware - check, and if asked, install the firmware this board needs.
+#
+#   tarkin-firmware                  # what is present and what is missing
+#   tarkin-firmware --json
+#   tarkin-firmware --scp            # only the SCP, which video decoding needs
+#   tarkin-firmware --install        # apk add the packages that carry them
+#
+# WHY THIS IS A SEPARATE TOOL FROM tarkin-video
+#   "The decoder is not bound" and "the firmware is missing" look the same from
+#   the outside: no /dev/video*. They are different problems with different
+#   fixes, and mixing them is how a firmware problem gets diagnosed as a kernel
+#   problem. This tool answers the firmware question and nothing else.
+#
+# EXIT CODES: 0 everything present, 1 something is missing, 3 not a Tarkin,
+#             2 usage.
+#
+# Read-only unless --install is given explicitly. --install never touches eMMC,
+# never writes firmware, and never downloads from anywhere but the configured
+# apk repositories: the SCP image is a distribution package
+# (linux-firmware-mediatek), not something this script fetches itself.
+# See docs/SCP-FIRMWARE.md.
+set -u
+
+JSON=0
+ONLY_SCP=0
+INSTALL=0
+
+for arg in "$@"; do
+	case "$arg" in
+		--json)    JSON=1 ;;
+		--scp)     ONLY_SCP=1 ;;
+		--install) INSTALL=1 ;;
+		-h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		*) printf 'unknown option: %s\n' "$arg" >&2; exit 2 ;;
+	esac
+done
+
+board=""
+[ -r /proc/device-tree/model ] && board="$(tr -d '\0' < /proc/device-tree/model 2>/dev/null)"
+case "$board" in
+	*[Tt]arkin*) on_tarkin=1 ;;
+	*)           on_tarkin=0 ;;
+esac
+
+# Everything this board can need, with the package that carries it. Keeping the
+# package name next to the path is the whole point: a missing path with no
+# package name is a dead end for the user.
+check() { # check <path> <package> <why>
+	[ -e "$1" ] && printf 'present' || printf 'missing'
+}
+
+scp_path=/lib/firmware/mediatek/mt8189/scp.img
+[ -e "$scp_path" ] || scp_path=/usr/lib/firmware/mediatek/mt8189/scp.img
+scp_state="$(check "$scp_path" linux-firmware-mediatek)"
+
+# The Mali firmware is only needed by the mainline panfrost path; the ChromeOS
+# kernel uses KBase and its own blob. Reporting it as "missing" on ChromeOS
+# would be noise, so it is reported separately and never as a failure there.
+mali_state="present"
+for p in /lib/firmware/arm/mali/arch10.8/mali_csffw.bin \
+         /usr/lib/firmware/arm/mali/arch10.8/mali_csffw.bin; do
+	[ -e "$p" ] && { mali_state=present; break; }
+	mali_state=missing
+done
+
+rc=0
+[ "$scp_state" = present ] || rc=1
+
+if [ "$JSON" = 1 ]; then
+	printf '{"board":"%s","on_tarkin":%s,"scp":{"state":"%s","path":"%s","package":"linux-firmware-mediatek"},"mali":{"state":"%s"}}\n' \
+		"$board" "$([ "$on_tarkin" = 1 ] && echo true || echo false)" \
+		"$scp_state" "$scp_path" "$mali_state"
+	[ "$on_tarkin" = 1 ] || exit 3
+	exit $rc
+fi
+
+echo "== Board"
+echo "   model: ${board:-unreadable}"
+[ "$on_tarkin" = 1 ] || echo "   NOT a Tarkin board; the paths below are still worth reading."
+
+echo
+echo "== The SCP firmware: what video decoding needs"
+if [ "$scp_state" = present ]; then
+	echo "   present: $scp_path"
+	echo "   mediaTek mt8189/scp.img v1.0.0, redistributable (docs/SCP-FIRMWARE.md)"
+else
+	echo "   MISSING: $scp_path"
+	echo "   It is a distribution package, not a download:"
+	echo "       apk add linux-firmware-mediatek"
+	echo "   Without it the SCP cannot boot, so the decoder never binds and"
+	echo "   /dev/video* never appears -- with no error that points here."
+fi
+
+if [ "$ONLY_SCP" = 0 ]; then
+	echo
+	echo "== Mali firmware (mainline panfrost only)"
+	case "$mali_state" in
+		present) echo "   present: arm/mali/arch10.8/mali_csffw.bin" ;;
+		missing) echo "   absent. This is expected on the ChromeOS kernel, which uses"
+		         echo "   the vendor KBase driver and its own blob instead. It only"
+		         echo "   matters once a mainline kernel with panfrost boots." ;;
+	esac
+fi
+
+if [ "$INSTALL" = 1 ]; then
+	echo
+	echo "== Installing"
+	if ! command -v apk >/dev/null 2>&1; then
+		echo "   no apk on this system; nothing installed."
+		exit 2
+	fi
+	# Only the packages that are actually missing, and only by name.
+	if [ "$scp_state" = missing ]; then
+		echo "   apk add linux-firmware-mediatek"
+		apk add linux-firmware-mediatek || { echo "   apk failed." >&2; exit 1; }
+	fi
+	echo "   done. Re-run without --install to confirm."
+	exit 0
+fi
+
+[ "$on_tarkin" = 1 ] || exit 3
+exit $rc

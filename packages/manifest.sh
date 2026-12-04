@@ -210,11 +210,24 @@ linux-postmarketos-mediatek-mt8183
 # gst-plugins-bad (v4l2slh264dec, v4l2slvp9dec, ...). ffmpeg's v4l2_m2m is
 # STATEFUL and cannot drive this hardware; ffmpeg is here for software decoding
 # and for probing, never as the hardware path.
+#
+# linux-firmware-mediatek is in this set because it carries
+# mediatek/mt8189/scp.img, and the decoder is driven by that co-processor: no
+# firmware means no SCP means -EPROBE_DEFER forever. Phase 15 believed the blob
+# could not be redistributed and therefore left it out of every install path,
+# which was wrong -- its WHENCE entry says "Licence: Redistributable" and Alpine
+# packages it. Installing the distribution's package is how a project may ship it
+# without republishing MediaTek's binary; see docs/SCP-FIRMWARE.md.
+#
+# It is ~4 MiB of firmware for one SoC family and is harmless on any board, but
+# it stays in the opt-in set rather than the mandatory one: nothing in the
+# default (ChromeOS-kernel) configuration can use the decoder.
 TARKIN_PKGS_HWVIDEO="
 gst-plugins-bad
 gstreamer-tools
 v4l-utils
 ffmpeg
+linux-firmware-mediatek
 "
 
 # Experimental GPU path: panfrost's *Vulkan* driver exists in Mesa for aarch64 in

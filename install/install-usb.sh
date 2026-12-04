@@ -1331,8 +1331,18 @@ else
     TARKIN_PKGS_MANDATORY="$TARKIN_PKGS_MANDATORY $TARKIN_PKGS_GPU_EXPERIMENTAL"
   fi
   if (( HWVIDEO )); then
-    echo "   Video: hardware-decode userspace requested (see docs/HARDWARE-VIDEO-DECODING.md)"
+    echo "   Video: hardware-decode userspace + SCP firmware requested (see docs/HARDWARE-VIDEO-DECODING.md)"
     TARKIN_PKGS_MANDATORY="$TARKIN_PKGS_MANDATORY $TARKIN_PKGS_HWVIDEO"
+    # The SCP firmware is a dependency of the decoder, not a nicety: without it
+    # the SCP never boots and the decoder node never appears. It is installed as
+    # a distribution package and never fetched by this script. If the package is
+    # not in the configured repositories the install still succeeds -- the
+    # kernel side is not ready either -- but the tester is told, rather than
+    # discovering "no /dev/video*" and blaming the kernel.
+    if ! in_chroot apk info -e linux-firmware-mediatek >/dev/null 2>&1; then
+      echo "   [!] linux-firmware-mediatek was not installed: the SCP cannot boot" >&2
+      echo "       without mediatek/mt8189/scp.img. Run: tarkin-firmware" >&2
+    fi
   fi
   if (( PKG_OK )); then
     # shellcheck disable=SC2086
