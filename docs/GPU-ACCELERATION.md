@@ -95,11 +95,28 @@ In dependency order, each strictly blocking the next:
 1. **A mainline kernel that boots on this board.** Everything else is downstream
    of `docs/KERNEL-MAINLINE.md` and the display work; without KMS the machine
    does not reach a session to accelerate.
-2. **`CONFIG_DRM_PANFROST=y` plus the MT8189 GPU binding.** The local patch in
-   `kernel/mainline/patches/gpu-mt8189-compatible.patch` binds the SoC to the
-   existing MT8370 platform data. It is deliberately minimal and it is *not*
-   proof of anything: the two open risks are the MFG clock gate living inside
-   the MFG power domain, and `vsram_proc1` being pinned at 900 mV.
+2. **`CONFIG_DRM_PANFROST=y` plus the MT8189 GPU binding.** The compatible lives
+   in `kernel/mainline/patches/quigon/mainline-mt8189-gpu.patch`, next to the
+   mfgcfg clock driver it depends on; `patches/gpu-mt8189-compatible.patch` is a
+   one-hunk reference copy of the same change for reviewers, and applying both
+   used to duplicate the hunk (`fetch-series.sh` now detects it). The node is
+   written against panfrost's actual `mediatek_mt8370_data` contract, and
+   `tests/test-gpu.sh` checks the four things that contract matches **by name**:
+
+   | what panfrost asks for | what the DTS must say |
+   |---|---|
+   | one supply called `mali` | `mali-supply = <&...>` |
+   | two power domains, matched by name | `power-domain-names = "core0", "core1"` |
+   | AArch64-only page tables (a quirk, not a DT property) | nothing — it is in the platform data |
+   | interrupt order | `interrupt-names = "job", "mmu", "gpu"` |
+
+   Get any of the names wrong and panfrost either fails to probe or binds the
+   wrong domains, and the symptom is "no render node" — indistinguishable from
+   "panfrost is not in the kernel at all". That is why the test exists.
+
+   It is still *not* proof of anything. The two open risks remain the MFG clock
+   gate living inside the MFG power domain (reading it domain-off is an SError),
+   and `vsram_proc1` being pinned at 900 mV.
 3. **A read-back `GPU_ID`.** This is the single observation that would raise the
    verdict from B to A: `dmesg | grep panfrost` printing a G57 identity means the
    silicon answered. Nothing in this repository can produce that line.

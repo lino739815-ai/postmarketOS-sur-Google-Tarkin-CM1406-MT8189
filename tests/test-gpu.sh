@@ -210,6 +210,60 @@ test_gpu_acceleration_page_keeps_the_layers_apart() {
   return 0
 }
 
+test_gpu_node_satisfies_the_panfrost_contract() {
+  # This is the DTS half of "can a render node exist". panfrost's
+  # mediatek_mt8370_data asks for exactly: one supply called "mali", two power
+  # domains called "core0"/"core1", and AArch64-only page tables. If our node
+  # does not match those names the driver either fails to probe or silently
+  # binds the wrong domains -- and the symptom is "no render node", which is
+  # indistinguishable from "panfrost is not in the kernel".
+  #
+  # No dtc here, so this checks the contract by text. That is weaker than
+  # compiling, and the comment says so rather than pretending.
+  local dts="$ROOT/kernel/mainline/dts/mt8189-tarkin.dts"
+  [[ -f "$dts" ]] || { echo "the board DTS is missing"; return 1; }
+  local node
+  node="$(awk '/gpu: gpu@13000000/,/^\t};/' "$dts")"
+  [[ -n "$node" ]] || { echo "no gpu@13000000 node in the board DTS"; return 1; }
+  printf '%s\n' "$node" | grep -q 'mediatek,mt8189-mali' \
+    || { echo "the node does not carry our compatible"; return 1; }
+  printf '%s\n' "$node" | grep -q 'arm,mali-valhall-jm' \
+    || { echo "the node does not fall back to the generic valhall-jm compatible"; return 1; }
+  # supply name must be "mali": mt8370_data uses default_supplies = {"mali"}
+  printf '%s\n' "$node" | grep -q 'mali-supply' \
+    || { echo "no mali-supply: panfrost asks for a supply called \"mali\""; return 1; }
+  # two power domains, named core0/core1: mt8370_data has num_pm_domains = 2
+  printf '%s\n' "$node" | grep -q 'power-domain-names = "core0", "core1"' \
+    || { echo "the power domains are not named core0/core1, which panfrost matches by name"; return 1; }
+  # interrupt-names order is the firmware's, and a swap makes the GPU hang
+  printf '%s\n' "$node" | grep -q 'interrupt-names = "job", "mmu", "gpu"' \
+    || { echo "interrupt-names are not job,mmu,gpu"; return 1; }
+  # and the clock must come from mfgcfg, whose driver needs runtime PM
+  printf '%s\n' "$node" | grep -q 'CLK_MFG_BG3D' \
+    || { echo "the GPU clock is not the BG3D gate"; return 1; }
+  return 0
+}
+
+test_render_node_and_egl_are_separate_layers() {
+  # The tool must not let "EGL initialised" stand in for "a render node exists".
+  # Fixture: a system with no /dev/dri at all but a working software EGL.
+  local t tgt out
+  t="$(mktemp -d)"
+  tgt="$ROOT/rootfs/usr/local/bin/tarkin-gpu-check"
+  printf '#!/bin/sh\necho "  Renderer: llvmpipe"\n' > "$t/eglinfo"
+  chmod +x "$t/eglinfo"
+  out="$(PATH="$t:$PATH" sh "$tgt" 2>&1 || true)"
+  printf '%s\n' "$out" | grep -q 'no DRM render node' \
+    || { echo "the tool did not state that there is no render node"; rm -rf "$t"; return 1; }
+  printf '%s\n' "$out" | grep -q 'a SOFTWARE renderer' \
+    || { echo "the tool did not identify the software renderer"; rm -rf "$t"; return 1; }
+  # the verdict must not be "acceleration may be possible" on this fixture
+  printf '%s\n' "$out" | grep -qi 'accelerated compositor may work' \
+    && { echo "the tool claimed acceleration is possible without a render node"; rm -rf "$t"; return 1; }
+  rm -rf "$t"
+  return 0
+}
+
 echo "== Graphics claims (offline)"
 t_run "Alpine Mesa ships panfrost in the same packages" test_mesa_panfrost_in_alpine_build
 t_run "Vulkan userspace stays opt-in" test_vulkan_is_opt_in
@@ -222,6 +276,8 @@ t_run "tarkin-gpu-check is read-only and truthful" test_gpu_check_reports_the_tr
 t_run "tarkin-gpu-check needs no root and sets its exit code" test_gpu_check_exit_code
 t_run "tarkin-gpu-check reports the Vulkan side" test_gpu_check_mentions_panvk
 t_run "GRAPHICS.md separates proven from unproven" test_graphics_doc_states_evidence
+t_run "the GPU node satisfies panfrost's contract"   test_gpu_node_satisfies_the_panfrost_contract
+t_run "render node and EGL are separate layers"       test_render_node_and_egl_are_separate_layers
 t_run "GPU-ACCELERATION keeps the seven layers apart" test_gpu_acceleration_page_keeps_the_layers_apart
 t_run "EGL software and hardware renderers differ" test_gpu_check_distinguishes_egl_renderers
 t_run "GRAPHICS.md does not blame musl for a kernel gap" test_graphics_doc_not_glibc_scapegoat
