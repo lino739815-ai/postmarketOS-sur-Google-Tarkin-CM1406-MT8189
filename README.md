@@ -217,6 +217,7 @@ Read [`docs/EMMC_INSTALLATION.md`](docs/EMMC_INSTALLATION.md) and
 | [`docs/REFERENCE-PROJECT-COMPARISON.md`](docs/REFERENCE-PROJECT-COMPARISON.md) | Component-by-component comparison: kernel, Mali, EGL, Mesa, DRM, DMA-BUF, Wayland, video |
 | [`docs/KERNEL-STRATEGY.md`](docs/KERNEL-STRATEGY.md) | Which kernel for which feature, decided by a rule rather than a preference |
 | [`docs/PHASE16-REPORT.md`](docs/PHASE16-REPORT.md) | Phase 16 closing report: GPU, video, and what is actually blocked |
+| [`docs/PHASE17-REPORT.md`](docs/PHASE17-REPORT.md) | Phase 17 closing report: the reference projects, and the two corrections they force |
 | [`docs/SCP-FIRMWARE.md`](docs/SCP-FIRMWARE.md) | The SCP firmware: its licence, why it is a package and not a blob in Git |
 | [`docs/NETWORK.md`](docs/NETWORK.md) | Wi-Fi and Bluetooth |
 | [`docs/SESSIONS.md`](docs/SESSIONS.md) | The console session |
