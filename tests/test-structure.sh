@@ -279,9 +279,10 @@ test_every_suite_is_registered() {
   # A test file that nobody runs is worse than no test: it looks like coverage.
   local f base missing=""
   local registered
-  # Name parts may contain digits (test-mainline-phase4.sh): the original
-  # pattern only allowed [a-z-] and would have declared such a suite missing.
-  registered="$(sed -n 's/.*"\([a-z0-9-]*\):\(test-[a-z0-9-]*\.sh\)".*/\2/p' "$ROOT/tests/run-all.sh")"
+  # Name parts may contain digits (test-mainline-phase4.sh) and dots
+  # (test-phase19-1.sh is registered as "phase19.1:..."): the original pattern
+  # only allowed [a-z-] and would have declared such a suite missing.
+  registered="$(sed -n 's/.*"\([a-z0-9.-]*\):\(test-[a-z0-9.-]*\.sh\)".*/\2/p' "$ROOT/tests/run-all.sh")"
   for f in "$ROOT"/tests/test-*.sh; do
     base="$(basename "$f")"
     [[ "$base" == "test-hardware.sh" ]] && continue   # opt-in, physical

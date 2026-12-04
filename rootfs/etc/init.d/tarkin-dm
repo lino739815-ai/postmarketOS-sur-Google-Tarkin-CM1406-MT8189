@@ -12,11 +12,33 @@
 #
 # /etc/tarkin/desktop is written by the installer and removed by
 # `tarkin-desktop --none`. Without it this service starts nothing.
+# can_render: the one question, asked the same way everywhere.
+#
+# Uses the shared checker when it is installed. If it is not, the SAME rule is
+# applied inline rather than skipped: a "check" that silently passes when its
+# tool is missing is worse than no check, because it reads like a green light.
+can_render() {
+	for f in "$(command -v tarkin-render-check 2>/dev/null)" \
+	         /usr/local/libexec/tarkin/tarkin-render-check; do
+		[ -n "$f" ] && [ -x "$f" ] && { "$f" >/dev/null 2>&1; return $?; }
+	done
+	set -- /dev/dri/renderD*
+	[ -e "$1" ]
+}
+
 description="Tarkin desktop session (display manager chosen at install time)"
 pidfile="/run/${RC_SVCNAME}.pid"
 command_background="yes"
 respawn_delay=10
-respawn_max=0
+
+# WHY respawn_max IS NOT 0
+#   It was 0, which in OpenRC means "respawn for ever". On this board a Plasma
+#   or GNOME session with no DRM render node cannot attach a renderer: sddm or
+#   gdm starts, fails, is restarted ten seconds later, for ever. That is a
+#   machine that looks dead, fills its log, and gives no way in from the panel.
+#   Five attempts is enough to ride out a slow DRM probe, and few enough that a
+#   compositor that cannot work stops trying and leaves a readable failure.
+respawn_max=5
 output_log="/var/log/tarkin-dm.log"
 error_log="/var/log/tarkin-dm.log"
 
@@ -53,6 +75,31 @@ start_pre() {
 		eerror "The install is incomplete:  sudo apk add ${DM}"
 		return 1
 	fi
+
+	# Does this desktop have any path to the screen on THIS kernel?
+	#
+	# KWin 6 has no CPU compositor (QPainterCompositing is an empty branch in
+	# Compositor::createRenderer) and mutter requires EGL_KHR_platform_gbm,
+	# which llvmpipe does not provide. Without a render node those desktops
+	# cannot present a frame, so starting them is a guaranteed respawn loop.
+	# Refusing here, once, with a reason, is the difference between a broken
+	# desktop and a console that says why.
+	DESKTOP="$(sed -n 's/^DESKTOP=//p' /etc/tarkin/desktop | tail -1)"
+	case "$DESKTOP" in
+		kde|gnome)
+			if true; then
+				if ! can_render; then
+					eerror "$DESKTOP cannot start on this kernel: no DRM render node."
+					eerror "no /dev/dri/renderD* and no software compositor for it"
+					eerror "The console is available: log in on tty2-tty6, or run"
+					eerror "  sudo tarkin-desktop --none   then reboot for the console."
+					# Recorded once, so the first-boot report can say it without
+					# having to parse the service log.
+					: > /var/lib/tarkin/desktop-cannot-start
+					return 1
+				fi
+			fi ;;
+	esac
 
 	# A DRM card is needed for a display manager to put anything on the panel.
 	# Waiting here rather than failing gives the driver time to probe; a card

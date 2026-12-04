@@ -279,10 +279,13 @@ test_console_yields_to_a_display_manager() {
 }
 
 test_tarkin_desktop_refuses_missing_packages() {
-	# --kde on a system without sddm must change nothing and say so.
+	# --kde must change nothing and say so. Since phase 19.1 the capability
+	# check runs FIRST and refuses KDE on a machine with no render node, which
+	# is a stronger refusal than "sddm is not installed" -- the reason is
+	# stated either way, and the packages are named when that is the blocker.
 	local out
 	out="$(PATH=/nonexistent /bin/sh "$ROOT/rootfs/usr/local/bin/tarkin-desktop" --kde 2>&1)" || true
-	printf '%s\n' "$out" | grep -qi 'not installed\|Nothing was changed' \
+	printf '%s\n' "$out" | grep -qi 'not installed\|cannot start\|Nothing was changed' \
 		|| { echo "--kde without sddm said: $out"; return 1; }
 }
 

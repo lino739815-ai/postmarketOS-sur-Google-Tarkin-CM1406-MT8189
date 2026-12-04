@@ -1,0 +1,53 @@
+#!/bin/sh
+# tarkin-render-check - can this machine's kernel give a compositor a renderer?
+#
+#   tarkin-render-check            exit 0 with a one-line verdict on stdout
+#   tarkin-render-check --explain  the same, plus what would fix it
+#
+# Exit codes, because the callers are services and a service needs a fact:
+#   0  a DRM render node exists; Mesa can render, so a GL compositor can start
+#   1  no render node: only X11-in-software desktops can start
+#
+# This is a NECESSARY condition, never a sufficient one. A render node means
+# the kernel exposes one; it does not mean it works, and it says nothing about
+# whether the compositor will present a frame. The phase 18 GPU report is what
+# answers that, and it does not answer it from a node either.
+#
+# Why this exists at all: on the ChromeOS kernel this board has /dev/dri/card0
+# (KMS) and NO /dev/dri/renderD* (upstream mediatek-drm sets no DRIVER_RENDER).
+# KWin 6 has no CPU compositor and mutter needs EGL_KHR_platform_gbm, so a
+# Plasma or GNOME session on that kernel cannot attach a renderer -- it would
+# fail, respawn, fail. A service that checks this before starting turns an
+# unbootable-looking screen into a console with a reason on it.
+set -u
+
+EXPLAIN=0
+[ "${1:-}" = "--explain" ] && EXPLAIN=1
+
+NODES=""
+for n in /dev/dri/renderD*; do
+	[ -e "$n" ] && NODES="$NODES $n"
+done
+
+if [ -n "$NODES" ]; then
+	echo "render node present:${NODES}"
+	if [ "$EXPLAIN" = 1 ]; then
+		echo "  a GL compositor (KWin, mutter) can try to start; whether it draws"
+		echo "  is a separate question -- run 'tarkin-device-test gpu' to find out."
+	fi
+	exit 0
+fi
+
+echo "no DRM render node: only X11-in-software desktops can start"
+if [ "$EXPLAIN" = 1 ]; then
+	cat <<'TXT'
+  /dev/dri/card0 may exist (KMS) but no /dev/dri/renderD* means Mesa has no
+  device to render on. KWin 6 has no CPU compositor and mutter requires
+  EGL_KHR_platform_gbm, so Plasma and GNOME cannot present a frame on this
+  kernel. XFCE and the minimal X session use X11, which draws in software.
+
+  The fix is a kernel whose mediatek-drm exposes a render node (mainline with
+  Panfrost on this Mali-G57). See docs/KERNEL-MAINLINE.md.
+TXT
+fi
+exit 1

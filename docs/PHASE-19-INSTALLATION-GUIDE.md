@@ -36,15 +36,46 @@ Un écran noir avec `localhost login:` apparaît.
 
 Tapez `chronos` puis Entrée. Il n'y a pas de mot de passe.
 
-### 3. Lancer l'installation
+### 3. Lancer l'installation — une seule commande
 
 ```
-bash install-usb.sh
+bash bootstrap.sh
 ```
 
-Si le fichier n'est pas là (message `No such file or directory`), c'est que le
-projet n'est pas sur la machine : passez à la section
-« Si le projet n'est pas sur le Chromebook », en bas de page.
+C'est tout. `bootstrap.sh` télécharge le projet à la révision épinglée,
+vérifie l'archive, l'extrait dans un dossier temporaire, lance le vrai
+installateur, puis efface le dossier temporaire. Il n'a **pas besoin de git** :
+seulement de `curl` ou `wget`, qui sont déjà sur ChromeOS.
+
+Trois garanties, et leurs limites :
+
+- la révision est **figée** dans le fichier (un commit, pas une branche) ;
+- l'archive vient de `codeload.github.com` en HTTPS, sous le nom exact du
+  commit : une archive d'un autre commit est refusée ;
+- l'empreinte SHA-256 **n'est pas** imposée par défaut, parce que GitHub
+  régénère les octets des archives. Pour l'imposer quand même :
+  `bash bootstrap.sh --sha256 <empreinte>`.
+
+**Si `git` est présent et que le projet est déjà sur la machine**, la commande
+`bash install-usb.sh` fonctionne toujours : le bootstrap n'est pas obligatoire,
+il est le moyen de ne pas dépendre de `git`.
+
+### 3 bis. Si le téléchargement ne marche pas
+
+`bootstrap.sh` ne s'arrête jamais sur un message obscur. Trois cas, trois
+conduites :
+
+- **ni `curl` ni `wget`** : le script le dit **avant** de commencer et ne
+  télécharge rien ;
+- **le réseau échoue** : le message nomme l'URL et ce qui a échoué. Rien n'a
+  été extrait, rien n'a été lancé ;
+- **pas de réseau du tout sur le Chromebook** : téléchargez l'archive depuis un
+  autre ordinateur, mettez-la sur la clé USB, puis :
+  `bash bootstrap.sh --from /chemin/vers/archive.tar.gz`. Le fichier passe par
+  exactement les mêmes vérifications (révision, fichiers requis) qu'un
+  téléchargement.
+
+Pour voir ce qui a été téléchargé sans être lancé : `bash bootstrap.sh --keep`.
 
 ### 4. Choisir la clé USB
 
@@ -65,7 +96,26 @@ Tapez le **numéro** de votre clé, puis Entrée.
 Le disque interne (le eMMC) n'apparaît **jamais** dans cette liste, et le disque
 sur lequel ChromeOS tourne non plus. C'est volontaire.
 
-### 5. Choisir le bureau
+### 5. Choisir le bureau — et savoir lequel peut démarrer
+
+Ce qui peut réellement démarrer sur le noyau actuel du CM1406 :
+
+| Bureau | Démarre aujourd'hui ? | Pourquoi |
+|---|---|---|
+| **XFCE** | oui, en X11 logiciel | X11 dessine sans EGL. **Non testé sur cette machine** : le projet de référence signale que l'écran de connexion SDDM n'a jamais été essayé ici |
+| **Minimal X11** | oui, en X11 logiciel | aucun compositeur n'est impliqué |
+| **KDE Plasma** | **non** | KWin 6 n'a plus de compositeur logiciel (le repli QPainter de Plasma 5 a été supprimé) |
+| **GNOME** | **non** | mutter exige `EGL_KHR_platform_gbm`, que llvmpipe ne fournit pas |
+
+Le noyau ChromeOS de cette machine n'expose **pas** de nœud de rendu
+(`/dev/dri/renderD*`), donc Mesa ne peut pas dessiner pour un compositeur
+OpenGL. Le choix n'est **pas** remplacé en silence : si vous choisissez KDE ou
+GNOME, les paquets sont installés comme demandé, l'installateur vous dit que la
+session ne démarrera pas, et la machine démarre sur la console avec
+l'explication affichée. Le jour où un noyau avec nœud de rendu démarre,
+`sudo tarkin-desktop --kde` bascule dessus sans rien réinstaller.
+
+Taper `tarkin-desktop` sans argument affiche le choix actuel et son état.
 
 ```
 ========================================
@@ -244,16 +294,25 @@ garder.
 
 ## Si le projet n'est pas sur le Chromebook
 
-Il faut récupérer le projet une fois. Depuis le VT2 (après l'étape 2) :
+C'est le cas normal, et ce n'est plus un problème : voir l'étape 3,
+`bash bootstrap.sh`. **`git` n'est pas nécessaire.**
+
+Si vous préférez récupérer le projet à la main (par exemple pour lire le code
+avant de l'exécuter), téléchargez l'archive du commit voulu depuis un autre
+ordinateur, copiez-la sur la clé, et lancez `bash bootstrap.sh --from ...` : le
+contrôle de révision reste fait.
+
+## Si un bureau ne démarre pas
+
+La machine ne reste pas bloquée : le gestionnaire d'affichage s'arrête après
+cinq tentatives et la console reste utilisable sur `Ctrl`+`Alt`+`F1` à `F6`.
 
 ```
-cd /usr/local/tmp
-git clone https://github.com/lino739815-ai/postmarketOS-sur-Google-Tarkin-CM1406-MT8189
-cd postmarketOS-sur-Google-Tarkin-CM1406-MT8189
-bash install-usb.sh
+sudo tarkin-desktop --status      # ce qui est configuré, et si ça peut démarrer
+cat /var/lib/tarkin/desktop-cannot-start   # pourquoi, en clair
+sudo tarkin-desktop --xfce        # un bureau qui peut démarrer
+sudo tarkin-desktop --none        # la console seulement
+sudo reboot
 ```
 
-`git` n'est pas toujours présent sur ChromeOS. S'il manque, l'installation ne
-peut pas se faire entièrement depuis le Chromebook : c'est aujourd'hui la seule
-dépendance qui n'est pas fournie par la machine, et elle est signalée dans le
-rapport de phase 19.
+Rien n'est supprimé : les paquets du bureau choisi restent installés.

@@ -45,6 +45,67 @@ desktop_label() {
   esac
 }
 
+# THE COMPOSITOR AUDIT, WITH SOURCES (phase 19.1)
+#
+# Whether a desktop can draw on this board is decided by its compositor, not by
+# whether its packages exist. What the source says, checked rather than recalled:
+#
+#   KWin 6.8 (Plasma)  src/compositor.cpp, Compositor::createRenderer(): the
+#     candidate loop has three cases -- OpenGLCompositing calls
+#     attemptOpenGLCompositing(), QPainterCompositing is an EMPTY branch that
+#     only sets stop = true, and NoCompositing does the same. The single
+#     attemptOpenGLCompositing() call is what attaches ItemRendererOpenGL.
+#     There is no CPU compositor left in KWin 6: the XRender/QPainter backend
+#     that Plasma 5 had was removed. With no EGL/GLES device, KWin gets no
+#     renderer and the session cannot present a frame.
+#
+#   Mutter (GNOME)     src/backends/native/meta-render-device-gbm.c refuses
+#     unless the EGL display has EGL_KHR_platform_gbm ("Missing extension for
+#     GBM renderer: EGL_KHR_platform_gbm"), and the renderer requires EGL/GLES.
+#     Mesa's llvmpipe, the software path on this board, exposes neither
+#     EGL_KHR_platform_gbm nor a gbm-backed device. GNOME cannot start.
+#
+#   XFCE / Minimal     X11. Xorg brings its own 2D path (fbdev/wrapped
+#     framebuffer) and does not need EGL to put windows on the panel, so these
+#     are the only two that can plausibly start BEFORE the kernel exposes a
+#     render node. See desktop_x11_software_ok() for what that rests on.
+#
+# What is NOT claimed: that XFCE has been seen working here. The reference
+# project records "XFCE with SDDM is experimental: the SDDM greeter has not been
+# tried on the CM1406 (the GDM greeter goes black there)". This project has not
+# run it either. So the status below is "can start", never "works".
+
+# desktop_session_can_start <name> <have_node>: 1 if the desktop's compositor
+# has a path to the screen with what the kernel exposes right now.
+#
+# With a render node, everything has a path. Without one, only the X11
+# desktops do, because their compositor is optional and Xorg draws in software.
+desktop_session_can_start() {
+  local name="$1" have_node="$2"
+  [[ "$have_node" == 1 ]] && { printf '1'; return 0; }
+  case "$name" in
+    xfce|minimal) printf '1' ;;
+    kde|gnome)    printf '0' ;;
+    *)            printf '0' ;;
+  esac
+}
+
+# desktop_render_reason <name> <have_node>: one line, for the log and the menu.
+desktop_render_reason() {
+  local name="$1" have_node="$2"
+  if [[ "$have_node" == 1 ]]; then
+    printf 'a DRM render node exists, so the compositor can use Mesa'
+    return 0
+  fi
+  case "$name" in
+    kde)   printf 'KWin 6 has no CPU compositor: without EGL it attaches no renderer' ;;
+    gnome) printf 'mutter needs EGL_KHR_platform_gbm, which llvmpipe does not provide' ;;
+    xfce)  printf 'X11 draws in software; XFCE does not need EGL to start (unverified here)' ;;
+    minimal) printf 'X11 draws in software; no compositor is involved at all' ;;
+    *)     printf 'unknown desktop' ;;
+  esac
+}
+
 # desktop_render <name>: what this desktop would render WITH, on this kernel.
 #
 # The answer depends on the machine, not on the desktop alone: a render node

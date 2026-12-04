@@ -508,6 +508,12 @@ DESKTOP_DM="$(desktop_dm "$DESKTOP_CHOSEN")"
 DESKTOP_SVC="$(desktop_session_service "$DESKTOP_CHOSEN")"
 DESKTOP_PKGS="$(desktop_packages "$DESKTOP_CHOSEN")"
 DESKTOP_RENDER="$(desktop_render "$DESKTOP_CHOSEN" "$HAVE_RENDER_NODE")"
+# Whether the session can start at all on THIS kernel, as opposed to whether its
+# packages can be installed. The two are different questions and phase 19
+# conflated them: a desktop that installs and cannot present a frame is a black
+# panel. desktop_session_can_start() carries the audit behind that distinction.
+DESKTOP_STARTABLE="$(desktop_session_can_start "$DESKTOP_CHOSEN" "$HAVE_RENDER_NODE")"
+DESKTOP_REASON="$(desktop_render_reason "$DESKTOP_CHOSEN" "$HAVE_RENDER_NODE")"
 state_set DESKTOP "$DESKTOP_CHOSEN"
 
 # ---------------------------------------------------------------------------
@@ -520,10 +526,12 @@ echo "Will be erased: everything on $DEV."
 echo "Desktop      : $(desktop_label "$DESKTOP_CHOSEN")  (renders: $DESKTOP_RENDER)"
 if [[ "$(desktop_needs_render_node "$DESKTOP_CHOSEN")" == 1 && "$HAVE_RENDER_NODE" != 1 ]]; then
   echo
-  echo "   [!] $(desktop_label "$DESKTOP_CHOSEN") needs a DRM render node and this kernel"
-  echo "       exposes none, so it will install but will not draw until a kernel"
-  echo "       with Panfrost boots. The choice is kept as asked; the console and"
-  echo "       the rescue shells on tty2-tty6 remain available."
+  echo "   [!] $(desktop_label "$DESKTOP_CHOSEN") will be INSTALLED but will NOT START."
+  echo "       $DESKTOP_REASON"
+  echo "       What starts instead: the on-screen console on tty1, with rescue"
+  echo "       shells on tty2-tty6. Your packages stay on the disk; once a kernel"
+  echo "       with a render node boots, 'sudo tarkin-desktop --$(printf '%s' "$DESKTOP_CHOSEN")'"
+  echo "       switches to it without reinstalling anything."
 fi
 
 part1="$(tarkin_part "$DEV" 1)"; part2="$(tarkin_part "$DEV" 2)"
@@ -1616,13 +1624,17 @@ done
 # on-screen console when no desktop was chosen or it could not be installed.
 # tarkin-console is the fallback because it is the only one verified on this
 # board; a machine with no screen owner is a black panel with a working kernel.
-if [[ "$DESKTOP_CHOSEN" != minimal && "${DESKTOP_OK:-1}" == 1 && -n "$DESKTOP_SVC" ]]; then
+if [[ "$DESKTOP_CHOSEN" != minimal && "${DESKTOP_OK:-1}" == 1 && -n "$DESKTOP_SVC" \
+      && "$DESKTOP_STARTABLE" == 1 ]]; then
   enable_svc "$DESKTOP_SVC" default
   rm -f "$MNT"/etc/runlevels/*/tarkin-console 2>/dev/null || true
-elif [[ "$DESKTOP_CHOSEN" == minimal && "${DESKTOP_OK:-1}" == 1 ]]; then
+elif [[ "$DESKTOP_CHOSEN" == minimal && "${DESKTOP_OK:-1}" == 1 && "$DESKTOP_STARTABLE" == 1 ]]; then
   enable_svc tarkin-x default
   rm -f "$MNT"/etc/runlevels/*/tarkin-console 2>/dev/null || true
 else
+  # No desktop can own the screen: the console does. This covers "minimal
+  # chosen but packages failed", "KDE or GNOME chosen and no render node", and
+  # "nothing chosen". The packages, when they installed, are still there.
   enable_svc tarkin-console default
 fi
 if (( PIPEWIRE )); then
@@ -1670,10 +1682,36 @@ if [[ "$DESKTOP_CHOSEN" != minimal && "${DESKTOP_OK:-1}" == 1 && -n "$DESKTOP_DM
     echo "DESKTOP=$DESKTOP_CHOSEN"
     echo "DISPLAY_MANAGER=$DESKTOP_DM"
     echo "SERVICE=$DESKTOP_SVC"
+    # SESSION_STARTS=0 means: this desktop's packages are installed and the
+    # user asked for them, but no service was enabled for it because this
+    # kernel cannot run it. tarkin-desktop reads this and says so.
+    echo "SESSION_STARTS=$DESKTOP_STARTABLE"
+    echo "RENDER_NOTE=$DESKTOP_REASON"
   } > "$MNT/etc/tarkin/desktop"
   chmod 644 "$MNT/etc/tarkin/desktop"
   sed -i "s/^TARKIN_SESSION=.*/TARKIN_SESSION=$DESKTOP_CHOSEN/" "$MNT/etc/tarkin/console.env" 2>/dev/null || true
   echo "   At next boot: $(desktop_label "$DESKTOP_CHOSEN") via $DESKTOP_DM ($DESKTOP_SVC)"
+fi
+
+# A desktop that cannot start leaves a note the console and the boot check both
+# read, so the reason is on the machine and not only in the installer's output.
+if [[ "$DESKTOP_STARTABLE" != 1 && "${DESKTOP_OK:-1}" == 1 ]]; then
+  mkdir -p "$MNT/var/lib/tarkin"
+  {
+    echo "$(desktop_label "$DESKTOP_CHOSEN") is installed but cannot start on this kernel."
+    echo
+    echo "  $DESKTOP_REASON"
+    echo
+    echo "What to do, from the terminal on the screen:"
+    echo "  sudo tarkin-desktop --xfce     a desktop that can start today"
+    echo "  sudo tarkin-desktop --none     the console only"
+    echo "  then: sudo reboot"
+    echo
+    echo "The $(desktop_label "$DESKTOP_CHOSEN") packages are still installed: this"
+    echo "changed which session starts, not what is on the disk."
+  } > "$MNT/var/lib/tarkin/desktop-cannot-start"
+  chmod 644 "$MNT/var/lib/tarkin/desktop-cannot-start"
+  echo "   At next boot: console only ($DESKTOP_REASON)"
 fi
 enable_svc local default
 for svc in killprocs mount-ro savecache; do enable_svc "$svc" shutdown; done
@@ -1745,8 +1783,10 @@ RESUMABLE=0
 DESKTOP_VERDICT="$(desktop_label "$DESKTOP_CHOSEN")"
 if [[ "${DESKTOP_OK:-1}" != 1 ]]; then
   DESKTOP_VERDICT="$DESKTOP_VERDICT  [NOT INSTALLED: the packages failed; the console works]"
-elif [[ "$(desktop_needs_render_node "$DESKTOP_CHOSEN")" == 1 && "$HAVE_RENDER_NODE" != 1 ]]; then
-  DESKTOP_VERDICT="$DESKTOP_VERDICT  [installed, cannot draw on this kernel: no render node]"
+elif [[ "$DESKTOP_STARTABLE" != 1 ]]; then
+  DESKTOP_VERDICT="$DESKTOP_VERDICT  [installed, but its session cannot start: $DESKTOP_REASON]"
+  DESKTOP_VERDICT="$DESKTOP_VERDICT
+    At boot: the console. Recovery shells: Ctrl+Alt+F2..F6."
 fi
 cat <<EOF
 ==========================================================

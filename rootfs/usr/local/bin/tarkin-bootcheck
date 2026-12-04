@@ -20,6 +20,18 @@ else
 	say "   display: $(readlink -f /sys/class/drm/card0/device/driver 2>/dev/null || echo unknown)"
 fi
 
+# The desktop the installer recorded, and whether this kernel can run it. This
+# is a report, not a repair: tarkin-firstboot is what falls back to the console.
+if [[ -r /etc/tarkin/desktop ]]; then
+	desk="$(sed -n 's/^DESKTOP=//p' /etc/tarkin/desktop | tail -1)"
+	say "   desktop: ${desk:-unknown}"
+	if [[ -s /var/lib/tarkin/desktop-cannot-start ]]; then
+		bad "The chosen desktop ($desk) cannot start on this kernel."
+		sed 's/^/      /' /var/lib/tarkin/desktop-cannot-start | head -6
+		say "      full explanation: /var/lib/tarkin/desktop-cannot-start"
+	fi
+fi
+
 root_src="$(findmnt -no SOURCE / 2>/dev/null || true)"
 say "   root filesystem: ${root_src:-unknown}"
 case "$root_src" in

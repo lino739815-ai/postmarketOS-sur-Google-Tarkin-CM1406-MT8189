@@ -12,7 +12,9 @@ description="Tarkin minimal X11 session"
 pidfile="/run/${RC_SVCNAME}.pid"
 command_background="yes"
 respawn_delay=10
-respawn_max=0
+# Bounded, not 0: see the long note in /etc/init.d/tarkin-dm. A session that
+# cannot start must stop trying and leave a reason, not restart for ever.
+respawn_max=5
 output_log="/var/log/tarkin-x.log"
 error_log="/var/log/tarkin-x.log"
 

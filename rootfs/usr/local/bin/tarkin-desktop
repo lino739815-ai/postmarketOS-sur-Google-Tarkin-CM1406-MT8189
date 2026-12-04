@@ -50,6 +50,22 @@ svc_for() {
 	*) echo tarkin-dm ;;
 	esac
 }
+
+# can_render: the one question, asked the same way everywhere.
+#
+# Uses the shared checker when it is installed. If it is not -- an older stick,
+# a broken upgrade -- the SAME rule is applied inline rather than skipped: a
+# "check" that silently passes when its tool is missing is worse than no check,
+# because it reads like a green light.
+can_render() {
+	for f in "$(command -v tarkin-render-check 2>/dev/null)" \
+	         /usr/local/libexec/tarkin/tarkin-render-check; do
+		[ -n "$f" ] && [ -x "$f" ] && { "$f" >/dev/null 2>&1; return $?; }
+	done
+	set -- /dev/dri/renderD*
+	[ -e "$1" ]
+}
+
 render_now() {
 	# 1 if a DRM render node exists. A package list is not evidence.
 	set -- /dev/dri/renderD*
@@ -65,6 +81,10 @@ current() {
 status() {
 	echo "== what starts when this stick boots"
 	echo "   desktop : $(label "$(current)")"
+	if [ -r "$CONF" ] && grep -qx 'SESSION_STARTS=0' "$CONF"; then
+		echo "   state   : installed, but its session does NOT start"
+		sed -n 's/^RENDER_NOTE=//p' "$CONF" | tail -1 | sed 's/^/   reason  : /'
+	fi
 	if [ "$(current)" != none ] && [ -r "$CONF" ]; then
 		echo "   dm      : $(sed -n 's/^DISPLAY_MANAGER=//p' "$CONF" | tail -1)"
 		echo "   service : $(sed -n 's/^SERVICE=//p' "$CONF" | tail -1)"
@@ -122,6 +142,31 @@ fi
 DM="$(dm_for "$DESKTOP")"
 SVC="$(svc_for "$DESKTOP")"
 
+# A desktop whose session cannot start must not be enabled, or the machine
+# reboots into a display manager that respawns and a black panel. The packages
+# may be installed; what is refused is making it the boot session.
+case "$DESKTOP" in
+kde|gnome)
+	if ! can_render; then
+		# printf, not cat: this message must appear even when PATH is broken,
+		# which is exactly when a user is most likely to be reading it.
+		printf '%s\n' \
+			"[-] $(label "$DESKTOP") cannot start on this kernel." \
+			"" \
+			"    $(render_now)" \
+			"" \
+			"    KWin 6 has no CPU compositor and mutter needs EGL_KHR_platform_gbm, which" \
+			"    llvmpipe does not provide. Configuring it as the boot session would leave a" \
+			"    black panel and a service that respawns." \
+			"" \
+			"    Nothing was changed. What can start here:" \
+			"      sudo tarkin-desktop --xfce      X11, software rendering" \
+			"      sudo tarkin-desktop --none      the console only" >&2
+		exit 1
+	fi ;;
+esac
+
+
 # Report what is missing before changing anything, and do not continue on a
 # desktop whose program is absent: that would be a reboot into nothing.
 if [ -n "$DM" ]; then
@@ -150,6 +195,9 @@ mkdir -p /etc/tarkin
 	echo "DESKTOP=$DESKTOP"
 	echo "DISPLAY_MANAGER=$DM"
 	echo "SERVICE=$SVC"
+	# Reaching this point means the capability check above passed.
+	echo "SESSION_STARTS=1"
+	echo "RENDER_NOTE=$(render_now)"
 } > "$CONF"
 chmod 644 "$CONF"
 

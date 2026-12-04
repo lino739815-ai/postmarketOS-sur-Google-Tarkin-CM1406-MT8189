@@ -14,12 +14,78 @@ if command -v resize2fs >/dev/null 2>&1; then
 	esac
 fi
 
-# 2. Make sure the console service and its dependencies are enabled, even if the
-#    installer could not run rc-update (belt and braces).
-for svc in tarkin-console tarkin-bootcheck tarkin-touchpad seatd wpa_supplicant dhcpcd; do
+# 2. Make sure the boot infrastructure is enabled, even if the installer could
+#    not run rc-update (belt and braces). tarkin-console is NOT in this list: it
+#    owns the screen, and enabling it here would fight a display manager that
+#    the user chose. It is enabled below only when nothing else can run.
+for svc in tarkin-bootcheck tarkin-touchpad seatd wpa_supplicant dhcpcd; do
 	[ -x "/etc/init.d/$svc" ] || continue
 	[ -L "/etc/runlevels/default/$svc" ] || rc-update add "$svc" default >/dev/null 2>&1 || true
 done
+
+# 2b. The desktop the user chose, on a kernel that cannot run it.
+#
+# This is the case phase 19 got wrong: Plasma or GNOME is installed as asked,
+# the compositor cannot attach a renderer, and the machine shows a black panel
+# with no explanation and a display manager respawning behind it. The decision
+# here is to keep the user's packages -- deleting several hundred megabytes of
+# what they asked for is not a repair -- and to give them a screen instead: the
+# on-screen console, plus a file that says exactly what is wrong and how to
+# change the choice. It happens ONCE, on the first boot, and only when the
+# desktop genuinely cannot start; a machine whose render node exists is left
+# completely alone.
+# can_render: the one question, asked the same way everywhere.
+#
+# Uses the shared checker when it is installed. If it is not, the SAME rule is
+# applied inline rather than skipped: a "check" that silently passes when its
+# tool is missing is worse than no check, because it reads like a green light.
+can_render() {
+	for f in "$(command -v tarkin-render-check 2>/dev/null)" \
+	         /usr/local/libexec/tarkin/tarkin-render-check; do
+		[ -n "$f" ] && [ -x "$f" ] && { "$f" >/dev/null 2>&1; return $?; }
+	done
+	set -- /dev/dri/renderD*
+	[ -e "$1" ]
+}
+
+DESKTOP_CFG=/etc/tarkin/desktop
+if [ -r "$DESKTOP_CFG" ]; then
+	desk="$(sed -n 's/^DESKTOP=//p' "$DESKTOP_CFG" | tail -1)"
+	case "$desk" in
+	kde|gnome)
+		if ! can_render; then
+			{
+				echo "The desktop you chose ($desk) cannot start on this kernel."
+				echo
+				if [ -x /usr/local/libexec/tarkin/tarkin-render-check ]; then
+					/usr/local/libexec/tarkin/tarkin-render-check --explain | sed 's/^/  /'
+				else
+					echo "  No DRM render node, so no GL compositor can start."
+				fi
+				echo
+				echo "What to do, from the terminal on the screen:"
+				echo "  sudo tarkin-desktop --xfce     a desktop that can start today"
+				echo "  sudo tarkin-desktop --none     the console only"
+				echo "  then: sudo reboot"
+				echo
+				echo "Your $desk packages are still installed: this changed which"
+				echo "session starts, not what is on the disk."
+			} > /var/lib/tarkin/desktop-cannot-start
+			chmod 644 /var/lib/tarkin/desktop-cannot-start
+			# Hand the screen to the console, and take it away from the
+			# display manager that cannot work. Both are one-way here: nothing
+			# is re-enabled by a later boot.
+			rc-update del tarkin-dm default >/dev/null 2>&1 || true
+			rc-update add tarkin-console default >/dev/null 2>&1 || true
+			echo "tarkin-firstboot: $desk cannot start (no render node); console enabled." \
+				>> /var/log/tarkin-firstboot.log
+		fi ;;
+	esac
+else
+	# No desktop configured at all: the console is the session.
+	[ -x /etc/init.d/tarkin-console ] \
+		&& { [ -L /etc/runlevels/default/tarkin-console ] || rc-update add tarkin-console default >/dev/null 2>&1 || true; }
+fi
 
 # 3. A short note in the log the first time, so the user knows what to type.
 {
