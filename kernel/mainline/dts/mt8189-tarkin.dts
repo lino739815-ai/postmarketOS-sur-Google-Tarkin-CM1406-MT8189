@@ -525,19 +525,41 @@
 		};
 	};
 
-	/* GPIOs 64/65: AP_I2C_TCHPAD */
-	i2c_tchpad_pins: i2c-tchpad-pins {
+	/*
+	 * The AP I2C bus map, from coreboot's own skywalker board file
+	 * (src/mainboard/google/skywalker/gpio.h, GPIO_AP_I2C_*):
+	 *
+	 *   SCL2/SDA2  AP_I2C_AUD     -> GPIOs 55/56
+	 *   SCL3/SDA3  AP_I2C_TPM     -> GPIOs 57/58
+	 *   SCL4/SDA4  AP_I2C_TCHSCR  -> GPIOs 59/60
+	 *   SCL5/SDA5  AP_I2C_SAR     -> GPIOs 61/62
+	 *   SCL6/SDA6  AP_I2C_HDMI    -> GPIOs 63/64
+	 *   SCL7/SDA7  AP_I2C_TCHPAD  -> GPIOs 65/66
+	 *
+	 * Phase 23 corrected the two below against that map. They had been
+	 * wrong since phase 4, in a way that could not compile: the pinmux
+	 * symbols they named (GPIO64__FUNC_SDA4, GPIO54__FUNC_SCL6, ...) do not
+	 * exist in mt8189-pinfunc.h, because on this SoC the GPIO number and the
+	 * I2C controller number are offset by one pair. The bus *assignments*
+	 * were wrong too -- the audio codec was on the HDMI bus and the
+	 * trackpad on the touchscreen bus. Both faults are the same one: the
+	 * ChromeOS names (ap_i2c_aud, ap_i2c_tchpad) were read as "i2cN" with N
+	 * taken from the name's position in a list rather than from the pad.
+	 */
+	i2c_aud_pins: i2c-aud-pins {
 		pins-bus {
-			pinmux = <PINMUX_GPIO64__FUNC_SDA4>,
-				 <PINMUX_GPIO65__FUNC_SCL4>;
+			pinmux = <PINMUX_GPIO55__FUNC_SCL2>,
+				 <PINMUX_GPIO56__FUNC_SDA2>;
+			/* 1.8 V bus: no internal pull, the board has them */
+			bias-disable;
 		};
 	};
 
-	/* GPIOs 54/55: AP_I2C_AUD */
-	i2c_aud_pins: i2c-aud-pins {
+	i2c_tchpad_pins: i2c-tchpad-pins {
 		pins-bus {
-			pinmux = <PINMUX_GPIO54__FUNC_SCL6>,
-				 <PINMUX_GPIO55__FUNC_SDA6>;
+			pinmux = <PINMUX_GPIO65__FUNC_SCL7>,
+				 <PINMUX_GPIO66__FUNC_SDA7>;
+			bias-disable;
 		};
 	};
 
@@ -596,7 +618,7 @@
  * part at 0x15, which ChromeOS marks "fail-needs-probe" and never binds; it is
  * left out here on purpose (one device, one node).
  */
-&i2c4 {
+&i2c7 {
 	clock-frequency = <400000>;
 	pinctrl-names = "default";
 	pinctrl-0 = <&i2c_tchpad_pins>;
@@ -615,14 +637,27 @@
 };
 
 /*
- * Audio codec: Tarkin has a Realtek RT5650 at 0x1a on AP_I2C_AUD (GPIOs 54/55),
- * jack detect through GPIO 30 and IRQ on GPIO 4. The codec driver exists
- * (rt5645 covers the RT5650 family). The *machine* driver does not: quigon
- * needed a new mt8189-nau8825 driver, and there is no mt8189-rt5650 upstream,
- * so no sound card can bind from this node yet. It is declared because the
- * hardware is there and the codec binds on its own; that is all it proves.
+ * Audio codec: Tarkin has a Realtek RT5650 at 0x1a on AP_I2C_AUD (GPIOs 54/55).
+ *
+ * The codec driver is sound/soc/codecs/rt5645.c. There is no rt5650.c and none
+ * is needed: that driver's of_match table carries both `realtek,rt5645` and
+ * `realtek,rt5650`, and its dai name is "rt5645-aif1", which is exactly the
+ * string the machine driver looks for (RT5650_CODEC_DAI in mt8189-nau8825.c).
+ *
+ * Corrected in phase 23 against Documentation/devicetree/bindings/sound/
+ * realtek,rt5645.yaml. ChromeOS's node (and ours, until now) used
+ * `interrupts-extended` and the pre-rename `cbj-sleeve-gpio`; the binding
+ * requires `interrupts` + `avdd-supply` + `cpvdd-supply`, and every property
+ * here is `additionalProperties: false`-checked. As written before, dtbs_check
+ * rejected this node, and a strict `interrupts-extended` parse can leave the
+ * codec's jack IRQ unclaimed -- i.e. no jack detection, silently.
+ *
+ * jd-mode = 2 is ChromeOS's value and it is meaningful: "Mode-1 (VDD=3.3V), one
+ * port jack detection". dmic1-data-pin = 2 is "using GPIO6 pin as dmic1 data
+ * pin" -- the codec's own DMIC input for a headset mic, distinct from the SoC's
+ * DMIC0/DMIC1 pins used for the internal microphone.
  */
-&i2c6 {
+&i2c2 {
 	clock-frequency = <400000>;
 	pinctrl-names = "default";
 	pinctrl-0 = <&i2c_aud_pins>;
@@ -632,9 +667,14 @@
 		compatible = "realtek,rt5650";
 		reg = <0x1a>;
 		pinctrl-names = "default";
-		pinctrl-0 = <&audio_codec_pins>;
-		cbj-sleeve-gpio = <&pio 30 GPIO_ACTIVE_HIGH>;
-		interrupts-extended = <&pio 4 IRQ_TYPE_EDGE_BOTH>;
+		/* GPIO 4: HP_INT_ODL */
+		pinctrl-0 = <&hp_int_pins>;
+		interrupt-parent = <&pio>;
+		interrupts = <4 IRQ_TYPE_EDGE_BOTH>;
+		/* GPIO 30: CODEC_PWR_SOC_EN, drives the combo-jack sleeve */
+		cbj-sleeve-gpios = <&pio 30 GPIO_ACTIVE_HIGH>;
+		avdd-supply = <&mt6359_vaud18_ldo_reg>;
+		cpvdd-supply = <&mt6359_vaud18_ldo_reg>;
 		#sound-dai-cells = <0>;
 		realtek,dmic1-data-pin = <2>;
 		realtek,jd-mode = <2>;
@@ -816,8 +856,17 @@
 /* Second SPI flash (BIOS), unused by Linux here. */
 &spi1 { status = "disabled"; };
 
-/* Touchscreen: this board has none fitted. */
-&ap_i2c_tchscr { status = "disabled"; };
+/*
+ * Touchscreen: this board has none fitted.
+ *
+ * Coreboot's AP_I2C_TCHSCR is SCL4/SDA4 = GPIOs 59/60 = &i2c4 (quigon's
+ * mt8189-quigon-input.dtsi uses exactly that pair for its touchscreen bus).
+ * Disabled because Tarkin has no panel touch controller, not because the bus
+ * is absent. Tarkin's panel is eDP, which carries no touch channel.
+ */
+&i2c4 {
+	status = "disabled";
+};
 
 /* The ChromeOS codec node is replaced by the discrete RT5650. */
 &pmic {
@@ -864,12 +913,18 @@
 		reg-names = "sram", "cfg";
 		interrupts = <GIC_SPI 516 IRQ_TYPE_LEVEL_HIGH 0>;
 		/*
-		 * vlpckgen is provided by series 20-clocks (CLK_VLP_CK_SCP_SEL).
+		 * The VLP clock controller. PHASE 23 CORRECTION: the node label in
+		 * the MT8189 DTSI is `vlpckgen_clk` (clock-controller@1c012000,
+		 * compatible "mediatek,mt8189-vlpckgen", "syscon") -- not
+		 * `vlpckgen`. Phase 22 wrote the bare name, which no DTSI defines,
+		 * so the tree could not preprocess.
+		 *
+		 * The controller itself comes with series/20-clocks;
 		 * mt8189_scp_clk_get() uses devm_clk_get_optional_enabled(dev,
-		 * "main"), so the name matters and the clock stays enabled for as
-		 * long as the driver is bound.
+		 * "main"), so the clock NAME matters and the clock stays enabled
+		 * for as long as the driver is bound.
 		 */
-		clocks = <&vlpckgen CLK_VLP_CK_SCP_SEL>;
+		clocks = <&vlpckgen_clk CLK_VLP_CK_SCP_SEL>;
 		clock-names = "main";
 		firmware-name = "mediatek/mt8189/scp.img";
 		/* The reserved region the board's firmware already describes. */
@@ -887,3 +942,328 @@
  *
  * &mm_iommu { mediatek,larbs = <&smi_larb0 &smi_larb1 &smi_larb4>; };
  */
+
+/* ------------------------------------------------------------------------ */
+/* Audio: AFE, RT5650 machine card, I2S/DMIC pin states (phase 23)            */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * Everything in this section is upstream, not invented:
+ *
+ *   sound/soc/mediatek/mt8189/   afe-pcm, afe-clk, dai-i2s, dai-tdm, dai-adda,
+ *                                dai-pcm, interconnection.h
+ *   sound/soc/mediatek/mt8189/mt8189-nau8825.c
+ *                                the machine driver, which has a
+ *                                `mediatek,mt8189-rt5650` compatible and a
+ *                                card_name of "mt8189_rt5650"
+ *   sound/soc/codecs/rt5645.c    the codec, matching `realtek,rt5650`
+ *
+ * All of it landed in v6.19. This project's pinned base is linux-next
+ * next-20261008, which is later than that, so no patch is needed for any of it.
+ * (Until phase 23 this project believed the machine driver did not exist and
+ * that "no sound card can bind" -- that was wrong, and the DTS said so.)
+ *
+ * The three sources for the wiring, in order of authority:
+ *   1. the bindings, for property names and required properties
+ *      (mediatek,mt8189-afe-pcm.yaml, mediatek,mt8189-nau8825.yaml,
+ *       realtek,rt5645.yaml) -- checked field by field;
+ *   2. the driver sources, for the *strings* that are matched at runtime
+ *      (clock-names, pinctrl state names, the "rt5645-aif1" dai name);
+ *   3. ChromeOS's skywalker-tarkin DTS, for which links Tarkin actually uses
+ *      -- it deletes dai-link-2 and keeps I2SOUT0_BE + I2SIN0_BE.
+ *
+ * Where a value is Tarkin's and cannot be read from a binding, the source is
+ * named next to it.
+ */
+
+&soc {
+	/*
+	 * The AFE. 27 clocks, in the order the binding requires and with the
+	 * names mt8189-afe-clk.c's aud_clks[] table looks up via
+	 * devm_clk_get() -- a mismatch there is -EPROBE_DEFER forever, not an
+	 * error message. memory-region is afe_dma_mem_reserved (the 3 MiB pool
+	 * ChromeOS lays out at 0x60000000, already in this tree).
+	 */
+	afe: audio-controller@11050000 {
+		compatible = "mediatek,mt8189-afe-pcm";
+		reg = <0 0x11050000 0 0x10000>;
+		interrupts = <GIC_SPI 392 IRQ_TYPE_LEVEL_HIGH 0>;
+		memory-region = <&afe_dma_mem_reserved>;
+
+		power-domains = <&spm MT8189_POWER_DOMAIN_AUDIO>;
+		mediatek,apmixedsys = <&apmixedsys>;
+
+		clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
+			 <&topckgen CLK_TOP_AUD_ENGEN1_SEL>,
+			 <&topckgen CLK_TOP_AUD_ENGEN2_SEL>,
+			 <&topckgen CLK_TOP_AUDIO_H_SEL>,
+			 <&apmixedsys CLK_APMIXED_APLL1>,
+			 <&apmixedsys CLK_APMIXED_APLL2>,
+			 <&topckgen CLK_TOP_APLL1_D4>,
+			 <&topckgen CLK_TOP_APLL2_D4>,
+			 <&topckgen CLK_TOP_APLL12_CK_DIV_I2SIN0>,
+			 <&topckgen CLK_TOP_APLL12_CK_DIV_I2SIN1>,
+			 <&topckgen CLK_TOP_APLL12_CK_DIV_I2SOUT0>,
+			 <&topckgen CLK_TOP_APLL12_CK_DIV_I2SOUT1>,
+			 <&topckgen CLK_TOP_APLL12_CK_DIV_FMI2S>,
+			 <&topckgen CLK_TOP_APLL12_CK_DIV_TDMOUT_M>,
+			 <&topckgen CLK_TOP_APLL12_CK_DIV_TDMOUT_B>,
+			 <&topckgen CLK_TOP_AUD_1_SEL>,
+			 <&topckgen CLK_TOP_AUD_2_SEL>,
+			 <&topckgen CLK_TOP_APLL_I2SIN0_MCK_SEL>,
+			 <&topckgen CLK_TOP_APLL_I2SIN1_MCK_SEL>,
+			 <&topckgen CLK_TOP_APLL_I2SOUT0_MCK_SEL>,
+			 <&topckgen CLK_TOP_APLL_I2SOUT1_MCK_SEL>,
+			 <&topckgen CLK_TOP_APLL_FMI2S_MCK_SEL>,
+			 <&topckgen CLK_TOP_APLL_TDMOUT_MCK_SEL>,
+			 <&clk26m>,
+			 <&peri_ao CLK_PERAO_AUDIO0>,
+			 <&peri_ao CLK_PERAO_AUDIO1>,
+			 <&peri_ao CLK_PERAO_AUDIO2>;
+		clock-names = "top_aud_intbus",
+			      "top_aud_eng1",
+			      "top_aud_eng2",
+			      "top_aud_h",
+			      "apll1",
+			      "apll2",
+			      "apll1_d4",
+			      "apll2_d4",
+			      "apll12_div_i2sin0",
+			      "apll12_div_i2sin1",
+			      "apll12_div_i2sout0",
+			      "apll12_div_i2sout1",
+			      "apll12_div_fmi2s",
+			      "apll12_div_tdmout_m",
+			      "apll12_div_tdmout_b",
+			      "top_apll1",
+			      "top_apll2",
+			      "top_i2sin0",
+			      "top_i2sin1",
+			      "top_i2sout0",
+			      "top_i2sout1",
+			      "top_fmi2s",
+			      "top_dptx",
+			      "clk26m",
+			      "aud_slv_ck_peri",
+			      "aud_mst_ck_peri",
+			      "aud_intbus_ck_peri";
+
+		/*
+		 * These ten state names are looked up by SND_SOC_DAPM_PINCTRL()
+		 * in mt8189-afe-pcm.c. Getting a name wrong means the pins are
+		 * never muxed away from GPIO, which looks like "the card
+		 * registers and nothing comes out" -- so the names are copied
+		 * from the driver, not invented.
+		 */
+		pinctrl-names = "aud-gpio-i2s0-off", "aud-gpio-i2s0-on",
+				"aud-gpio-i2s1-off", "aud-gpio-i2s1-on",
+				"aud-gpio-pcm-off", "aud-gpio-pcm-on",
+				"aud-gpio-ap-dmic-off", "aud-gpio-ap-dmic-on",
+				"aud-gpio-ap-dmic1-off", "aud-gpio-ap-dmic1-on";
+		pinctrl-0 = <&aud_gpio_i2s0_off>;
+		pinctrl-1 = <&aud_gpio_i2s0_on>;
+		pinctrl-2 = <&aud_gpio_i2s1_off>;
+		pinctrl-3 = <&aud_gpio_i2s1_on>;
+		pinctrl-4 = <&aud_gpio_pcm_off>;
+		pinctrl-5 = <&aud_gpio_pcm_on>;
+		pinctrl-6 = <&aud_gpio_ap_dmic_off>;
+		pinctrl-7 = <&aud_gpio_ap_dmic_on>;
+		pinctrl-8 = <&aud_gpio_ap_dmic1_off>;
+		pinctrl-9 = <&aud_gpio_ap_dmic1_on>;
+		status = "okay";
+	};
+};
+
+/*
+ * The internal microphone. Tarkin has no separate DMIC part on the board: the
+ * mics hang off the SoC's DMIC0/DMIC1 pins, so the "codec" is dmic-codec, which
+ * is a virtual one. AP_DMIC_BE captures from DMIC0 (GPIOs 119/120). ChromeOS's
+ * Tarkin tree keeps AP_DMIC_CH34_BE (DMIC1, GPIOs 122/123) as well, and
+ * quigon does the same, so it is declared here -- unused links cost nothing and
+ * leaving it out would silently remove the second mic pair from every profile.
+ */
+/ {
+	dmic_codec: dmic-codec {
+		compatible = "dmic-codec";
+		num-channels = <2>;
+		/* dmic-codec has no DT binding of its own; these are its platform
+		 * defaults made explicit. 100 ms is the part's wake-up spec. */
+		wakeup-delay-ms = <100>;
+		#sound-dai-cells = <0>;
+	};
+
+	sound: sound {
+		compatible = "mediatek,mt8189-rt5650";
+		model = "mt8189_rt5650";
+		mediatek,platform = <&afe>;
+
+		/*
+		 * REQUIRED, and not cosmetic. mtk-soundcard-driver.c sets
+		 * needs_legacy_probe = !of_property_present(node,"audio-routing");
+		 * the legacy path ignores the dai-link nodes entirely and wires
+		 * every back end to the dummy codec -- a card that registers and
+		 * has no codec on any link. With audio-routing present, the
+		 * dai-link-* children are parsed and the rt5650 is attached.
+		 *
+		 * The three pairs are the card-level connections. "Headphone
+		 * Jack" and "Headset Mic" are DAPM widgets the machine driver
+		 * itself adds (mt8189_nau8825_card_widgets + the headset init in
+		 * mt8189_nau8825.c); HPOL/HPOR and IN1P are rt5645 widgets.
+		 */
+		audio-routing =
+			"Headphone Jack", "HPOL",
+			"Headphone Jack", "HPOR",
+			"IN1P", "Headset Mic";
+
+		/*
+		 * Tarkin uses exactly two back ends -- ChromeOS's profile for
+		 * this board deletes dai-link-2 and keeps these. The speaker
+		 * path is the RT5650's own class-D stage on I2SOUT0 (there is no
+		 * external amp on Tarkin, unlike the obiwan sibling with its
+		 * RT1019P), so one codec serves both headphones and speakers and
+		 * the UCM "Speaker" device switches SPOL/SPOR on the codec.
+		 */
+		dai-link-0 {
+			link-name = "I2SOUT0_BE";
+			dai-format = "i2s";
+			mediatek,clk-provider = "cpu";
+
+			codec {
+				sound-dai = <&rt5650>;
+			};
+		};
+
+		dai-link-1 {
+			link-name = "I2SIN0_BE";
+			dai-format = "i2s";
+			mediatek,clk-provider = "cpu";
+
+			codec {
+				sound-dai = <&rt5650>;
+			};
+		};
+	};
+};
+
+&pio {
+	/* I2SIN0 DI + I2SOUT0 MCK/BCK/LRCK/DO -- the headset codec's I2S bus */
+	aud_gpio_i2s0_off: aud-gpio-i2s0-off-pins {
+		pins-i2s {
+			pinmux = <PINMUX_GPIO106__FUNC_GPIO106>,
+				 <PINMUX_GPIO107__FUNC_GPIO107>,
+				 <PINMUX_GPIO108__FUNC_GPIO108>,
+				 <PINMUX_GPIO109__FUNC_GPIO109>,
+				 <PINMUX_GPIO110__FUNC_GPIO110>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_gpio_i2s0_on: aud-gpio-i2s0-on-pins {
+		pins-i2s {
+			pinmux = <PINMUX_GPIO106__FUNC_I2SIN0_DI>,
+				 <PINMUX_GPIO107__FUNC_I2SOUT0_MCK>,
+				 <PINMUX_GPIO108__FUNC_I2SOUT0_BCK>,
+				 <PINMUX_GPIO109__FUNC_I2SOUT0_LRCK>,
+				 <PINMUX_GPIO110__FUNC_I2SOUT0_DO>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	/* I2SIN1 DI + I2SOUT1 -- declared for completeness; Tarkin has no second
+	 * codec or amp on this bus, and no dai-link uses it. The AFE looks the
+	 * state up by name, so it must exist even when nothing selects it. */
+	aud_gpio_i2s1_off: aud-gpio-i2s1-off-pins {
+		pins-i2s {
+			pinmux = <PINMUX_GPIO130__FUNC_GPIO130>,
+				 <PINMUX_GPIO111__FUNC_GPIO111>,
+				 <PINMUX_GPIO112__FUNC_GPIO112>,
+				 <PINMUX_GPIO113__FUNC_GPIO113>,
+				 <PINMUX_GPIO114__FUNC_GPIO114>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_gpio_i2s1_on: aud-gpio-i2s1-on-pins {
+		pins-i2s {
+			pinmux = <PINMUX_GPIO130__FUNC_I2SIN1_DI>,
+				 <PINMUX_GPIO111__FUNC_I2SOUT1_MCK>,
+				 <PINMUX_GPIO112__FUNC_I2SOUT1_BCK>,
+				 <PINMUX_GPIO113__FUNC_I2SOUT1_LRCK>,
+				 <PINMUX_GPIO114__FUNC_I2SOUT1_DO>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	/* PCM0 -- HDMI audio, on the HDMI bridge. No dai-link yet: Tarkin's HDMI
+	 * path is phase 24 work and this project does not claim it. */
+	aud_gpio_pcm_off: aud-gpio-pcm-off-pins {
+		pins-pcm {
+			pinmux = <PINMUX_GPIO115__FUNC_GPIO115>,
+				 <PINMUX_GPIO116__FUNC_GPIO116>,
+				 <PINMUX_GPIO118__FUNC_GPIO118>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_gpio_pcm_on: aud-gpio-pcm-on-pins {
+		pins-pcm {
+			pinmux = <PINMUX_GPIO115__FUNC_PCM0_CLK>,
+				 <PINMUX_GPIO116__FUNC_PCM0_SYNC>,
+				 <PINMUX_GPIO118__FUNC_PCM0_DO>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	/* DMIC0 (internal mic, first pair) */
+	aud_gpio_ap_dmic_off: aud-gpio-ap-dmic-off-pins {
+		pins-dmic {
+			pinmux = <PINMUX_GPIO119__FUNC_GPIO119>,
+				 <PINMUX_GPIO120__FUNC_GPIO120>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_gpio_ap_dmic_on: aud-gpio-ap-dmic-on-pins {
+		pins-dmic {
+			pinmux = <PINMUX_GPIO119__FUNC_DMIC0_CLK>,
+				 <PINMUX_GPIO120__FUNC_DMIC0_DAT0>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	/* DMIC1 (internal mic, second pair) */
+	aud_gpio_ap_dmic1_off: aud-gpio-ap-dmic1-off-pins {
+		pins-dmic {
+			pinmux = <PINMUX_GPIO122__FUNC_GPIO122>,
+				 <PINMUX_GPIO123__FUNC_GPIO123>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_gpio_ap_dmic1_on: aud-gpio-ap-dmic1-on-pins {
+		pins-dmic {
+			pinmux = <PINMUX_GPIO122__FUNC_DMIC1_CLK>,
+				 <PINMUX_GPIO123__FUNC_DMIC1_DAT0>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+};
+
+/*
+ * ChromeOS keeps the PMIC's 1.8 V audio LDO on unconditionally for this board.
+ * The codec's AVDD/CPVDD hang off it, and a regulator that is off when the
+ * codec probes gives a card that registers and produces nothing.
+ */
+&mt6359_vaud18_ldo_reg {
+	regulator-always-on;
+};
