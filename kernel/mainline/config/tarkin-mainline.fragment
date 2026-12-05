@@ -96,9 +96,47 @@ CONFIG_BACKLIGHT_PWM=y
 # --- GPU (stage 4) -----------------------------------------------------------
 # Panfrost speaks the DRM render-node ABI; this is the whole point of leaving
 # the ChromeOS kernel, which only exposes kbase (/dev/mali0).
+#
+# DRM_PANFROST selects DRM_SCHED, IOMMU_SUPPORT, IOMMU_IO_PGTABLE_LPAE,
+# DRM_GEM_SHMEM_HELPER, PM_DEVFREQ, DEVFREQ_GOV_SIMPLE_ONDEMAND and
+# WANT_DEV_COREDUMP by itself, so they are not repeated here. What it does NOT
+# select is what the device tree node needs to be usable, and each of those is
+# a silent no-op when missing:
+#
+#   * The "operating-points-v2" table is parsed by PM_OPP, which PM_DEVFREQ
+#     selects. It is stated below anyway: if it were ever off, panfrost would
+#     skip its own regulator handling ("OPP will handle regulators"), devfreq
+#     would find no table, and the GPU would run at whatever rate the
+#     bootloader left, with no DVFS and no throttling.
+#   * DEVFREQ_THERMAL (defined in drivers/thermal/Kconfig) is what makes the
+#     GPU a thermal cooling device. The DT node has "#cooling-cells = <2>";
+#     without this symbol the thermal zone's cooling-device phandle resolves to
+#     nothing and throttling is a silent no-op.
+#   * The MT6359 PMIC is the only regulator provider on this board, and
+#     "mali-supply" (buck_vgpu) plus the GPU SRAM rail live in it. A board with
+#     no MT6359 driver has no GPU regulator at all; the OPP table's voltages
+#     then cannot be applied and panfrost's devfreq reports -ENODEV.
+#   * The two "core0"/"core1" domains are NOT registered by MTK_MFG_PM_DOMAIN
+#     (the separate mfgcfg/mailbox driver used by mt8195). On MT8189 the MFG
+#     hierarchy -- mfg0 > mfg1 > {mfg2, mfg3} -- is described under "&spm" and
+#     registered by MTK_SCPSYS_PM_DOMAINS from mtk-pm-domains.c, which carries
+#     mt8189_scpsys_data and the MT8189_POWER_DOMAIN_MFG0..MFG3 entries. With
+#     that symbol off, the GPU node's phandles do not resolve, panfrost's
+#     of_count_phandle_with_args() returns 0, and probe stops with
+#     "Incorrect number of power domains: 0 provided, 2 needed".
+#
+# DEVFREQ_THERMAL, PM_OPP and REGULATOR_MT6359 are already =y in arm64
+# defconfig, and MTK_SCPSYS/MTK_SCPSYS_PM_DOMAINS are set above. They are
+# stated here too so this fragment spells out the whole GPU contract and a
+# later defconfig change cannot silently disable the GPU.
 CONFIG_DRM_PANFROST=y
+CONFIG_PM_OPP=y
 CONFIG_PM_DEVFREQ=y
 CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND=y
+CONFIG_DEVFREQ_THERMAL=y
+CONFIG_REGULATOR=y
+CONFIG_REGULATOR_MT6359=y
+CONFIG_MTK_SCPSYS_PM_DOMAINS=y
 
 # --- input, EC, battery (stage 5) -------------------------------------------
 CONFIG_CROS_EC=y

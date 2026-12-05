@@ -89,6 +89,23 @@ if [ -n "$GPU_COMPAT" ] && grep -q "\"$GPU_COMPAT\"" "$PF"; then
 			on && /^\};/ { exit }' "$PF")"
 		if [ -n "$NDOM" ]; then
 			ok "$DATA declares $NDOM power domain(s)"
+			# More than one domain is attached BY NAME, so a NULL
+			# pm_domain_names is not a style problem: it is a
+			# dereference of a NULL array in panfrost_pm_domain_init().
+			if [ "$NDOM" -gt 1 ]; then
+				BLK="$(awk -v sym="$DATA" '
+					index($0, "panfrost_compatible " sym " = {") > 0 { on=1 }
+					on { print }
+					on && index($0, "};") == 1 { exit }' "$PF")"
+				case "$BLK" in
+					*"pm_domain_names = NULL"*)
+						bad "$DATA has $NDOM domains but pm_domain_names = NULL: the driver attaches by name and cannot" ;;
+					*"pm_domain_names"*)
+						ok "$DATA names its domains (required when there is more than one)" ;;
+					*)
+						bad "$DATA has $NDOM domains but no pm_domain_names at all: the driver attaches by name" ;;
+				esac
+			fi
 		else
 			bad "$DATA declares no .num_pm_domains (default is 1, optional)"
 		fi
@@ -98,8 +115,10 @@ if [ -n "$GPU_COMPAT" ] && grep -q "\"$GPU_COMPAT\"" "$PF"; then
 else
 	bad "panfrost_drv.c has NO entry for ${GPU_COMPAT:-<no compatible>}: the node binds to nothing"
 	echo "         A node whose first compatible is unknown falls back to its second"
-	echo "         (arm,mali-valhall-jm -> default_data, 1 optional domain), which is"
-	echo "         why this can look like it works while sequencing the wrong rails."
+	echo "         (arm,mali-valhall-jm -> default_data, 1 optional domain). That is"
+	echo "         not a silent wrong-rail boot: panfrost_pm_domain_init() returns"
+	echo "         -EINVAL when the DT lists more domains than the data expects, so"
+	echo "         the probe fails loudly and no render node appears."
 fi
 
 echo

@@ -43,8 +43,19 @@ Two hunk headers disagreed with their own bodies: the Kconfig hunk claimed
 That patch is the one that teaches panfrost the `mediatek,mt8189-mali`
 compatible. Without it the GPU node binds to nothing — or, because the node's
 second compatible is `arm,mali-valhall-jm`, it falls through to panfrost's
-`default_data`: **one optional power domain, no domain names**. It probes, it
-looks alive, and it sequences the wrong rails on a chip with two.
+`default_data`: **one optional power domain, no domain names**.
+
+> **Correction (phase 21).** This section first claimed that the fallback then
+> "probes, looks alive, and sequences the wrong rails". That is wrong. Upstream
+> `panfrost_pm_domain_init()` refuses a DT whose `power-domains` count differs
+> from the platform data:
+> `if (num_domains != pfdev->comp->num_pm_domains) ... return -EINVAL;` with
+> `Incorrect number of power domains: %d provided, %d needed` in `dmesg`.
+> With two domains in the node and one in `default_data`, the probe **fails
+> cleanly**: no render node, an explicit error. The fallback only misbehaves
+> silently on a DT that also declares <= 1 domain. Phase 21 keeps the accurate
+> version in `docs/GPU-PANFROST.md` section 3.1 bis and backs it with the named
+> `mediatek_mt8189_data` platform data.
 
 Nothing in the suite had ever read a patch as a patch. Fixed, and now asserted.
 

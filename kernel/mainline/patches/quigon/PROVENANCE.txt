@@ -41,3 +41,40 @@ mainline-pcie-gen3-chromeos-init.patch         3d2757fa2ce3cee0fcb1238abd0cbe877
 # mainline-mt8189-gpu.patch  -- hunk header note
 #   This is the only "hunk header" correction in the stack; every other patch
 #   parses exactly as the reference project wrote it.
+#
+# --- phase 21: what changed in the working copies, and why ------------------
+#
+# Phase 21 did not touch reference/. The three edits below are in the WORKING
+# patches only; reference/ is still byte-identical to the hashes above, and the
+# phase-20 test still checks exactly that.
+#
+# mainline-mt8189-gpu.patch  -- REBASED (extended), three changes
+#   1. A binding hunk was ADDED. The reference patch taught panfrost the
+#      `mediatek,mt8189-mali` string but never added it to
+#      Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml, so
+#      `make dtbs_check` rejects our GPU node with "compatible: ... is not one
+#      of the enum". The hunk is pinned to the base the patch was written
+#      against (blob 9db9f84ad, the binding as of ae72b9c39d28), and inserts
+#      `mediatek,mt8189-mali` into the same arm,mali-valhall-jm enum as
+#      mt8188/mt8192/mt8370.
+#   2. The dt_match entry now points at `mediatek_mt8189_data`, a named struct,
+#      instead of borrowing `mediatek_mt8370_data`. The fields are identical
+#      (two MFG domains, core0/core1, G57 with the AARCH64 page-table quirk),
+#      but MT8189 and MT8370 are different SoCs and a later fix to one must not
+#      silently retarget the other.
+#   3. Hunk headers corrected again: the dt_match hunk gained a 13-line comment
+#      block and now declares "+1153,23"; the binding hunk declares "@@ -45,6
+#      +45,7 @@". `git apply` on a reconstructed base tree accepts both.
+#
+# mainline-panfrost-mt8189-suspend.patch  -- REBASED (split)
+#   Phase 20 had this patch both CREATE mediatek_mt8189_data and change its
+#   pm_features. Phase 21 moved the struct definition into the GPU patch and
+#   left this one owning only what its name says: the PM-domain machinery
+#   (GPU_PM_DOMAINS_FOR_CLK, panfrost_pm_domains_hold()) and the one-line
+#   decision `.pm_features = 0`. The hunk is now
+#   "@@ -1160,5 +1160,11 @@" against the GPU patch's output and applies on top
+#   of it with `git apply` and no fuzz.
+#
+# Both edits keep the measured decision the quigon author recorded: no clock or
+# regulator switching in system sleep on MT8189, because the MFG gate lives
+# inside the GPU power domains. Nothing here changes that behaviour.
