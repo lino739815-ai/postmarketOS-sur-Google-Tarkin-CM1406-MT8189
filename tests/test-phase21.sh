@@ -132,8 +132,11 @@ test_the_two_patches_compose_in_order() {
 	         drivers/gpu/drm/panfrost/panfrost_device.c \
 	         drivers/gpu/drm/panfrost/panfrost_device.h \
 	         Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml; do
-		curl -sS --max-time 30 -H 'Accept: application/vnd.github.raw' \
-			"$UPSTREAM/$f?ref=ae72b9c39d28" -o "$d/$f" 2>/dev/null || return 77
+		# see t_fetch: a 403 body must not be written into the tree, or
+		# `git apply` below fails on JSON instead of on a patch.
+		local frc=0
+		t_fetch "$f" "$d/$f" ae72b9c39d28 || frc=$?
+		(( frc == 0 )) || return 77
 	done
 	[[ -s "$d/drivers/gpu/drm/panfrost/panfrost_drv.c" ]] || return 77
 	chmod -R u+w "$d"
@@ -243,8 +246,10 @@ drivers/gpu/drm/Kconfig drivers/gpu/drm/panfrost/Kconfig"
 	local f idx="$TMP/kconfig-index"
 	: >"$idx"
 	for f in $files; do
-		curl -sS --max-time 25 -H 'Accept: application/vnd.github.raw' \
-			"$base/$f?ref=ae72b9c39d28" 2>/dev/null >>"$idx" || true
+		# Appended, so the body lands in the index only on a 200.
+		local frc=0
+		t_fetch "$f" "$TMP/kc" ae72b9c39d28 || frc=$?
+		(( frc == 0 )) && cat "$TMP/kc" >>"$idx"
 		printf '\n' >>"$idx"
 	done
 	# pmdomain/mediatek puts its symbols in Kconfig; if the fetch produced

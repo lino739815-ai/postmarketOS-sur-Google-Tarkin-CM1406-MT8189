@@ -166,7 +166,7 @@ test_the_imports_apply_to_upstream() {
 	# mailbox/binding hunks apply to current master; the three clock files need
 	# the 20-clocks series that creates them, and that is asserted separately.
 	command -v curl >/dev/null 2>&1 || { echo "no curl"; return 77; }
-	local d="$TMP/vt" f
+	local d="$TMP/vt" f rc
 	mkdir -p "$d"
 	for f in \
 		drivers/remoteproc/mtk_scp.c \
@@ -180,8 +180,15 @@ test_the_imports_apply_to_upstream() {
 		Documentation/devicetree/bindings/media/mediatek,vcodec-subdev-decoder.yaml \
 		Documentation/devicetree/bindings/remoteproc/mtk,scp.yaml; do
 		mkdir -p "$d/$(dirname "$f")"
-		curl -sS --max-time 30 -H 'Accept: application/vnd.github.raw' \
-			"$UPSTREAM/$f?ref=master" -o "$d/$f" 2>/dev/null || return 77
+		# t_fetch keeps the body on a 4xx and separates "gone" (1) from
+		# "could not look" (77). The old form wrote a JSON 403 body into the
+		# destination and then failed `git apply` on it, which is how run
+		# 47528939232 reported a patch break that did not exist.
+		t_fetch "$f" "$d/$f" master || {
+			rc=$?
+			(( rc == 77 )) && return 77
+			echo "$f is no longer in upstream master"; return 1
+		}
 	done
 	git -C "$d" init -q .
 	# Those ten files must all apply, with no fuzz and no offset guessing.
