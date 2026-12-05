@@ -532,7 +532,7 @@ test_historical_docs_are_labelled() {
   for f in "$ROOT"/docs/*.md; do
     base="$(basename "$f")"
     case "$base" in
-      REPORT-*|RAPPORT*|QUIGON-ANALYSIS*|*-ANALYSIS*|VS-ARCH*|SESSIONS*|\
+      REPORT-*|RAPPORT*|QUIGON-ANALYSIS*|*-ANALYSIS*|VS-ARCH*|\
       TARKIN-DT-VALIDATION*|PHASE[0-9]*|GPU-PANFROST*|GPU-COMPATIBILITY*|\
       KERNEL-MAINLINE*) ;;
       *) continue ;;

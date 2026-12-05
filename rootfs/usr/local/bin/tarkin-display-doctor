@@ -1,0 +1,225 @@
+#!/bin/sh
+# tarkin-display-doctor - read-only diagnosis of the internal display,
+# backlight and external-display paths on the CM1406 (MT8189 / Tarkin).
+#
+# WHAT THIS TOOL IS FOR
+#   "The screen stays black" has four different causes that all look the same
+#   from a desktop: the MediaTek DRM driver was never built, the eDP panel
+#   never bound (no EDID on the aux bus), the backlight PWM never got its GPIO
+#   enable, or the machine simply has no DRM device at all. Each level below is
+#   one of those, in dependency order, so the FIRST non-ok line is the one to
+#   fix.
+#
+# WHAT IT NEVER DOES
+#   It reads /sys, /proc, device-tree nodes and `--help` output. It does not
+#   write anything, it does not start a service, it does not load a module, it
+#   does not set a mode, and it does not touch a backlight register.
+#   `--json` exists for a bug report.
+#
+# WHAT IT CANNOT KNOW
+#   A /dev/dri/card0 node is NOT proof the display works: the node can exist
+#   with no connector bound, or with a connector that has no modes. Each level
+#   is reported as it reads, never smoothed over. Nothing here proves a frame
+#   has been scanned out. HDMI is reported as unsupported (the ITE IT61620
+#   bridge has no upstream driver), never as "present but untested".
+#
+# Exit: 0 = every level that can be checked is ok
+#       1 = at least one level failed
+#       3 = this is not the CM1406 (no board match), so nothing was measured
+#
+# Levels: drm_device, drm_driver, connector, panel, backlight,
+#         backlight_writable, external_hdmi, brightness_utility, validated
+
+set -u
+
+JSON=0
+for arg in "$@"; do
+    case "$arg" in
+        --json) JSON=1 ;;
+        --help|-h)
+            sed -n '2,30p' "$0" | sed 's/^# \\{0,1\\}//'
+            exit 0 ;;
+        *)
+            echo "unknown option: $arg (try --help)" >&2
+            exit 2 ;;
+    esac
+done
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# The board check. DMI product name is the CM1406; the SoC compatible is the
+# fallback for a device tree that has no DMI. Both absent means "not here".
+is_tarkin() {
+    if [ -r /sys/devices/virtual/dmi/id/product_name ]; then
+        case "$(cat /sys/devices/virtual/dmi/id/product_name 2>/dev/null)" in
+            *CM1406*|*Tarkin*|*tarkin*) return 0 ;;
+        esac
+    fi
+    if [ -r /proc/device-tree/compatible ]; then
+        tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null \
+            | grep -qiE 'tarkin|mt8189' && return 0
+    fi
+    return 1
+}
+
+RESULTS=""
+record() { RESULTS="${RESULTS}$1|$2|$3
+"; }
+# NOTE: the newline above is a real newline in this source file (like
+# tarkin-power-doctor's record). Do not collapse it into "\n".
+
+# ---- 1. DRM device ----------------------------------------------------------
+# /dev/dri/card0 is the KMS node. Its existence means a DRM driver registered a
+# card; it does NOT mean a panel is attached to it.
+CARD_STATE="driver_missing"; CARD_DETAIL="no /dev/dri/card0 (no DRM driver registered a card)"
+if [ -e /dev/dri/card0 ]; then
+    CARD_STATE="detected"
+    CARD_DETAIL="/dev/dri/card0 present"
+    if [ -e /dev/dri/card0/device ]; then
+        CARD_DETAIL="$CARD_DETAIL; device=$(readlink -f /dev/dri/card0/device 2>/dev/null | sed 's|.*/||')"
+    fi
+fi
+
+# ---- 2. DRM driver ----------------------------------------------------------
+# What actually owns the card. Empty means card0 exists but nothing bound it.
+DRV_STATE="driver_missing"; DRV_DETAIL="no driver bound to card0"
+DRV=""
+if [ -e /dev/dri/card0/device/driver ]; then
+    DRV="$(basename "$(readlink -f /dev/dri/card0/device/driver 2>/dev/null)")"
+    DRV_STATE="detected"
+    DRV_DETAIL="driver '$DRV' bound to card0"
+fi
+
+# ---- 3. connector -----------------------------------------------------------
+# Every DRM connector under card0, with its status (connected/disconnected/unknown)
+# and, when connected, its available modes.
+CONN_STATE="driver_missing"; CONN_DETAIL="no DRM connector under card0"
+CONN_COUNT=0; CONN_CONNECTED=0
+for d in /sys/class/drm/card0-*; do
+    [ -e "$d" ] || continue
+    CONN_COUNT=$((CONN_COUNT + 1))
+    name="$(basename "$d")"
+    st="unknown"
+    [ -r "$d/status" ] && st="$(cat "$d/status" 2>/dev/null)"
+    case "$st" in
+        connected) CONN_CONNECTED=$((CONN_CONNECTED + 1)) ;;
+    esac
+    modes="$( ( [ -r "$d/modes" ] && cat "$d/modes" 2>/dev/null ) | tr '\n' ',' | sed 's/,$//' )"
+    CONN_DETAIL="$CONN_DETAIL $name=$st$( [ -n "$modes" ] && printf ' modes=%s' "$modes")"
+done
+if [ "$CONN_COUNT" -gt 0 ]; then
+    CONN_STATE="detected"
+    CONN_DETAIL="$CONN_COUNT connector(s):${CONN_DETAIL# }"
+    [ "$CONN_CONNECTED" -gt 0 ] && CONN_STATE="configured"
+fi
+
+# ---- 4. panel ---------------------------------------------------------------
+# The eDP panel is a DRM component, not a connector of its own: it shows up as
+# the connected eDP connector above. There is no separate /sys/class entry to
+# probe, so we report the panel as present only when a connector is connected.
+PANEL_STATE="not_validated"; PANEL_DETAIL="panel is eDP over the aux bus; EDID not readable without a bound driver"
+if [ "$CONN_CONNECTED" -gt 0 ]; then
+    PANEL_STATE="detected"
+    PANEL_DETAIL="a connector is connected (panel answered on the aux bus)"
+fi
+
+# ---- 5. backlight -----------------------------------------------------------
+# /sys/class/backlight/* is the PWM backlight (disp_pwm0, GPIO 29 enable).
+BL_STATE="driver_missing"; BL_DETAIL="no /sys/class/backlight device (BACKLIGHT_PWM, disp_pwm0 not bound)"
+BL_DEV=""
+for d in /sys/class/backlight/*; do
+    [ -d "$d" ] || continue
+    BL_STATE="detected"
+    BL_DEV="$(basename "$d")"
+    BL_DETAIL="backlight '$BL_DEV' present"
+    break
+done
+
+# ---- 6. backlight writable --------------------------------------------------
+# Can the console user actually change brightness? The brightness file must
+# exist and be writable (seatd/logind or video-group access normally grant it).
+BL_W_STATE="driver_missing"; BL_W_DETAIL="no backlight device to write"
+if [ -n "$BL_DEV" ] && [ -r "/sys/class/backlight/$BL_DEV/brightness" ]; then
+    if [ -w "/sys/class/backlight/$BL_DEV/brightness" ]; then
+        BL_W_STATE="configured"
+        BL_W_DETAIL="$BL_DEV/brightness is writable"
+    else
+        BL_W_STATE="available"
+        BL_W_DETAIL="$BL_DEV/brightness is readable but not writable (add the user to video, or seatd owns the node)"
+    fi
+    cur="$(cat "/sys/class/backlight/$BL_DEV/brightness" 2>/dev/null)"
+    max="$(cat "/sys/class/backlight/$BL_DEV/max_brightness" 2>/dev/null)"
+    BL_W_DETAIL="$BL_W_DETAIL brightness=$cur max=$max"
+fi
+
+# ---- 7. external display (HDMI / Type-C DP) ---------------------------------
+# The CM1406's external route is DSI0 -> ITE IT61620 -> HDMI. `ite,it61620`
+# appears zero times in torvalds/linux: the bridge has no driver. USB-C DP Alt
+# Mode (dp_tx -> DVO1) has no upstream mt8189-dp-tx compatible either. Both are
+# therefore unsupported, not merely "not yet plugged in".
+EXT_STATE="unsupported"; EXT_DETAIL="HDMI: ITE IT61620 DSI-to-HDMI bridge (I2C6 0x58) has no upstream driver (ite,it61620 absent from torvalds/linux); USB-C DP Alt Mode: no mt8189-dp-tx driver accepts the mt8189-dp-tx compatible; neither path is advertised"
+
+# ---- 8. brightness utility --------------------------------------------------
+# brightnessctl detects backlight devices itself and never assumes a name.
+BU_STATE="driver_missing"; BU_DETAIL="brightnessctl not installed (apk add brightnessctl)"
+if have brightnessctl; then
+    BU_STATE="configured"
+    BU_DETAIL="brightnessctl present; it detects backlight devices and never assumes a fixed name"
+fi
+
+# ---- 9. validated -----------------------------------------------------------
+# Nothing in this project has driven a panel on a CM1406: no board, no dtc
+# build here, no boot. Every display line above is configuration or a runtime
+# read, never a validation.
+VAL_STATE="not_validated"; VAL_DETAIL="no panel has been driven on this board; DRM/KMS is unproven until a mainline kernel boots and binds the eDP panel"
+
+record drm_device         "$CARD_STATE"   "$CARD_DETAIL"
+record drm_driver         "$DRV_STATE"    "$DRV_DETAIL"
+record connector          "$CONN_STATE"   "$CONN_DETAIL"
+record panel              "$PANEL_STATE"  "$PANEL_DETAIL"
+record backlight          "$BL_STATE"     "$BL_DETAIL"
+record backlight-writable "$BL_W_STATE"   "$BL_W_DETAIL"
+record external-hdmi      "$EXT_STATE"    "$EXT_DETAIL"
+record brightness-utility "$BU_STATE"     "$BU_DETAIL"
+record validated          "$VAL_STATE"    "$VAL_DETAIL"
+
+if [ "$JSON" = 1 ]; then
+    j() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'; }
+    printf '{\n'
+    printf '  "board":"%s",\n' "$(j "${MODEL:-unknown}")"
+    have=0
+    printf '%s' "$RESULTS" | while IFS='|' read -r n st dt; do
+        [ -n "$n" ] || continue
+        have=$((have + 1))
+        if [ "$have" -gt 1 ]; then printf ',\n'; fi
+        printf '  "%s":{"state":"%s","detail":"%s"}' "$(j "$n")" "$(j "$st")" "$(j "$dt")"
+    done
+    # All nine levels above always produce a record, so "note" always needs a
+    # leading comma. It is printed in the main shell (not the pipeline).
+    printf ',\n'
+    printf '  "note":"state values are detected/configured/driver_missing/unsupported/not_validated. A /dev/dri/card0 node is not proof the display works; a listed mode is not proof a frame scanned out. Nothing here writes to the system."\n'
+    printf '}\n'
+else
+    printf '%s\n' "== tarkin-display-doctor"
+    printf '   this machine: MT8189 CM1406, internal eDP panel over the DP aux bus\\n\\n'
+    printf '%-24s %-14s %s\n' "CHECK" "STATE" "DETAIL"
+    printf '%-24s %-14s %s\n' "------------------------" "--------------" "----------------------------------------------"
+    printf '%s' "$RESULTS" | while IFS='|' read -r n st dt; do
+        [ -n "$n" ] || continue
+        printf '%-24s %-14s %s\n' "$n" "$st" "$dt"
+    done
+    printf '\n'
+    printf '   /dev/dri/card0 is not proof the display works.\\n'
+    printf '   HDMI is unsupported: the IT61620 bridge has no upstream driver.\\n'
+    printf '   Nothing here has been validated on a CM1406 panel. docs/DISPLAY.md.\\n'
+fi
+
+is_tarkin || exit 3
+# Exit 0 needs the two levels that describe a *driveable internal display*: a
+# DRM device whose driver bound, and a connected connector (panel). Backlight
+# writability is reported but not required for exit 0: a panel can be driven
+# at a fixed brightness before anyone wires a control knob.
+if [ "$DRV_STATE" = "detected" ] && [ "$CONN_STATE" = "configured" ]; then
+    exit 0
+fi
+exit 1

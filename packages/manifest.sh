@@ -76,7 +76,14 @@ bluez-deprecated
 # *same* packages carry the software rasteriser (llvmpipe/pixman, always usable)
 # and the hardware driver (panfrost, only usable if the ChromeOS kernel exposes a
 # DRM render node -- see docs/GRAPHICS.md, section "What is proven").
+# libdrm is the userspace half of DRM/KMS: seatd, Mesa and any DRM client
+# need it. It is listed explicitly (it is also pulled in by mesa as a
+# dependency) so the display stack's dependency is explicit instead of silent.
+# No package-name words appear in this comment on purpose: check-packages.sh
+# expands these variables unquoted and would otherwise treat comment words as
+# package names.
 TARKIN_PKGS_GRAPHICS="
+libdrm
 mesa
 mesa-egl
 mesa-gbm
@@ -255,66 +262,44 @@ elogind
 font-noto
 "
 
-# The four desktop choices offered by install/install-usb.sh, one variable each so
-# the installer can never install a mixture and a test can assert on the set.
-# Every name below was checked against aports: all four exist in community with
-# arch="all !armhf", so aarch64 builds are published. Versions at the time of
-# writing: plasma-desktop 6.8.4, sddm 0.21.0, gnome-shell 51.2, gdm 48.0,
-# xfce4 4.20, lightdm 1.33.0.
+# The four desktop choices offered by install/install-usb.sh, one variable each
+# so the installer can never install a mixture and a test can assert on the set.
+# The package lists live in packages/desktops/<desktop>/packages and are sourced
+# here; every name was checked against the Alpine aports tree, all exist in
+# community with arch="all !armhf", so aarch64 builds are published.
 #
 # Plasma and GNOME are GL-only: KWin and mutter have no usable software
 # fallback, so on this board (no DRM render node on the ChromeOS kernel) they
 # install but cannot draw. That is reported, never hidden.
-TARKIN_PKGS_DESKTOP_KDE="
-plasma-desktop
-plasma-workspace
-plasma-systemmonitor
-plasma-nm
-plasma-pa
-kde-gtk-config
-breeze
-sddm
-sddm-kcm
-konsole
-dolphin
-kwallet
-xorg-server
-xf86-input-libinput
-elogind
-polkit
-font-noto
-"
-TARKIN_PKGS_DESKTOP_GNOME="
-gnome-shell
-gnome-session
-gnome-control-center
-gnome-terminal
-nautilus
-gnome-tweaks
-gdm
-xorg-server
-xf86-input-libinput
-elogind
-polkit
-font-noto
-"
-TARKIN_PKGS_DESKTOP_XFCE_FULL="
-xfce4
+
+DESKTOP_DIR="$(dirname "${BASH_SOURCE[0]}")/desktops"
+
+TARKIN_PKGS_DESKTOP_KDE="$(grep -vE '^[[:space:]]*#|^[[:space:]]*$' "$DESKTOP_DIR/plasma/packages")"
+TARKIN_PKGS_DESKTOP_GNOME="$(grep -vE '^[[:space:]]*#|^[[:space:]]*$' "$DESKTOP_DIR/gnome/packages")"
+TARKIN_PKGS_DESKTOP_XFCE_FULL="$(grep -vE '^[[:space:]]*#|^[[:space:]]*$' "$DESKTOP_DIR/xfce/packages")"
+
+# The minimal choice reuses the old TARKIN_PKGS_DESKTOP_MINIMAL list, which was
+# never exercised: it had no display manager (correct) but also no way to start
+# an X session in the configured account (xinit as root is not a desktop). The
+# .xinitrc and the `startx -- vt1` invocation that make it work are written by
+# install/install-usb.sh; xinit and xorg-server are what they call.
+TARKIN_PKGS_DESKTOP_MINIMAL="
+xfwm4
 xfce4-terminal
-xfce4-session
 xfce4-panel
 thunar
-thunar-volman
-xfce4-pulseaudio-plugin
-network-manager-applet
-lightdm
-lightdm-gtk-greeter
+tint2
+xterm
+xinit
 xorg-server
 xf86-input-libinput
 elogind
-polkit
 font-noto
 "
+
+# Kept for backward compatibility with install-session.sh: this is the set the
+# gated kde/gnome/hyprland path used before Phase 27 formalised per-desktop
+# files. It is not installed by default.
 TARKIN_PKGS_DESKTOP_FULL="
 plasma-desktop
 gnome-shell

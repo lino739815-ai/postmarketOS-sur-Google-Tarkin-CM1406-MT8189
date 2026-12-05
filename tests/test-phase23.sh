@@ -95,6 +95,12 @@ external = {
     'spi1', 'ufshci', 'mmc1', 'pcie', 'u2port0', 'u3port0', 'pmic', 'mmsys',
     'mfgcfg', 'infra_ao', 'emicfg_ao_mem', 'edp_in', 'edp_out',
     'edp_panel_in', 'disp_dvo0_out', 'backlight', 'vlpckgen_clk',
+    # phase 26: the display pipeline is defined by mt8189.dtsi, which this
+    # board file #includes. Phase 26 REMOVED the local re-declarations of
+    # disp_pwm0/disp_dvo0/edp_tx because two declarations of one node is a
+    # silent conflict, not an extension -- so these are referenced here and
+    # defined there, exactly like topckgen and spm.
+    'disp_pwm0', 'disp_dvo0', 'edp_tx',
     # phase 25: the CPU nodes and their existing idle states all live in
     # mt8189.dtsi, exactly as topckgen and spm do. The suspend block appends
     # &cpu_s2idle to each cpu's cpu-idle-states list; it does not define them.
@@ -231,7 +237,14 @@ test_the_i2c_buses_match_the_board_map() {
 	grep -qE '^&i2c2 \{' "$DTS" || { echo "the codec's bus is not i2c2"; return 1; }
 	sed -n '/^&i2c2 {/,/^\t};/p' "$DTS" | grep -q 'audio-codec@1a' \
 		|| { echo "the codec is not on i2c2"; return 1; }
-	sed -n '/^&i2c7 {/,/^\t};/p' "$DTS" | grep -q 'trackpad@2c' \
+	# The board carries one trackpad, on AP_I2C_TCHPAD = SCL7/SDA7 = &i2c7.
+	# Which part is fitted is decided by the EC, so this asserts the BUS and
+	# the presence of a trackpad node, not a particular address. (Phase 26
+	# found that hard-coding 0x2c described the wrong part for this machine:
+	# the board's own mainline tree puts a hid-over-i2c device at 0x15.)
+	local tp
+	tp="$(sed -n '/^&i2c7 {/,/^\t};/p' "$DTS")"
+	printf '%s\n' "$tp" | grep -qE 'trackpad@[0-9a-f]+' \
 		|| { echo "the trackpad is not on i2c7 (SCL7/SDA7)"; return 1; }
 	sed -n '/^&i2c4 {/,/^\t};/p' "$DTS" | grep -q 'status = "disabled"' \
 		|| { echo "i2c4 (touchscreen) is not disabled with no touch part fitted"; return 1; }
