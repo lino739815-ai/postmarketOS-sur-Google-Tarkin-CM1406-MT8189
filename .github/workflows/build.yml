@@ -113,6 +113,44 @@ jobs:
             -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/bin/(ba)?sh"' _ {} \; -print) >> shellcheck-report.txt 2>&1
           echo $? >> shellcheck-exit-code.txt
           cat shellcheck-report.txt
+          # Emit shellcheck errors as GitHub Actions annotations so they are
+          # visible via the check-runs API (the artefact cannot be downloaded
+          # from this sandbox because it redirects to Azure Blob Storage).
+          python3 - << 'PYEOF'
+import re
+try:
+    with open('shellcheck-report.txt') as f:
+        lines = f.readlines()
+except FileNotFoundError:
+    lines = []
+i = 0
+while i < len(lines):
+    m = re.match(r'In (\S+) line (\d+):', lines[i])
+    if m:
+        file_path = m.group(1)
+        line_num = m.group(2)
+        k = i + 1
+        found = False
+        while k < len(lines) and not found:
+            stripped = lines[k].strip()
+            if stripped == '':
+                k += 1
+                continue
+            m2 = re.match(r'\^\-\- (SC\d+): (.+)', stripped)
+            if m2:
+                sc_code = m2.group(1)
+                message = m2.group(2)
+                esc_file = file_path.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+                esc_line = line_num.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+                esc_msg = (sc_code + ': ' + message).replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+                print(f'::error file={esc_file},line={esc_line}::{esc_msg}')
+                found = True
+            else:
+                k += 1
+        i = k + 1
+    else:
+        i += 1
+PYEOF
           # Keep the job failing if any shellcheck invocation returned non-zero.
           if grep -qv '^0$' shellcheck-exit-code.txt; then
             echo "::error::shellcheck returned a non-zero exit code"
