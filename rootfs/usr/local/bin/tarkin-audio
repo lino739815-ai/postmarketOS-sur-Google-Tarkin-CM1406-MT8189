@@ -156,9 +156,46 @@ enable_profile() {
 	have alsaucm || { echo "[-] alsaucm missing: apk add alsa-utils" >&2; return 1; }
 	alsaucm -c "$CARD_ID" set _verb HiFi >/dev/null 2>&1 \
 		|| { echo "[-] Could not load the UCM profile HiFi for $CARD_ID." >&2; return 1; }
-	# Speaker route (UCM section "Speaker") is the default after the verb.
-	alsaucm -c "$CARD_ID" set _enadev Speaker >/dev/null 2>&1 || true
+	# Speaker route is the default after the verb. The device name depends on
+	# which profile is installed -- upstream's MediaTek/mtk-rt5650 calls it
+	# "Speaker", the pre-phase-23 profile did too but called headphones
+	# "Headphone" where upstream calls them "Headphones" -- so resolve it
+	# instead of assuming. See ucm_dev().
+	alsaucm -c "$CARD_ID" set _enadev "$(ucm_dev speaker)" >/dev/null 2>&1 || true
 	return 0
+}
+
+# ucm_dev: map a role to whatever this installation's UCM profile calls it.
+#
+# PHASE 23 REASON FOR THIS FUNCTION. The profile is no longer ours: since phase
+# 23 conf.d/mt8189_rt5650/mt8189_rt5650.conf includes upstream's maintained
+# MediaTek/mtk-rt5650, whose devices are "Speaker", "Headphones", "Mic" and
+# "Headset". The old profile this project shipped used "Headphone",
+# "Internal Mic" and "Mic". Hard-coding either set means the tool silently
+# stops routing the day the profile changes -- and UCM reports an unknown
+# device as a warning, not an error, so "route: headphone" would print while
+# nothing switched.
+#
+# So: ask alsaucm what the card actually offers, and pick by preference order.
+# Falls back to the first candidate when alsaucm cannot be asked, which keeps
+# the old behaviour rather than breaking.
+ucm_dev() {
+	role="$1"
+	avail="$(alsaucm -c "$CARD_ID" list _devices 2>/dev/null | tr -d '\r')"
+	pick() {
+		for cand in "$@"; do
+			printf '%s\n' "$avail" | grep -qx "$cand" && { printf '%s' "$cand"; return 0; }
+		done
+		return 1
+	}
+	case "$role" in
+		speaker)    pick Speaker "Speaker"            || printf 'Speaker' ;;
+		headphone)  pick Headphones Headphone         || printf 'Headphones' ;;
+		mic)        pick Mic "Mic"                    || printf 'Mic' ;;
+		# "Internal Microphone" is upstream's name for the SoC DMIC;
+		# "Internal Mic" was ours. Neither is a headset mic.
+		intmic)     pick "Internal Microphone" "Internal Mic" || printf 'Mic' ;;
+	esac
 }
 
 # route_speakers / route_headphones: UCM does the mixer work; PipeWire only
@@ -166,12 +203,14 @@ enable_profile() {
 route() {
 	# $1 = speaker|headphone
 	enable_profile || return 1
+	spk="$(ucm_dev speaker)"
+	hp="$(ucm_dev headphone)"
 	if [ "$1" = headphone ]; then
-		alsaucm -c "$CARD_ID" set _disdev Speaker >/dev/null 2>&1 || true
-		alsaucm -c "$CARD_ID" set _enadev Headphone >/dev/null 2>&1 || true
+		alsaucm -c "$CARD_ID" set _disdev "$spk" >/dev/null 2>&1 || true
+		alsaucm -c "$CARD_ID" set _enadev "$hp" >/dev/null 2>&1 || true
 	else
-		alsaucm -c "$CARD_ID" set _disdev Headphone >/dev/null 2>&1 || true
-		alsaucm -c "$CARD_ID" set _enadev Speaker >/dev/null 2>&1 || true
+		alsaucm -c "$CARD_ID" set _disdev "$hp" >/dev/null 2>&1 || true
+		alsaucm -c "$CARD_ID" set _enadev "$spk" >/dev/null 2>&1 || true
 	fi
 	if pipewire_ok; then
 		# Sink names follow the UCM device number (Speaker = PCM 0, Headphone = PCM 1).
@@ -210,8 +249,8 @@ mic_test() {
 	have arecord && have aplay || { echo "[-] Install alsa-utils." >&2; return 1; }
 	enable_profile || return 1
 	case "$(jack_state)" in
-		*"mic=1"*) dev="Mic";   label="headset" ;;
-		*)         dev="Internal Mic"; label="internal" ;;
+		*"mic=1"*) dev="$(ucm_dev mic)";    label="headset" ;;
+		*)         dev="$(ucm_dev intmic)"; label="internal" ;;
 	esac
 	echo "== Recording 3 s from the $label microphone..."
 	alsaucm -c "$CARD_ID" set _enadev "$dev" >/dev/null 2>&1 || true
