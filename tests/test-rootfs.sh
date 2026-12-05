@@ -78,15 +78,26 @@ test_input_modules() {
 }
 
 test_audio_payload() {
+  # PHASE 23: the profile is one redirect file, not a hand-written HiFi.conf.
+  # The device names now live in upstream alsa-ucm-conf's MediaTek/mtk-rt5650,
+  # which is a runtime package and therefore cannot be grepped here -- so what
+  # this test checks is what the image must contain: the discovery file, the
+  # fact that it points at upstream, and no stale second copy that could shadow
+  # it after install-usb.sh copies all of rootfs/.
   local d="$RF/usr/share/alsa/ucm2"
-  [[ -f "$d/mt8189_rt5650/HiFi.conf" ]] || { echo "UCM HiFi.conf missing"; return 1; }
-  [[ -f "$d/conf.d/mt8189_rt5650/mt8189_rt5650.conf" ]] || { echo "UCM conf.d link file missing"; return 1; }
-  assert_grep 'Speaker' "$d/mt8189_rt5650/HiFi.conf" "the UCM must describe the speakers"
-  assert_grep 'Headphone' "$d/mt8189_rt5650/HiFi.conf" "the UCM must describe the headphones"
-  assert_grep 'Internal Mic' "$d/mt8189_rt5650/HiFi.conf" "the UCM must describe the internal microphone"
+  [[ -f "$d/conf.d/mt8189_rt5650/mt8189_rt5650.conf" ]] \
+    || { echo "UCM conf.d file for the CM1406 card missing"; return 1; }
+  assert_grep 'Include.mtk.File "/MediaTek/mtk-rt5650/mtk-rt5650.conf"' \
+    "$d/conf.d/mt8189_rt5650/mt8189_rt5650.conf" \
+    "the profile must include upstream's maintained mtk-rt5650 (the DPCM BootSequence lives there)"
+  [[ ! -e "$d/mt8189_rt5650/HiFi.conf" ]] \
+    || { echo "the retired hand-written profile is still in the rootfs"; return 1; }
   # the tool and the service that use it
   assert_grep 'mt8189_rt5650' "$RF/usr/local/bin/tarkin-audio" "tarkin-audio must target the CM1406 card"
   assert_grep 'mt8189_rt5650' "$RF/etc/init.d/tarkin-audio" "the audio service must load the CM1406 profile"
+  # and the diagnostic tool must actually ship
+  [[ -x "$RF/usr/local/bin/tarkin-audio-doctor" ]] \
+    || { echo "tarkin-audio-doctor is not installed"; return 1; }
 }
 
 test_wifi_files() {

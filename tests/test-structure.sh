@@ -241,16 +241,28 @@ test_lib_constants() {
 }
 
 test_ucm_profile() {
-  local f rc=0
-  for f in "$ROOT"/rootfs/usr/share/alsa/ucm2/mt8189_rt5650/*.conf \
-           "$ROOT"/rootfs/usr/share/alsa/ucm2/conf.d/mt8189_rt5650/*.conf; do
+  # PHASE 23: the profile is no longer a hand-written HiFi.conf duplicated into
+  # conf.d/. It is one file that includes upstream alsa-ucm-conf's
+  # MediaTek/mtk-rt5650 (which itself carries the BootSequence this card needs as
+  # a DPCM card). So the invariant is no longer "two copies are identical" -- it
+  # is "there is exactly one installed profile, it is valid UCM, and it points at
+  # upstream". A stale second copy would be installed by install-usb.sh and could
+  # shadow it, which is what the absence check is for.
+  local rc=0 f n=0
+  for f in "$ROOT"/rootfs/usr/share/alsa/ucm2/conf.d/mt8189_rt5650/*.conf; do
     [[ -f "$f" ]] || continue
-    head -n 1 "$f" | grep -q '^Syntax 4' || { echo "${f##*/}: not a UCM Syntax 4 file"; rc=1; }
+    n=$((n + 1))
+    # Syntax must be the first non-comment, non-blank line: comments above it
+    # are allowed and this file has a long one explaining itself.
+    grep -vE '^\s*(#|$)' "$f" | head -n 1 | grep -q '^Syntax 4' \
+      || { echo "${f##*/}: not a UCM Syntax 4 file"; rc=1; }
   done
-  # the two copies must be identical: alsaucm reads conf.d/, the profile refers to HiFi.conf
-  diff -q "$ROOT/rootfs/usr/share/alsa/ucm2/mt8189_rt5650/HiFi.conf" \
-          "$ROOT/rootfs/usr/share/alsa/ucm2/conf.d/mt8189_rt5650/HiFi.conf" >/dev/null \
-    || { echo "the two copies of HiFi.conf differ"; rc=1; }
+  [[ "$n" -eq 1 ]] || { echo "expected exactly one installed profile, found $n"; rc=1; }
+  local conf="$ROOT/rootfs/usr/share/alsa/ucm2/conf.d/mt8189_rt5650/mt8189_rt5650.conf"
+  grep -q 'Include.mtk.File "/MediaTek/mtk-rt5650/mtk-rt5650.conf"' "$conf" 2>/dev/null \
+    || { echo "the profile does not include upstream's mtk-rt5650 verb"; rc=1; }
+  [[ ! -e "$ROOT/rootfs/usr/share/alsa/ucm2/mt8189_rt5650/HiFi.conf" ]] \
+    || { echo "the retired hand-written profile is back in the installed tree"; rc=1; }
   return $rc
 }
 

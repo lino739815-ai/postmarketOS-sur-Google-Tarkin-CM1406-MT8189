@@ -24,40 +24,53 @@ test_card_name_is_consistent() {
   done
 }
 
-test_ucm_syntax_and_sequences() {
-  # UCM sections must be balanced; a missing closing brace makes alsaucm reject
-  # the whole profile at boot and the mixer keeps a random state.
-  local opens closes
-  opens="$(grep -c '{' "$HIFI")"
-  closes="$(grep -c '}' "$HIFI")"
-  [[ "$opens" == "$closes" ]] || { echo "unbalanced braces in HiFi.conf ($opens/$closes)"; return 1; }
-  assert_grep 'SectionVerb' "$HIFI" "no verb section"
-  assert_grep 'BootSequence\|EnableSequence' "$HIFI" "no sequence at all"
-  assert_grep 'Syntax 4' "$UCM_DIR/mt8189_rt5650/mt8189_rt5650.conf" "conf has no Syntax marker"
+# PHASE 23: the profile is no longer a hand-written HiFi.conf. It is a thin
+# redirect to upstream alsa-ucm-conf's MediaTek/mtk-rt5650 (see the file's own
+# header for why). So the four tests below check the redirect, the reason it
+# exists, and the tool's ability to cope -- instead of grepping device names out
+# of a file this repository no longer owns.
+test_ucm_profile_redirects_to_upstream() {
+  local conf="$UCM_DIR/conf.d/mt8189_rt5650/mt8189_rt5650.conf"
+  [[ -f "$conf" ]] || { echo "no conf.d profile for the Tarkin card"; return 1; }
+  assert_grep 'Syntax 4' "$conf" "conf has no Syntax marker"
+  assert_grep 'Include.mtk.File "/MediaTek/mtk-rt5650/mtk-rt5650.conf"' "$conf" \
+    "the profile does not include upstream's mtk-rt5650 verb"
+  # A stale hand-written profile left in the tree would be installed by
+  # install-usb.sh (it copies all of rootfs/) and could shadow the redirect.
+  [[ ! -e "$UCM_DIR/mt8189_rt5650/HiFi.conf" ]] \
+    || { echo "the retired hand-written HiFi.conf is back in rootfs"; return 1; }
 }
 
-test_ucm_devices_match_the_tool() {
-  # The tool calls "Internal Mic" and "Mic" by name; the profile must provide them.
-  local d
-  for d in Speaker Headphone "Internal Mic" Mic; do
-    grep -q "SectionDevice.\"$d\"" "$HIFI" || { echo "UCM has no \"$d\" device"; return 1; }
-  done
+test_ucm_no_longer_hand_asserts_mixer_controls() {
+  # The reason for the redirect: a switch-only profile cannot route DPCM front
+  # ends, and this card is DPCM. If someone reintroduces a hand-written cset
+  # list here, they reintroduce the failure.
+  local conf="$UCM_DIR/conf.d/mt8189_rt5650/mt8189_rt5650.conf"
+  ! grep -q 'cset ' "$conf" \
+    || { echo "the profile is asserting mixer controls by hand again"; return 1; }
 }
 
-test_ucm_pcm_numbers_unique() {
-  # Two devices sharing a PCM is a silent routing bug.
-  local dups
-  dups="$(grep -oE '(Playback|Capture)PCM "hw:[^"]*"' "$HIFI" | sort | uniq -d)"
-  [[ -z "$dups" ]] || { echo "duplicate PCM declarations: $dups"; return 1; }
+test_the_legacy_profile_is_kept_but_not_installed() {
+  # It is the only record of the control names this project used to believe in,
+  # so it is kept under vendor/ -- where nothing copies it to the image.
+  [[ -f "$ROOT/vendor/ucm-legacy/mt8189_rt5650/HiFi.conf" ]] \
+    || { echo "the retired profile was deleted rather than archived"; return 1; }
+  [[ -f "$ROOT/vendor/ucm-legacy/README.md" ]] \
+    || { echo "the archive has no explanation"; return 1; }
 }
 
-test_confd_copy_is_identical() {
-  # The card-name discovery copy must be byte-identical, or two sessions can get
-  # two different profiles depending on how the card was found.
-  cmp -s "$HIFI" "$UCM_DIR/conf.d/mt8189_rt5650/HiFi.conf" \
-    || { echo "conf.d/HiFi.conf differs from the main profile"; return 1; }
-  cmp -s "$UCM_DIR/mt8189_rt5650/mt8189_rt5650.conf" "$UCM_DIR/conf.d/mt8189_rt5650/mt8189_rt5650.conf" \
-    || { echo "conf.d/mt8189_rt5650.conf differs"; return 1; }
+test_the_tool_resolves_device_names_at_runtime() {
+  # The tool must not hard-code one profile's device names: upstream says
+  # "Headphones", the retired profile said "Headphone", and UCM reports an
+  # unknown device as a warning -- so a hard-coded name fails silently.
+  assert_grep 'ucm_dev()' "$TOOL" "tarkin-audio has no device-name resolver"
+  assert_grep 'list _devices' "$TOOL" "the resolver does not ask alsaucm"
+  # and it must actually be used on the routing paths
+  assert_grep 'ucm_dev speaker' "$TOOL" "the speaker route does not resolve its name"
+  assert_grep 'ucm_dev headphone' "$TOOL" "the headphone route does not resolve its name"
+  assert_grep 'ucm_dev intmic' "$TOOL" "the internal-mic route does not resolve its name"
+  ! grep -q '_enadev Headphone\b' "$TOOL" \
+    || { echo "a hard-coded Headphone name survived"; return 1; }
 }
 
 test_jack_helper_protocol() {
@@ -67,9 +80,20 @@ test_jack_helper_protocol() {
   assert_grep 'headphone=%d mic=%d' "$JACK" "the jack helper does not print the documented format"
   assert_grep 'SW_HEADPHONE_INSERT = 2' "$JACK" "the jack helper lost the headphone switch"
   assert_grep 'SW_MICROPHONE_INSERT = 4' "$JACK" "the jack helper lost the mic switch"
-  # and the UCM must agree on the switch numbers
-  assert_grep 'JackSwitch "2"' "$HIFI" "UCM headphone switch differs from the helper"
-  assert_grep 'JackSwitch "4"' "$HIFI" "UCM mic switch differs from the helper"
+  # PHASE 23: the old assertion here required the UCM profile itself to carry
+  # `JackSwitch "2"` / `JackSwitch "4"`, tying the two switch numbers together.
+  # That is not how this board works and never was: upstream's mtk-rt5650
+  # profile uses `JackHWMute`, not `JackSwitch`, and the actual plug/unplug
+  # switching is done by this project's own watcher (tarkin-audio-jack ->
+  # audio-route -> alsaucm set _enadev/_disdev). So the invariant that matters
+  # is the one that makes that sequence work: the UCM devices must conflict with
+  # each other, or `_enadev` would enable both at once.
+  # Neither the archived profile nor upstream's relies on the tool alone to
+  # unpick a route, but the tool must not depend on the profile doing it: the
+  # retired profile had no ConflictingDevice at all, and upstream's does. Doing
+  # it explicitly is correct under either, so that is what is asserted.
+  assert_grep '_disdev' "$TOOL" "the tool no longer disables the other device"
+  assert_grep 'set _enadev' "$TOOL" "the tool no longer enables the target device"
 }
 
 test_jack_helper_is_offline_safe() {
@@ -161,10 +185,10 @@ test_audio_doc_matches_the_sources() {
 
 echo "== Audio (offline)"
 t_run "one card name everywhere" test_card_name_is_consistent
-t_run "the UCM profile is syntactically sound" test_ucm_syntax_and_sequences
-t_run "the UCM devices the tool uses exist" test_ucm_devices_match_the_tool
-t_run "no PCM is declared twice" test_ucm_pcm_numbers_unique
-t_run "the conf.d copy is identical" test_confd_copy_is_identical
+t_run "the profile redirects to upstream mtk-rt5650" test_ucm_profile_redirects_to_upstream
+t_run "the profile no longer hand-asserts controls" test_ucm_no_longer_hand_asserts_mixer_controls
+t_run "the legacy profile is archived, not installed" test_the_legacy_profile_is_kept_but_not_installed
+t_run "the tool resolves UCM device names at runtime" test_the_tool_resolves_device_names_at_runtime
 t_run "jack helper, route helper and UCM agree" test_jack_helper_protocol
 t_run "the jack helper fails safely off-board" test_jack_helper_is_offline_safe
 t_run "PipeWire stays optional" test_pipewire_is_optional
