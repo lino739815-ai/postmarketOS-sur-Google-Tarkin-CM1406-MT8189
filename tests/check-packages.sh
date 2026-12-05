@@ -133,8 +133,15 @@ check_list() {  # $1 = label, rest = names
       # a subpackage is declared as "$pkgname-egl" or with a function "egl() {"
       sub_re="(\\\$pkgname|\\\${pkgname}|$parent_name)[-:]?$suffix([[:space:]]|:|\"|\$)"
       fn_re="^${suffix//-/_}\\(\\)"
+      # A subpackage need not be named after its parent at all: mesa-utils lives
+      # in community/mesa-demos, declared literally as "mesa-utils:_utils". The
+      # suffix heuristic cannot see that, so accept the full name appearing as a
+      # whole word in the APKBUILD -- still a literal check against the file,
+      # never an assumption about how the name was built.
+      lit_re="(^|[^A-Za-z0-9._+-])${p//./\\.}([^A-Za-z0-9._+-]|$)"
       if [[ -n "$body" ]] && { printf '%s' "$body" | grep -Eq -- "$sub_re" \
-                               || printf '%s' "$body" | grep -Eq -- "$fn_re"; }; then
+                               || printf '%s' "$body" | grep -Eq -- "$fn_re" \
+                               || printf '%s' "$body" | grep -Eq -- "$lit_re"; }; then
         printf '  [ok]   %-24s %-10s %s (subpackage)\n' "$p" "$parent" "$label"
         continue
       fi
@@ -156,6 +163,11 @@ check_list optional $TARKIN_PKGS_OPTIONAL
 check_list sway-session $TARKIN_PKGS_SESSION_SWAY
 # shellcheck disable=SC2086
 check_list xfce-session $TARKIN_PKGS_SESSION_XFCE
+# The experimental GPU list is opt-in, which is exactly why it was the one list
+# nobody validated: phase 21 found it telling users to `apk add mesa-utils` for
+# vulkaninfo, which that package has never shipped. Check it like the others.
+# shellcheck disable=SC2086
+check_list gpu-experimental $TARKIN_PKGS_GPU_EXPERIMENTAL
 
 echo "== postmarketOS packages"
 echo "  [info] ${TARKIN_PKGS_PMOS//$'\n'/ } come from pmaports; checked on the stick"

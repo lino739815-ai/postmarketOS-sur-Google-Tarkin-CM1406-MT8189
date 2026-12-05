@@ -304,9 +304,18 @@ linux-firmware-mediatek
 # any blob. It is NOT installed by default: without a render node it only adds
 # weight, and docs/GRAPHICS.md refuses to present it as working before it is
 # proven on the board.
+#
+# vulkan-tools is what provides `vulkaninfo`, and it is the only package that
+# does: tarkin-gpu-check used to tell the user to install mesa-utils for it,
+# which would never have produced the binary. Checking the aports tree, the
+# mesa-demos `_utils` subpackage ships eglinfo/es2_info/glxinfo and nothing
+# Vulkan, while main/vulkan-tools ships vulkaninfo. Without this package the
+# Vulkan branch of tarkin-gpu-check reports "ICD present, vulkaninfo not
+# installed" forever, i.e. PanVK could never be measured on the machine.
 TARKIN_PKGS_GPU_EXPERIMENTAL="
 mesa-vulkan-panfrost
 vulkan-loader
+vulkan-tools
 mesa-utils
 gcc
 musl-dev
@@ -352,4 +361,15 @@ networkmanager-cli:community/networkmanager
 pipewire-alsa:community/pipewire
 pipewire-tools:community/pipewire
 e2fsprogs-extra:main/e2fsprogs
+# Phase 21: the experimental GPU list was never validated online, and three of
+# its names are subpackages, not packages. All three are real:
+#   mesa-utils  = community/mesa-demos, subpackages="mesa-utils:_utils" (eglinfo,
+#                 es2_info, glxinfo)
+#   musl-dev    = main/musl; it is the *pkgname* itself under BOOTSTRAP=nocc and
+#                 a -dev subpackage otherwise, which is why it is listed as the
+#                 subpackage of main/musl rather than as a package of its own
+#   libdrm-dev  = main/libdrm, which lists its -dev and -tests subpackages
+mesa-utils:community/mesa-demos
+musl-dev:main/musl
+libdrm-dev:main/libdrm
 "
