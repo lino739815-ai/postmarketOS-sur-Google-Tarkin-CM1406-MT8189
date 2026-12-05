@@ -1,0 +1,293 @@
+#!/bin/sh
+# tarkin-wifi-doctor - where the Wi-Fi stack stops, in eight separate answers.
+#
+# Run ON THE CM1406. Read-only: reads sysfs, procfs, /proc/net, the kernel log
+# and `lspci`/`iw`/`rfkill` output. It never brings an interface up or down,
+# never associates, never writes a config, and never runs `nmcli` with a verb
+# that changes anything.
+#
+#   tarkin-wifi-doctor              the eight checks, top to bottom
+#   tarkin-wifi-doctor --json       the same, machine readable
+#   tarkin-wifi-doctor --validate   the only mode that can say a link is up
+#   tarkin-wifi-doctor --help
+#
+# WHY EIGHT CHECKS AND NOT ONE
+#   "Wi-Fi works" is eight facts, and this board makes it easy to confuse them,
+#   because the module is a PCIe combo part gated by an EC kill line:
+#
+#     1. CHIPSET   the part is on the bus and is what we think it is (14c3:7925).
+#                  Proves the module is powered and enumerated. Nothing else.
+#     2. DRIVER    mt7925e is loaded / available. Proves the kernel has code for
+#                  it -- not that the code bound.
+#     3. FIRMWARE  the two MT7925 blobs exist on disk. Proves a package is
+#                  installed. It does not prove the driver loaded them.
+#     4. FIRMWARE  they were actually loaded -- i.e. the driver is bound. This is
+#        LOADED    the distinction that matters: a missing firmware and a missing
+#                  driver look identical from userspace (no wlan0), and they need
+#                  different fixes.
+#     5. INTERFACE a netdev exists and is up. Proves the stack came up.
+#     6. MANAGER   NetworkManager (or the configured backend) is running.
+#     7. CONNECTION an address and a default route exist AND a carrier is
+#                  present. Still not "the internet works".
+#     8. VALIDATED  someone actually reached something. "not performed" until
+#                  --validate, and even then it reports what the tool printed.
+#
+#   Levels 1-7 are cheap and automatic. Level 8 is never inferred.
+#
+# HARDWARE NOTE, because it decides level 1
+#   The MT7925 here is on PCIe and its power is controlled by WIFI_KILL_1V8_L
+#   (GPIO 146, active low) and PCIE_WLAN_PMU_EN_L (GPIO 1, active low). If either
+#   is asserted the part does not appear on the bus at all, and every later level
+#   fails for a reason that is not visible here. `rfkill` shows the soft/hard
+#   block state; it does not show an unpowered part. So level 1 reports "absent
+#   from the bus" distinctly from "present but not ours".
+#
+# Exit: 0 levels 1-5 are ok (the interface came up), 1 something is missing (the
+#       reason is printed), 2 bad option, 3 not a CM1406 (report still printed).
+#
+# See docs/WIRELESS.md and docs/PHASE24-REPORT.md.
+set -u
+
+JSON=0
+VALIDATE=0
+for arg in "$@"; do
+	case "$arg" in
+		--json) JSON=1 ;;
+		--validate) VALIDATE=1 ;;
+		-h|--help) sed -n '2,48p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		*) echo "unknown option: $arg" >&2; exit 2 ;;
+	esac
+done
+
+MODEL=""
+[ -r /proc/device-tree/model ] && MODEL="$(tr -d '\000' < /proc/device-tree/model)"
+is_tarkin() { case "$MODEL" in *[Tt]arkin*|*CM1406*) return 0 ;; esac; return 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# The one identity this whole file is built around.
+EXPECT_PCI="14c3:7925"
+
+RESULTS=""
+record() { RESULTS="${RESULTS}$1|$2|$3
+"; }
+
+# ---- 1. chipset -------------------------------------------------------------
+# lspci -nn is the authority. Without it we cannot claim anything about the
+# bus, and "cannot look" must not read as "absent".
+CHIP_STATE="unknown"; CHIP_DETAIL="cannot look: lspci not installed (apk add pciutils)"
+if have lspci; then
+	pci_line="$(lspci -nn 2>/dev/null | grep -i "$EXPECT_PCI" | head -1)"
+	if [ -n "$pci_line" ]; then
+		CHIP_STATE="ok"
+		CHIP_DETAIL="$(printf '%s' "$pci_line" | sed 's/^[0-9a-f:.]* //' | cut -c1-58)"
+	else
+		# Distinguish "no MediaTek radio at all" from "a different one".
+		other="$(lspci -nn 2>/dev/null | grep -i 'network controller\|wireless' | head -1)"
+		if [ -n "$other" ]; then
+			CHIP_STATE="missing"
+			CHIP_DETAIL="a radio is on the bus but not $EXPECT_PCI: $(printf '%s' "$other" | sed 's/^[0-9a-f:.]* //' | cut -c1-40)"
+		else
+			CHIP_STATE="missing"
+			CHIP_DETAIL="no radio on the PCI bus. Check the kill lines (GPIO 146 WIFI_KILL, GPIO 1 PMU_EN) and that mt7925e is loaded"
+		fi
+	fi
+fi
+
+# ---- 2. driver --------------------------------------------------------------
+DRV_STATE="missing"; DRV_DETAIL="neither mt7925e loaded nor available"
+drv_loaded=0
+[ -d /sys/module/mt7925e ] && { drv_loaded=1; DRV_STATE="ok"; DRV_DETAIL="mt7925e loaded"; }
+if [ "$drv_loaded" = 0 ]; then
+	# A built-in kernel has no /sys/module entry for the driver name in some
+	# configurations, so check the module list too before calling it missing.
+	if grep -qw 'mt7925e' /proc/modules 2>/dev/null; then
+		DRV_STATE="ok"; DRV_DETAIL="mt7925e loaded (via /proc/modules)"
+	elif [ -d /sys/bus/pci/drivers/mt7925e ]; then
+		DRV_STATE="available"; DRV_DETAIL="driver registered but not bound to a device"
+	else
+		DRV_DETAIL="mt7925e not loaded (modprobe mt7925e; CONFIG_MT7925E must be m or y)"
+	fi
+fi
+
+# ---- 3. firmware on disk ----------------------------------------------------
+# The two names are mt792x.h's MT7925_ROM_PATCH and MT7925_FIRMWARE_WM.
+fw_patch=missing; fw_ram=missing
+for r in /lib/firmware /usr/lib/firmware; do
+	[ -e "$r/mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin" ] && fw_patch=yes
+	[ -e "$r/mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin" ] && fw_ram=yes
+done
+FW_STATE="missing"; FW_DETAIL="neither MT7925 blob present (apk add linux-firmware-mediatek)"
+case "$fw_patch$fw_ram" in
+	yesyes) FW_STATE="ok";     FW_DETAIL="WIFI_MT7925_PATCH_MCU_1_1_hdr.bin + WIFI_RAM_CODE_MT7925_1_1.bin present" ;;
+	yesmissing) FW_DETAIL="ROM patch present, WIFI_RAM_CODE_MT7925_1_1.bin MISSING" ;;
+	missingyes) FW_DETAIL="RAM code present, WIFI_MT7925_PATCH_MCU_1_1_hdr.bin MISSING" ;;
+esac
+
+# ---- 4. firmware loaded / driver bound --------------------------------------
+# The real question. A bound driver means request_firmware() succeeded, so this
+# is evidence the blobs were loaded -- not merely that they exist.
+BOUND_STATE="missing"; BOUND_DETAIL="no PCI function bound to mt7925e"
+if [ -d /sys/bus/pci/drivers/mt7925e ]; then
+	linked=0
+	for d in /sys/bus/pci/drivers/mt7925e/*; do
+		[ -L "$d" ] || continue
+		linked=1
+		BOUND_STATE="ok"
+		BOUND_DETAIL="bound to $(basename "$d")"
+	done
+	[ "$linked" = 1 ] || BOUND_DETAIL="driver present, nothing bound (firmware load failed, or the part is unpowered)"
+fi
+
+# ---- 5. interface -----------------------------------------------------------
+IFACE=""
+for n in /sys/class/net/*/device/driver; do
+	[ -L "$n" ] || continue
+	case "$(readlink -f "$n" 2>/dev/null)" in
+		*/mt7925e) IFACE="$(basename "$(dirname "$(dirname "$n")")")" ;;
+	esac
+done
+[ -n "$IFACE" ] || IFACE="$(ls /sys/class/net 2>/dev/null | grep -E '^(wl|wlan)' | head -1)"
+IF_STATE="missing"; IF_DETAIL="no wireless netdev"
+if [ -n "$IFACE" ]; then
+	if [ -r "/sys/class/net/$IFACE/operstate" ]; then
+		op="$(cat "/sys/class/net/$IFACE/operstate" 2>/dev/null)"
+		case "$op" in
+			up) IF_STATE="ok"; IF_DETAIL="$IFACE up" ;;
+			*)  IF_STATE="available"; IF_DETAIL="$IFACE present, operstate=$op" ;;
+		esac
+	else
+		IF_STATE="available"; IF_DETAIL="$IFACE present"
+	fi
+	# rfkill is a separate gate: an interface can exist and be blocked.
+	if have rfkill; then
+		case "$(rfkill list wifi 2>/dev/null | tr '\n' ' ')" in
+			*"Soft blocked: yes"*|*"Hard blocked: yes"*)
+				IF_STATE="missing"
+				IF_DETAIL="$IFACE blocked by rfkill ($(rfkill list wifi 2>/dev/null | grep -c 'blocked: yes') line(s))" ;;
+		esac
+	fi
+fi
+
+# ---- 6. network manager -----------------------------------------------------
+NM_STATE="n/a"; NM_DETAIL="no NetworkManager (wpa_supplicant + dhcpcd is the default layout)"
+if have nmcli || [ -d /sys/module/NetworkManager ] || pgrep -x NetworkManager >/dev/null 2>&1; then
+	NM_STATE="missing"; NM_DETAIL="NetworkManager installed, not running"
+	if have nmcli && nmcli -t general status >/dev/null 2>&1; then
+		NM_STATE="ok"; NM_DETAIL="NetworkManager running"
+	fi
+elif [ -d /sys/module/wpa_supplicant ] || pgrep -x wpa_supplicant >/dev/null 2>&1; then
+	NM_STATE="ok"; NM_DETAIL="wpa_supplicant running (plain layout)"
+fi
+
+# ---- 7. connection ----------------------------------------------------------
+# An address AND a carrier AND a default route. Any one alone is misleading:
+# a stale lease keeps an address with no carrier, and an APIPA address looks
+# like an address.
+CONN_STATE="missing"; CONN_DETAIL="no wireless interface to assess"
+ADDR=""; CARRIER=""
+if [ -n "$IFACE" ]; then
+	CONN_DETAIL="no IPv4 address on $IFACE"
+	ADDR="$(ip -4 -o addr show dev "$IFACE" 2>/dev/null | awk '{print $4}' | head -1)"
+	[ -r "/sys/class/net/$IFACE/carrier" ] && CARRIER="$(cat "/sys/class/net/$IFACE/carrier" 2>/dev/null)"
+	if [ -n "$ADDR" ]; then
+		if [ "${CARRIER:-1}" = "1" ]; then
+			if ip route show default 2>/dev/null | grep -q .; then
+				CONN_STATE="ok"
+				CONN_DETAIL="$IFACE $ADDR, carrier up, default route present"
+			else
+				CONN_STATE="available"
+				CONN_DETAIL="$IFACE $ADDR, carrier up, but NO default route"
+			fi
+		else
+			CONN_STATE="available"
+			CONN_DETAIL="$IFACE has $ADDR but carrier is down (stale lease?)"
+		fi
+	fi
+	# SSID, when iw can read it, is the difference between "associated" and
+	# "associated to the wrong thing".
+	if have iw; then
+		ssid="$(iw dev "$IFACE" link 2>/dev/null | sed -n 's/.*SSID: *//p' | head -1)"
+		[ -n "$ssid" ] && CONN_DETAIL="$CONN_DETAIL; SSID '$ssid'"
+	fi
+fi
+
+# ---- 8. validation ----------------------------------------------------------
+# The only thing that can ever say a link carries traffic. It never says the
+# internet works: it says one request was answered by the gateway.
+VAL_STATE="not performed"; VAL_DETAIL="run \"tarkin-wifi-doctor --validate\" to try a real request"
+if [ "$VALIDATE" = 1 ]; then
+	VAL_STATE="incomplete"; VAL_DETAIL=""
+	if [ -z "$IFACE" ] || [ -z "$ADDR" ]; then
+		VAL_DETAIL="no addressed interface to test (levels 1-5 must pass first)"
+	elif ! have ping; then
+		VAL_DETAIL="ping not available (apk add iputils)"
+	else
+		# Ping the gateway, not the internet: it proves the radio link carries
+		# frames. Reaching the internet is DNS + routing + a server, three more
+		# things that can fail independently.
+		gw="$(ip route show default 2>/dev/null | sed -n 's/.*via \([0-9.]*\).*/\1/p' | head -1)"
+		if [ -z "$gw" ]; then
+			VAL_DETAIL="no default gateway to probe"
+		elif ping -c 2 -W 2 "$gw" >/tmp/twd.log 2>&1; then
+			VAL_STATE="validated"
+			VAL_DETAIL="2 ICMP echoes answered by the gateway $gw (this is a link, not the internet)"
+		else
+			VAL_DETAIL="no reply from gateway $gw: $(tail -1 /tmp/twd.log 2>/dev/null)"
+		fi
+	fi
+	rm -f /tmp/twd.log
+fi
+
+# ------------------------------------------------------------------ output ---
+record chipset        "$CHIP_STATE"  "$CHIP_DETAIL"
+record driver         "$DRV_STATE"   "$DRV_DETAIL"
+record firmware       "$FW_STATE"    "$FW_DETAIL"
+record firmware-loaded "$BOUND_STATE" "$BOUND_DETAIL"
+record interface      "$IF_STATE"    "$IF_DETAIL"
+record network-manager "$NM_STATE"   "$NM_DETAIL"
+record connection     "$CONN_STATE"  "$CONN_DETAIL"
+record validated      "$VAL_STATE"   "$VAL_DETAIL"
+
+if [ "$JSON" = 1 ]; then
+	j() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'; }
+	printf '{'
+	printf '"board":"%s",'          "$(j "${MODEL:-unknown}")"
+	printf '"expected_pci_id":"%s",' "$EXPECT_PCI"
+	printf '"chipset":{"state":"%s","detail":"%s"},'         "$(j "$CHIP_STATE")"  "$(j "$CHIP_DETAIL")"
+	printf '"driver":{"state":"%s","detail":"%s"},'          "$(j "$DRV_STATE")"   "$(j "$DRV_DETAIL")"
+	printf '"firmware":{"state":"%s","detail":"%s"},'        "$(j "$FW_STATE")"    "$(j "$FW_DETAIL")"
+	printf '"firmware_loaded":{"state":"%s","detail":"%s"},' "$(j "$BOUND_STATE")" "$(j "$BOUND_DETAIL")"
+	printf '"interface":{"state":"%s","detail":"%s","name":"%s"},' "$(j "$IF_STATE")" "$(j "$IF_DETAIL")" "$(j "$IFACE")"
+	printf '"network_manager":{"state":"%s","detail":"%s"},' "$(j "$NM_STATE")"    "$(j "$NM_DETAIL")"
+	printf '"connection":{"state":"%s","detail":"%s"},'      "$(j "$CONN_STATE")"  "$(j "$CONN_DETAIL")"
+	printf '"validation":{"state":"%s","detail":"%s"},'      "$(j "$VAL_STATE")"   "$(j "$VAL_DETAIL")"
+	printf '"note":"state values are ok/available/missing/unknown/n-a/not performed/incomplete/validated. Only validation can say a frame was carried, and even then it is a link to the gateway, not the internet."'
+	printf '}\n'
+else
+	printf '%s\n' "== tarkin-wifi-doctor"
+	[ -n "$MODEL" ] && printf '   board: %s\n' "$MODEL"
+	printf '   looking for: %s (MediaTek MT7925, PCIe)\n\n' "$EXPECT_PCI"
+	printf '%-16s %-12s %s\n' "CHECK" "STATE" "DETAIL"
+	printf '%-16s %-12s %s\n' "----------------" "------------" "--------------------------------------"
+	printf '%s' "$RESULTS" | while IFS='|' read -r n st dt; do
+		[ -n "$n" ] || continue
+		printf '%-16s %-12s %s\n' "$n" "$st" "$dt"
+	done
+	printf '\n'
+	printf '   Levels 1-5 say the module is enumerated, its driver bound, and an\n'
+	printf '   interface came up. An interface is NOT proof of a connection: a\n'
+	printf '   wlan0 with no address is a driver that bound and an AP that did not.\n'
+	printf '   Level 7 adds an address and a route; even that is a lease, not a\n'
+	printf '   link. Level 8 is the only level that can say frames moved, and it\n'
+	printf '   stays "not performed" until you run --validate.\n'
+	case "$CHIP_STATE$DRV_STATE$BOUND_STATE$IF_STATE" in
+		okokokok) : ;;
+		*) printf '\n   Fix the FIRST non-ok line above: each level depends on the one\n'
+		   printf '   before it. docs/WIRELESS.md has the order and the kill lines.\n' ;;
+	esac
+fi
+
+is_tarkin || exit 3
+[ "$CHIP_STATE" = "ok" ] && [ "$DRV_STATE" = "ok" ] && [ "$BOUND_STATE" = "ok" ] \
+	&& [ "$IF_STATE" = "ok" ] && exit 0
+exit 1
