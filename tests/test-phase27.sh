@@ -74,14 +74,13 @@ test_desktop_sets_match_manifest() {
     # packages/manifest.sh (the manifest sources from those files, so they are
     # the same by construction; the test asserts the agreement anyway).
     . "$MANIFEST"
-    local f d var expected actual n missing extra
-    declare -A map=(
-        [xfce]=TARKIN_PKGS_DESKTOP_XFCE_FULL
-        [plasma]=TARKIN_PKGS_DESKTOP_KDE
-        [gnome]=TARKIN_PKGS_DESKTOP_GNOME
-    )
+    local f d var expected actual
     for d in xfce plasma gnome; do
-        var="${map[$d]}"
+        case "$d" in
+            xfce)    var=TARKIN_PKGS_DESKTOP_XFCE_FULL ;;
+            plasma)  var=TARKIN_PKGS_DESKTOP_KDE ;;
+            gnome)   var=TARKIN_PKGS_DESKTOP_GNOME ;;
+        esac
         expected="${!var}"
         actual="$(grep -vE '^[[:space:]]*#|^[[:space:]]*$' "$DESKTOP_DIR/$d/packages")"
         # Compare as sets: sort and uniq both sides.
@@ -347,7 +346,8 @@ test_manifest_sources_ok() {
     # packages/desktops/*/packages).
     bash -n "$MANIFEST" || { echo "manifest.sh does not parse"; return 1; }
     # shellcheck disabled: we source it to check variables.
-    local saved_IFS="$IFS"
+    local saved_IFS
+    saved_IFS="$IFS"
     # shellcheck source=../packages/manifest.sh
     . "$MANIFEST" 2>/dev/null || { echo "manifest.sh fails to source"; return 1; }
     IFS="$saved_IFS"
