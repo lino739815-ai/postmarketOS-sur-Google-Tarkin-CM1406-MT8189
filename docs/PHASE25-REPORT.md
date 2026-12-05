@@ -243,6 +243,47 @@ in that both rely on `linux-firmware-mediatek`, which `tarkin-firmware` reports.
 | `install/install-usb.sh` | enables `dbus elogind upower` |
 | `tests/test-phase25.sh` | **new**, 26 tests |
 | `tests/run-all.sh` | `phase25:` entry |
-| `tests/test-phase23.sh` | external-label list extended for `cpu0..7`/`cpu_off_*` (from `mt8189.dtsi`) |
+| `tests/test-phase23.sh` | external-label list extended for `cpu0..7`/`cpu_off_*` (from `mt8189.dtsi`); its upstream probe no longer fails CI on a GitHub rate limit |
+| `tests/test-phase24.sh` | treats a skipped phase 23 probe as a skip, not a failure |
 | `docs/POWER.md` | **new** — the reference both tools point at |
 | `docs/PHASE25-REPORT.md` | this file |
+
+## 12. Delivery
+
+Seven commits on `arena/928e7073-postmarketOS-sur-Google-Tarkin`, pushed to the
+canonical ref (the lowercase alias on the remote ends at `158445c` and is not
+pushed to):
+
+| Commit | Contents |
+|---|---|
+| `0a41466` | DTS: battery topology comment, GPU `dynamic-power-coefficient`, `cpu_s2idle` |
+| `43960d4` | config: power-supply dependency closure, thermal block, duplicate removed |
+| `a2e489f` | packages + `rootfs/etc/init.d/upower` + installer activation |
+| `5d431f6` | the two read-only doctors |
+| `444c8dd` | `tests/test-phase25.sh` (26) wired into `run-all.sh` |
+| `b8fa577` | `docs/POWER.md`, `docs/PHASE25-REPORT.md` |
+| `71c9c92`, `f3f996c`, `14a8c0b` | CI: the phase 23 upstream probe |
+
+CI run **47528174993** at `14a8c0b`: **success**, all three jobs
+(`offline tests and static checks`, `rootfs (Alpine aarch64)`, `FIT and USB image`).
+
+### The CI failure, because it is a result too
+
+The phase 24 commit's CI run had already failed (47522354039). The cause was in
+phase 23's upstream probe, and it was not a flake: `curl -sf` reports both a 404
+and a 403 as exit 22, and GitHub throttles unauthenticated runners, so a
+rate-limited machine reported that the MT8189 audio stack had left v6.19. Three
+commits were needed, the second of which was itself wrong:
+
+1. `71c9c92` — distinguish transport failures from 404s, read curl's own exit
+   code (inside `if !` it is the negation and always 0).
+2. `f3f996c` — bound the probe: a cheap reachability request first, because six
+   `--max-time 25` requests wedged a job into its 20-minute timeout (run
+   47524997296 was cancelled, not failed).
+3. `14a8c0b` — classify by HTTP status. `curl -f` **discards the body** on a
+   4xx, so the "is this a rate limit?" grep read an empty file and every
+   throttled runner still failed. The probe now uses `-w '%{http_code}'` with
+   no `-f`: 200 verifies, 401/403/429 skip, 404/410 fail, 5xx skip.
+
+The lesson is in the tests now: this repository's checks reach the network, and
+a network check must distinguish *the fact changed* from *I could not look*.
