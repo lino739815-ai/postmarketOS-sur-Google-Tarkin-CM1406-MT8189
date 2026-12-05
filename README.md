@@ -281,6 +281,7 @@ Read [`docs/EMMC_INSTALLATION.md`](docs/EMMC_INSTALLATION.md) and
 | [`docs/PHASE19-1-REPORT.md`](docs/PHASE19-1-REPORT.md) | Phase 19.1: the bootstrap with no git, and which desktop can actually start |
 | [`docs/PHASE20-GAP-ANALYSIS.md`](docs/PHASE20-GAP-ANALYSIS.md) | Phase 20: the audit, feature by feature, against upstream source |
 | [`docs/PHASE20-REPORT.md`](docs/PHASE20-REPORT.md) | Phase 20: the GPU patch that did not parse, and what is blocked upstream |
+| [`docs/PHASE21-REPORT.md`](docs/PHASE21-REPORT.md) | Phase 21: the Mali-G57 Panfrost integration, and the four defects that kept a render node away |
 
 Documents named `PHASE*` or `REPORT-PHASE*` are **historical**: they record what
 was decided and built at the time. They are kept for the reasoning and the

@@ -130,7 +130,11 @@ cmd_verify() {
   local incomplete=0 sym want got
   say "verifying $CONFIG"
   while read -r want; do
+    # REQUIRED is written like a config file, so it may carry comments. A '#'
+    # line is documentation, not a symbol: treating it as one made every check
+    # past the first comment fail with "found: nothing".
     [[ -n "$want" ]] || continue
+    [[ "$want" == \#* ]] && continue
     sym="${want%%=*}"
     if grep -qxF "$want" "$CONFIG"; then
       info "[ok] $want"

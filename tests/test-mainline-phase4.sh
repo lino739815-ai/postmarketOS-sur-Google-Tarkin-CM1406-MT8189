@@ -243,6 +243,16 @@ CONFIG_EXT4_FS=y
 CONFIG_BLK_DEV_INITRD=y
 CONFIG_USB_XHCI_HCD=y
 CONFIG_USB_MTU3=n
+# Phase 21 added the GPU contract to REQUIRED: the driver needs an OPP table,
+# a devfreq governor, the thermal hook, a regulator provider and the driver
+# that registers MFG2/MFG3. A fixture without them stops being "a complete
+# config", which is exactly what this test is about.
+CONFIG_COMMON_CLK_MT8189_MFG=y
+CONFIG_PM_OPP=y
+CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND=y
+CONFIG_DEVFREQ_THERMAL=y
+CONFIG_REGULATOR_MT6359=y
+CONFIG_MTK_SCPSYS_PM_DOMAINS=y
 SYMS
   TARKIN_ML_OUT="$TMP" TARKIN_ML_BUILD_ROOT="$TMP" \
     bash "$ML/scripts/mainline-config.sh" --verify >/dev/null 2>&1 \
@@ -251,6 +261,14 @@ SYMS
   if TARKIN_ML_OUT="$TMP" TARKIN_ML_BUILD_ROOT="$TMP" \
        bash "$ML/scripts/mainline-config.sh" --verify >/dev/null 2>&1; then
     echo "a config without DRM_PANFROST was accepted"; return 1
+  fi
+  # And the same for the GPU's power-domain provider: without it the node's
+  # MFG2/MFG3 phandles do not resolve and panfrost probes with zero domains.
+  grep -v '^CONFIG_MTK_SCPSYS_PM_DOMAINS=y' "$good" >"$TMP/bad2.out" \
+    && mv "$TMP/bad2.out" "$good"
+  if TARKIN_ML_OUT="$TMP" TARKIN_ML_BUILD_ROOT="$TMP" \
+       bash "$ML/scripts/mainline-config.sh" --verify >/dev/null 2>&1; then
+    echo "a config without MTK_SCPSYS_PM_DOMAINS was accepted"; return 1
   fi
 }
 
