@@ -271,6 +271,19 @@ test_upstream_still_has_what_we_rely_on() {
 	# The whole phase rests on mt8189 audio being upstream and needing no
 	# patch. If that changes, this must fail rather than rot.
 	command -v curl >/dev/null 2>&1 || { echo "no curl"; return 77; }
+	# BOUND THE WHOLE PROBE, not just each request.
+	#
+	# Each curl already has --max-time 25, but six of them plus six GitHub
+	# round trips is 150 s of exposure, and a runner that resolves but does not
+	# answer burns all of it. That is enough to wedge a job whose healthy
+	# duration is under three minutes, and it did exactly that: run 47524997296
+	# sat in this step until the job's 20-minute timeout cancelled it. A probe
+	# that cannot finish is a machine that cannot check upstream, i.e. a skip,
+	# so the first cheap requests decide whether to go on at all.
+	local reachable=0
+	curl -s -o /dev/null --max-time 8 --connect-timeout 5 \
+		"$UPSTREAM/sound/soc/codecs/rt5645.c?ref=v6.19" 2>/dev/null && reachable=1
+	(( reachable )) || { echo "api.github.com did not answer within 8 s -- cannot verify upstream"; return 77; }
 	local f ok=0
 	for f in \
 		sound/soc/mediatek/mt8189/mt8189-nau8825.c \
@@ -290,7 +303,7 @@ test_upstream_still_has_what_we_rely_on() {
 	# because `!` inverts the status and $? then reports the negation (always
 	# 0 inside the branch). Hence "rc=0; curl ... || rc=$?".
 		rc=0
-		curl -sf --max-time 25 -H 'Accept: application/vnd.github.raw' \
+		curl -sf --max-time 15 --connect-timeout 5 -H 'Accept: application/vnd.github.raw' \
 			"$UPSTREAM/$f?ref=v6.19" -o "$TMP/probe" 2>/dev/null || rc=$?
 		if [ "$rc" -ne 0 ]; then
 			case "$rc" in
