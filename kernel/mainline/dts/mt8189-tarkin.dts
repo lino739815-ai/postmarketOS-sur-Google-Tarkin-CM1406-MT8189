@@ -41,6 +41,12 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
+/*
+ * MediaTek SMI port numbers, for the decoder's iommus/larbs. Provided by
+ * series 70-smi (mt8189 memory port bindings); without that series the tree
+ * does not compile, by design -- see ORDER.md row 16.
+ */
+#include <dt-bindings/memory/mediatek,mt8189-memory-port.h>
 #include <dt-bindings/power/mediatek,mt8189-power.h>
 #include <dt-bindings/reset/mediatek,mt8189-resets.h>
 
@@ -817,3 +823,67 @@
 &pmic {
 	/delete-node/ mt6359codec;
 };
+
+/* ------------------------------------------------------------------------ */
+/* Video decoding (phase 22)                                                  */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * Sources, in this order of authority:
+ *   1. quigon's board port (kernel/mainline/dts/reference/quigon/
+ *      mt8189-quigon-vcodec.dtsi), which is the same SoC on the same baseboard
+ *      and the only place these node addresses/IRQs/port numbers are written
+ *      down for mainline;
+ *   2. ChromeOS 6.6's mt8189.dtsi for the SCP window and the GCE IRQs;
+ *   3. the mainline driver sources the patches add, for which properties each
+ *      driver actually consumes.
+ *
+ * Nothing here is inferred from a neighbouring SoC. Where a value is not
+ * attested, the node is left out rather than guessed -- the encoder is the
+ * example: the pinout differs on Tarkin and nothing on this board needs it.
+ *
+ * Status: these nodes make the chain *complete enough to bind*. No decoder has
+ * ever run on a CM1406, and nothing in this project claims otherwise. See
+ * docs/HARDWARE-VIDEO-DECODING.md and docs/PHASE22-REPORT.md.
+ */
+
+/*
+ * The SCP: the co-processor that runs mediatek/mt8189/scp.img, i.e. the
+ * firmware that actually decodes. Its driver entry (mediatek,mt8189-scp) is
+ * added by mainline-mt8189-vcodec.patch, not upstream.
+ *
+ * No power-domains property: on MT8189 the SCP has no SCP_SYS domain in
+ * mt8189-pm-domains.h (mt8188 has one, this SoC does not) and ChromeOS's SCP
+ * node carries none either. A guessed phandle here fails probe with -EINVAL.
+ */
+&soc {
+	scp: scp@1c400000 {
+		compatible = "mediatek,mt8189-scp";
+		reg = <0 0x1c400000 0 0x60000>,
+		      <0 0x1cb20000 0 0xe0000>;
+		reg-names = "sram", "cfg";
+		interrupts = <GIC_SPI 516 IRQ_TYPE_LEVEL_HIGH 0>;
+		/*
+		 * vlpckgen is provided by series 20-clocks (CLK_VLP_CK_SCP_SEL).
+		 * mt8189_scp_clk_get() uses devm_clk_get_optional_enabled(dev,
+		 * "main"), so the name matters and the clock stays enabled for as
+		 * long as the driver is bound.
+		 */
+		clocks = <&vlpckgen CLK_VLP_CK_SCP_SEL>;
+		clock-names = "main";
+		firmware-name = "mediatek/mt8189/scp.img";
+		/* The reserved region the board's firmware already describes. */
+		memory-region = <&scp_mem_reserved>;
+		status = "disabled";
+	};
+};
+
+/*
+ * mm_iommu and smi_larb0/smi_larb1 come from series 70-smi and are display-
+ * only today. The decoder needs larb4, which does not exist in this tree yet:
+ * see docs/PHASE22-REPORT.md section "what is still missing". These two
+ * properties therefore stay commented out rather than pointing at a larb that
+ * is not defined.
+ *
+ * &mm_iommu { mediatek,larbs = <&smi_larb0 &smi_larb1 &smi_larb4>; };
+ */
