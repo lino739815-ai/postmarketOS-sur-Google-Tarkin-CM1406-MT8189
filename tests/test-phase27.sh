@@ -36,6 +36,7 @@ MANIFEST="$ROOT/packages/manifest.sh"
 DESKTOP_DIR="$ROOT/packages/desktops"
 INSTALLER="$ROOT/install/install-usb.sh"
 LIBDESKTOP="$ROOT/scripts/lib-desktop.sh"
+# shellcheck source=scripts/lib-desktop.sh
 ROOTFS="$ROOT/rootfs"
 DOCTOR_DESKTOP="$ROOTFS/usr/local/bin/tarkin-desktop-doctor"
 DOCTOR_SESSION="$ROOTFS/usr/local/bin/tarkin-session-doctor"
@@ -95,13 +96,13 @@ test_desktop_sets_match_manifest() {
 test_no_desktop_pulls_another() {
     # The three desktop sets must be disjoint in their display manager and
     # compositor: installing one must not silently install another.
-    local f d dm comp
+    local f d dm
     for d in xfce plasma gnome; do
         f="$DESKTOP_DIR/$d/packages"
         case "$d" in
-            xfce) dm="lightdm"; comp="" ;;
-            plasma) dm="sddm"; comp="kwin" ;;
-            gnome) dm="gdm"; comp="mutter" ;;
+            xfce) dm="lightdm" ;;
+            plasma) dm="sddm" ;;
+            gnome) dm="gdm" ;;
         esac
         grep -qw "$dm" "$f" || { echo "$d does not list its display manager $dm"; return 1; }
         # Each desktop must not list the other desktops' display managers.
