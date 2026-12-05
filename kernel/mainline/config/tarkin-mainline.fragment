@@ -37,6 +37,10 @@ CONFIG_MTK_CMDQ=y
 CONFIG_MTK_MMSYS=y
 CONFIG_MTK_THERMAL=y
 CONFIG_MTK_LVTS_THERMAL=y
+# THERMAL_OF is the parent of every DT-described thermal zone. It is `default y`
+# on arm64, but the whole phase-25 thermal stack hangs off it (`depends on
+# THERMAL_OF`), so it is stated rather than assumed.
+CONFIG_THERMAL_OF=y
 CONFIG_ARM_MEDIATEK_CPUFREQ_HW=y
 CONFIG_MEDIATEK_WATCHDOG=y
 CONFIG_SERIAL_8250_MT6577=y
@@ -181,7 +185,10 @@ CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND=y
 CONFIG_DEVFREQ_THERMAL=y
 CONFIG_REGULATOR=y
 CONFIG_REGULATOR_MT6359=y
-CONFIG_MTK_SCPSYS_PM_DOMAINS=y
+# (MTK_SCPSYS_PM_DOMAINS is set once, in the platform block above. It used to
+# appear here as well; tests/test-phase25.sh now rejects a duplicate symbol,
+# because two entries with different values is a configuration whose result
+# depends on which line the merge helper saw last.)
 
 # --- input, EC, battery (stage 5) -------------------------------------------
 CONFIG_CROS_EC=y
@@ -194,8 +201,81 @@ CONFIG_MOUSE_ELAN_I2C=m
 CONFIG_I2C_HID_OF=m
 CONFIG_I2C_HID_OF_ELAN=m
 CONFIG_HID_MULTITOUCH=m
+
+# --- battery and charging (phase 25) -----------------------------------------
+# Tarkin's battery is an SBS gauge at 0x0f on the EC's I2C tunnel -- it is NOT on
+# an AP I2C bus, so nothing in the AP's I2C nodes can reach it. The DT path is
+# cros_ec -> i2c-tunnel -> sbs-battery@f (see docs/POWER.md section 1).
+#
+# CONFIG_BATTERY_SBS is a plain I2C client driver and works unchanged behind the
+# tunnel: upstream sbs-battery.c has an explicit workaround for exactly this
+# topology (it turns PEC off when the parent is google,cros-ec-i2c-tunnel,
+# "Disabling PEC because of broken Cros-EC implementation"). That is independent
+# evidence that this pairing is a supported configuration and not a guess.
 CONFIG_BATTERY_SBS=m
+
+# The charger. There is NO charger node in the board device tree because the
+# charger is the EC's: cros_ec_dev.c adds the cros-usbpd-charger platform device
+# at runtime when EC_FEATURE_USB_PD is set and EC_FEATURE_UCSI_PPM is not, which
+# is what this board does. So the dependency chain is the thing to get right:
+#
+#   CROS_EC -> MFD_CROS_EC_DEV (selects MFD_CORE) -> CROS_USBPD_NOTIFY
+#           -> CHARGER_CROS_USBPD
+#
+# CHARGER_CROS_USBPD has `depends on CROS_USBPD_NOTIFY`, which in turn has
+# `depends on MFD_CROS_EC_DEV`. CROS_EC is =y above, so MFD_CROS_EC_DEV and
+# CROS_USBPD_NOTIFY default to y -- but a `depends on` that is merely defaulted
+# silently drops the charger if anything flips it, and the symptom is a machine
+# with a working battery and no AC reading. All three are therefore stated.
+#
+# The resulting power supplies are CROS_USBPD_CHARGER<n> (per port) and
+# CROS_DEDICATED_CHARGER; tarkin-power-doctor looks for exactly those names.
+CONFIG_MFD_CROS_EC_DEV=y
+CONFIG_CROS_USBPD_NOTIFY=y
 CONFIG_CHARGER_CROS_USBPD=m
+
+# --- thermal (phase 25) ------------------------------------------------------
+# The MT8189 has two LVTS controllers (MCU: CPU sensors, AP: SoC/APU/GPU) and
+# LVTS is what the board's thermal zones read. See "what is NOT here" below for
+# the one symbol this phase could not honestly add.
+CONFIG_THERMAL=y
+CONFIG_THERMAL_HWMON=y
+# The CPU cooling device used by every thermal zone's cooling-map. It has
+# `depends on THERMAL_OF`; without it the zones register and their trips fire,
+# but nothing is throttled -- the worst possible outcome, because thermal
+# protection then looks present while doing nothing.
+CONFIG_CPU_THERMAL=y
+CONFIG_CPU_FREQ_THERMAL=y
+# The GPU cooling device: Panfrost registers a devfreq cooling device, which is
+# what the gpu/soc zones in the DTS map to. (DEVFREQ_THERMAL is already stated in
+# the GPU block above; it is not restated here.)
+# step_wise is the governor the zones are written for (passive trip at 85 C,
+# critical at 115 C). It is also the default; being explicit keeps a
+# THERMAL_DEFAULT_GOV_* change from silently changing the policy.
+CONFIG_THERMAL_DEFAULT_GOV_STEP_WISE=y
+CONFIG_THERMAL_GOV_STEP_WISE=y
+# cpuidle: the s2idle state the board sleeps through is a PSCI CPU_SUSPEND at
+# the system power level, and it is listed as an idle state. Without CPU_IDLE
+# the DT idle-states are parsed by nothing and "suspend" has no deepest state.
+CONFIG_CPU_IDLE=y
+CONFIG_CPU_IDLE_GOV_MENU=y
+
+# What is NOT here, and why -- this is the honest part of the block:
+#
+#   There is no MT8189 entry in either mediatek-cpufreq-hw.c or lvts_thermal.c
+#   upstream (checked against the driver sources: cpufreq's of_match has only
+#   "mediatek,cpufreq-hw" and "mediatek,mt8196-cpufreq-hw"; LVTS's has mt7987,
+#   mt7988, mt8186, mt8188, mt8192, mt8195, mt8196 -- no mt8189). The thermal
+#   sensor ids MT8189_MCU_*/MT8189_AP_* and the "mediatek,mt8189-lvts-*"
+#   compatibles exist only in the reference DTS, not in
+#   include/dt-bindings/thermal/mediatek,lvts-thermal.h.
+#
+#   CONFIG_ARM_MEDIATEK_CPUFREQ_HW and CONFIG_MTK_LVTS_THERMAL are therefore
+#   left enabled (they are correct for the board's *intent*, and the CPU half
+#   works through the generic "mediatek,cpufreq-hw" compatible), but the thermal
+#   zones that need the missing MT8189 sensor ids are NOT added to the device
+#   tree: see docs/POWER.md section 4. A zone with an undefined sensor id does
+#   not compile, and inventing numbers for it would be worse than not having it.
 
 # --- video decoding (stage 7) -----------------------------------------------
 # The MT8189 decoder is driven through the SCP co-processor over IPI, not by the
