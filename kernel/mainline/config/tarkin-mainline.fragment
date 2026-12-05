@@ -69,17 +69,62 @@ CONFIG_EXT4_FS=y
 CONFIG_DEVTMPFS=y
 CONFIG_DEVTMPFS_MOUNT=y
 
-# --- network: MT7925 on PCIe -------------------------------------------------
+# --- wireless: one MT7925 combo module ---------------------------------------
+# Wi-Fi is 14c3:7925 on PCIe; Bluetooth is 13d3:3602 on USB. They are one part
+# with two hosts and two kill lines (WIFI_KILL_1V8_L GPIO146, BT_KILL_1V8_L
+# GPIO145), so both halves are enabled together or neither works.
+#
+# Phase 24 verified each of these against upstream source rather than carrying
+# them over: mt7925/pci.c for the PCI ID, mt792x.h for the firmware names,
+# btusb_main.c for the USB ID, btmtk.h for the BT firmware name.
 CONFIG_PCI=y
 CONFIG_PCIE_MEDIATEK_GEN3=y
 CONFIG_PHY_MTK_XSPHY=y
+# WiFi: the mt76 core plus the 7925 variant. CFG80211/MAC80211 are its parents;
+# a missing parent drops the driver from the build silently.
 CONFIG_CFG80211=m
 CONFIG_MAC80211=m
-CONFIG_MT7921E=m
+CONFIG_MT76_CORE=m
+CONFIG_MT76_USB=m
+CONFIG_MT76_SDIO=m
+CONFIG_MT7925_COMMON=m
 CONFIG_MT7925E=m
+# The regulatory database decides which channels the card may use. Without it
+# the world domain is used and 5 GHz stays mostly unavailable, which reads as
+# "Wi-Fi is slow/limited" rather than "a package is missing".
+CONFIG_CFG80211_CRDA_SUPPORT=y
+# Bluetooth over USB. BT_HCIBTUSB_MTK is the load-bearing line: it DEFAULTS TO
+# n, and without it btusb enumerates the controller, reports a MAC, and then
+# never downloads BT_RAM_CODE_MT7925_1_1_hdr.bin -- so hci0 exists and cannot
+# scan. That is exactly the false-positive this phase has to avoid.
 CONFIG_BT=m
 CONFIG_BT_HCIBTUSB=m
 CONFIG_BT_HCIBTUSB_MTK=y
+# Autosuspend on a MediaTek combo part is a known source of "controller
+# disappears after idle" reports, and the upstream default is n. It is stated
+# as n rather than left out so a later defconfig change cannot switch it on.
+# CONFIG_BT_HCIBTUSB_AUTOSUSPEND is not set
+CONFIG_BT_LE=y
+# BT_BREDR gates RFCOMM and BNEP (both `depends on BT_BREDR`). It is
+# `default y`, but an EXPERT build flips that, and the failure mode is silent:
+# the two symbols below stay "set" and are simply dropped.
+CONFIG_BT_BREDR=y
+CONFIG_BT_RFCOMM=m
+CONFIG_BT_RFCOMM_TTY=y
+CONFIG_BT_BNEP=m
+# HIDP needs the HID bus (`depends on BT && BT_BREDR && HID`).
+CONFIG_HID=y
+CONFIG_BT_HIDP=m
+CONFIG_BT_HCIVHCI=m
+# rfkill is what the EC's kill lines are surfaced through, and what the doctor
+# reads to tell "soft-blocked" from "no hardware".
+CONFIG_RFKILL=y
+# RFKILL_INPUT is `default y if !EXPERT`, so it is normally implied -- but its
+# other dependency is INPUT = y, and a build with INPUT=n silently drops the
+# rfkill input device while leaving the symbol "set". INPUT=y is the parent, so
+# it is stated rather than assumed.
+CONFIG_INPUT=y
+CONFIG_RFKILL_INPUT=y
 
 # --- display (stage 3) -------------------------------------------------------
 CONFIG_DRM=y
