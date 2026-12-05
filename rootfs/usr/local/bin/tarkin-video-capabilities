@@ -1,0 +1,243 @@
+#!/bin/sh
+# tarkin-video-capabilities - what this decoder can and cannot decode, and why.
+#
+# Run ON THE CM1406. Read-only: it enumerates a V4L2 device, reads files and runs
+# `vainfo`. It never decodes anything, never loads a module, never writes.
+#
+#   tarkin-video-capabilities            human readable
+#   tarkin-video-capabilities --json     machine readable, for a report
+#   tarkin-video-capabilities --device /dev/video5
+#
+# WHY THIS EXISTS, SEPARATELY FROM tarkin-video
+#   tarkin-video answers "is a decoder node there and can userspace reach it".
+#   It cannot answer "which codecs will actually decode on THIS silicon", and
+#   the honest answer to that is narrower than the driver's advertised set.
+#   Three independent limits stack up, and each one alone silently produces
+#   software fallback instead of an error:
+#
+#     1. THE HARDWARE/FIRMWARE. MT8189 is a "pure single core" decoder: the
+#        HEVC and AV1 backends in mtk-vcodec only implement the LAT+core flow,
+#        so mainline-mt8189-vcodec.patch clears those capability bits for
+#        MTK_VDEC_PURE_SINGLE_CORE. What that leaves is H.264 and VP9.
+#
+#     2. THE CAPTURE FORMAT. The decoder's CAPTURE queue is MM21 (MediaTek
+#        8-bit block-tiled NV12) and nothing else -- there is no MDP/mem2mem
+#        converter node on this SoC's mainline tree. Stock libva has no driver
+#        for a V4L2 stateless decoder at all, and libva-v4l2_request as packaged
+#        does not know MM21. Without the MM21 conversion, "failed to select a
+#        CAPTURE format" is the result, not a decode.
+#
+#     3. THE BIT DEPTH. VP9 Profile 2 is 10-bit; the MM21 CAPTURE format here is
+#        8-bit. A 10-bit stream is therefore refused by the CAPTURE format
+#        negotiation, and the browser falls back to software. This is a real
+#        user-visible limit, not a detail: YouTube serves VP9 Profile 2 for many
+#        HDR-ish sources.
+#
+#   So: H.264 (8-bit) and VP9 (8-bit, profile 0) decode in hardware; 10-bit VP9
+#   and HEVC decode in software. This tool reports that, and it distinguishes
+#   "the kernel advertises it" from "the stack can complete it".
+#
+# EVIDENCE, AND WHAT IT IS NOT
+#   The codec and format facts above come from the reference port's measured
+#   notes (quigon, 2026-10-09/10: VA-API decode verified bit-exact against
+#   software for VP9 and H.264 1080p60, HEVC crashed the SCP watchdog) and from
+#   the driver source this project patches. They are NOT a measurement on a
+#   CM1406: nothing in this project has decoded a frame on this board. When
+#   --probe is run on the machine, its output supersedes every line below.
+#
+# Exit: 0 = a decoder node was found and its capabilities were read;
+#       1 = no decoder node (the reasons are printed);
+#       3 = this is not a CM1406 (report still printed).
+set -u
+
+JSON=0
+DEV=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--json) JSON=1 ;;
+		--device) DEV="${2:-}"; [ -n "$DEV" ] || { echo "--device needs a path" >&2; exit 2; }; shift ;;
+		-h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		*) echo "unknown option: $1" >&2; exit 2 ;;
+	esac
+	shift
+done
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# ---- JSON escaping that busybox awk can do -----------------------------------
+jstr() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'; }
+
+# ---- board identity (same test as tarkin-video) ------------------------------
+board_is_tarkin() {
+	[ -r /proc/device-tree/model ] || return 1
+	tr -d '\000' < /proc/device-tree/model | grep -qi 'tarkin\|cm1406'
+}
+
+# ---- is this a stateless decoder node we can talk about? ----------------------
+# Prints the format list on stdout. Uses v4l2-ctl when it exists; otherwise the
+# capability set is unknown and that is reported as unknown, never as "none".
+VIDEO_NODES=""
+for d in /dev/video*; do
+	[ -e "$d" ] || continue
+	VIDEO_NODES="$VIDEO_NODES $d"
+done
+VIDEO_NODES="${VIDEO_NODES# }"
+
+# The decoder node identifies itself by its driver name.
+find_decoder_node() {
+	[ -n "$DEV" ] && { printf '%s' "$DEV"; return 0; }
+	[ -n "$VIDEO_NODES" ] || return 1
+	have v4l2-ctl || return 1
+	for d in $VIDEO_NODES; do
+		if v4l2-ctl -d "$d" --info 2>/dev/null | grep -q 'mtk-vcodec-dec'; then
+			printf '%s' "$d"; return 0
+		fi
+	done
+	return 1
+}
+
+DEC="$(find_decoder_node)" || DEC=""
+
+# ---- capability probing ------------------------------------------------------
+# MM21 support is the decisive one: it is the format that needs converting.
+MM21="unknown"
+FORMATS=""
+if [ -n "$DEC" ] && have v4l2-ctl; then
+	FORMATS="$(v4l2-ctl -d "$DEC" --list-formats-out 2>/dev/null | sed -n "s/.*'\([^']*\)'.*/\1/p" | tr '\n' ' ')"
+	FORMATS_MP="$(v4l2-ctl -d "$DEC" --list-formats 2>/dev/null | sed -n "s/.*'\([^']*\)'.*/\1/p" | tr '\n' ' ')"
+	if printf '%s' "$FORMATS_MP" | grep -qw 'MM21'; then MM21="yes"
+	elif [ -n "$FORMATS_MP" ]; then MM21="no"
+	fi
+else
+	FORMATS_MP=""
+fi
+
+# The VA-API backend actually loaded, from vainfo. "unknown" when vainfo is
+# absent: absence of the probe is not evidence either way.
+VA_DRIVER=""
+VA_VENDOR=""
+if have vainfo; then
+	VA_OUT="$(LIBVA_DRIVERS_PATH="${TARKIN_VAAPI_DRIVERS_PATH:-/opt/tarkin-va/dri}${LIBVA_DRIVERS_PATH:+:$LIBVA_DRIVERS_PATH}" \
+		timeout 10 vainfo 2>/dev/null || true)"
+	VA_VENDOR="$(printf '%s\n' "$VA_OUT" | sed -n 's/.*vainfo: VA-API version.*//; s/.*Driver version: *//p' | head -1)"
+	VA_DRIVER="$(printf '%s\n' "$VA_OUT" | sed -n 's/.*vainfo: Driver version: *//p' | head -1)"
+fi
+
+# The patched MM21-capable backend this project installs, if present.
+PAT_DRV=""
+for f in "${TARKIN_VAAPI_DRIVERS_PATH:-/opt/tarkin-va/dri}"/v4l2_request_drv_video.so \
+         /opt/tarkin-va/dri/v4l2_request_drv_video.so; do
+	[ -e "$f" ] && { PAT_DRV="$f"; break; }
+done
+
+# The firmware.
+FW_PATHS="/lib/firmware/mediatek/mt8189/scp.img /usr/lib/firmware/mediatek/mt8189/scp.img"
+FW=""
+for f in $FW_PATHS; do
+	[ -e "$f" ] && { FW="$f"; break; }
+done
+
+# The SCP itself: bound or not, and did it load a firmware?
+SCP_STATE="absent"
+if [ -d /sys/class/remoteproc ]; then
+	for r in /sys/class/remoteproc/remoteproc*; do
+		[ -e "$r/name" ] || continue
+		n="$(cat "$r/name" 2>/dev/null || true)"
+		case "$n" in
+			*scp*) SCP_STATE="present:$(cat "$r/state" 2>/dev/null || echo unknown)" ;;
+		esac
+	done
+fi
+
+# The SCP watchdog hazard, read from the kernel log when the reader can.
+SCP_CRASH=""
+if [ -r /dev/kmsg ] || [ -r /var/log/messages ]; then
+	SCP_CRASH="$(dmesg 2>/dev/null | grep -ci 'did the SCP hang or crash' || true)"
+fi
+
+# ---- the capability table ----------------------------------------------------
+# Source of each line is stated so this cannot be mistaken for a measurement.
+cap_h264=unknown; cap_vp9_8=unknown; cap_vp9_10=unknown; cap_hevc=unknown
+if [ -n "$DEC" ]; then
+	# The OUTPUT queue lists the coded formats the driver will accept.
+	case " $FORMATS " in *" H264 "*) cap_h264=advertised ;; esac
+	case " $FORMATS " in *" VP9 "*)  cap_vp9_8=advertised ;; esac
+	# HEVC must NOT be advertised on a pure single core decoder: the patch
+	# clears it because only the LAT+core flow implements it.
+	case " $FORMATS " in *" HEVC "*) cap_hevc="advertised (unexpected: pure-single-core should clear it)" ;; esac
+	# 10-bit VP9 cannot be completed: MM21 here is 8-bit only.
+	[ "$MM21" = "yes" ] && cap_vp9_10="software only (MM21 CAPTURE is 8-bit)"
+fi
+
+if [ "$JSON" = 1 ]; then
+	printf '{'
+	printf '"board":"%s",' "$(jstr "$( [ -r /proc/device-tree/model ] && tr -d '\000' < /proc/device-tree/model || echo unknown)")"
+	printf '"decoder_node":"%s",' "$(jstr "${DEC:-none}")"
+	printf '"output_formats":"%s",' "$(jstr "${FORMATS:-}")"
+	printf '"capture_formats":"%s",' "$(jstr "${FORMATS_MP:-}")"
+	printf '"capture_has_mm21":"%s",' "$(jstr "$MM21")"
+	printf '"scp":"%s",' "$(jstr "$SCP_STATE")"
+	printf '"firmware":"%s",' "$(jstr "${FW:-absent}")"
+	printf '"va_driver":"%s",' "$(jstr "${VA_DRIVER:-unknown}")"
+	printf '"patched_va_backend":"%s",' "$(jstr "${PAT_DRV:-absent}")"
+	printf '"scp_crash_lines":"%s",' "$(jstr "${SCP_CRASH:-unknown}")"
+	printf '"h264":"%s",' "$(jstr "$cap_h264")"
+	printf '"vp9_8bit":"%s",' "$(jstr "$cap_vp9_8")"
+	printf '"vp9_10bit":"%s",' "$(jstr "$cap_vp9_10")"
+	printf '"hevc":"%s",' "$(jstr "$cap_hevc")"
+	printf '"note":"formats are what the driver advertises; a codec listed here is not proof that a frame decoded"'
+	printf '}\n'
+else
+	echo "== Decoder node"
+	if [ -n "$DEC" ]; then
+		echo "   $DEC (mtk-vcodec-dec)"
+	else
+		echo "   none. Either the driver did not bind (see tarkin-video) or v4l2-ctl"
+		echo "   is not installed (apk add v4l-utils) -- absence of the probe is not"
+		echo "   evidence that the node is missing."
+	fi
+
+	echo
+	echo "== Formats this node accepts and produces"
+	echo "   OUTPUT (coded):  ${FORMATS:-unknown}"
+	echo "   CAPTURE (frames): ${FORMATS_MP:-unknown}"
+	case "$MM21" in
+		yes) echo "   MM21 present: the frames are block-tiled NV12. Userspace must detile" ;
+		     echo "     them (libva-v4l2_request + the MM21 patch), or CAPTURE negotiation fails." ;;
+		no)  echo "   MM21 absent: either this is not the MT8189 decoder, or the driver" ;
+		     echo "     changed its CAPTURE format. Do not assume the tiled path." ;;
+		*)   echo "   MM21: unknown (no probe possible here)" ;;
+	esac
+
+	echo
+	echo "== What this means for each codec"
+	echo "   H.264 8-bit : $cap_h264"
+	echo "   VP9 profile0: $cap_vp9_8"
+	echo "   VP9 profile2: $cap_vp9_10"
+	echo "   HEVC        : $cap_hevc"
+	echo "   Limits, in order: (1) pure single core -- no HEVC/AV1 backend;"
+	echo "   (2) CAPTURE is MM21 only -- needs a detiling backend;"
+	echo "   (3) MM21 here is 8-bit -- 10-bit VP9 is refused at format negotiation."
+	echo "   Everything else decodes in software. That is the honest shape of this SoC."
+
+	echo
+	echo "== The chain behind it"
+	echo "   SCP:          ${SCP_STATE}"
+	echo "   firmware:     ${FW:-absent (apk add linux-firmware-mediatek)}"
+	echo "   VA-API driver: ${VA_DRIVER:-unknown (install libva-utils for vainfo)}"
+	echo "   patched MM21 backend: ${PAT_DRV:-absent}"
+	[ -n "$PAT_DRV" ] || echo "     without it, VA-API cannot drive this decoder at all."
+	case "${SCP_CRASH:-unknown}" in
+		0|unknown) ;;
+		*) echo "   WARNING: $SCP_CRASH SCP crash line(s) in the log. HEVC has crashed" ;
+		   echo "     this firmware; after a crash every decode times out until reboot." ;;
+	esac
+
+	echo
+	echo "   A format listed above is not a decode. Run tarkin-video --probe FILE to"
+	echo "   make it one, and trust its output over this table."
+fi
+
+board_is_tarkin || exit 3
+[ -n "$DEC" ] && exit 0
+exit 1

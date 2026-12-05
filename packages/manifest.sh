@@ -297,7 +297,28 @@ gstreamer-tools
 v4l-utils
 ffmpeg
 linux-firmware-mediatek
+libva
+libva-utils
 "
+# libva/libva-utils are VANILLA libva and vainfo. They are here because they are
+# what proves the VA-API stack is installed and what names the driver that is
+# actually loaded; they are NOT enough to decode on this SoC, because stock
+# libva ships no driver for a V4L2 stateless decoder.
+#
+# The driver that does exist is `libva-v4l2_request` (sofus13), the only VA-API
+# backend that drives the kernel's V4L2 stateless decoder. Alpine packages it as
+# libva-v4l2_request in testing/, arch="aarch64" -- it is genuinely available for
+# this board. It is installed by the opt-in step below, NOT by this list, because
+# (a) it lives in testing/ and the base lists stay on stable repos, and (b) it
+# cannot decode MM21 without the tiled-format patch this project ships.
+TARKIN_PKGS_HWVIDEO_VAAPI_V4L2_REQUEST="
+libva-v4l2_request
+"
+
+# Where the patched backend is installed. Deliberately NOT /usr/lib/dri: this
+# project never overwrites a system Mesa or libva file (phase 16 rule, enforced
+# by tests/test-video.sh and test-phase22.sh). LIBVA_DRIVERS_PATH points here.
+TARKIN_VAAPI_DRIVERS_PATH="/opt/tarkin-va/dri"
 
 # Experimental GPU path: panfrost's *Vulkan* driver exists in Mesa for aarch64 in
 # Alpine (subpackage mesa-vulkan-panfrost), so Vulkan can be attempted without
