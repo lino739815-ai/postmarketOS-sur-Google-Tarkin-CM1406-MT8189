@@ -248,10 +248,12 @@ What the suite does check, all without a board:
 
 `tests/run-all.sh` runs it as suite `phase21`.
 
-Whole suite after this phase: **32 suites**, 627 tests, **0 failed**, 7 skipped
-(the 6 machine-bound skips that existed in phase 20 plus this phase's compile
-test). `static-lint` is listed as skipped because shellcheck is absent from this
-environment; it is not counted as a pass.
+Whole suite after this phase, measured: **32 suites**, 540 tests,
+**533 passed, 0 failed, 7 skipped**. The skips are the machine-bound ones —
+six inherited from phase 20 (vendor-gpu, phase18, phase9-build x2,
+phase11-vboot x2) plus this phase's compile test. `static-lint` is reported as
+skipped because shellcheck is absent from this environment; it is not counted
+as a pass. The same suite runs in CI, where shellcheck exists.
 
 ## 8. What was not done, and why
 
@@ -271,9 +273,17 @@ environment; it is not counted as a pass.
 
 ## 9. State at the end of the phase
 
-Commits: `6871935` (driver, binding, Kconfig, docs) and `82c619e` (package
-list, checker, `tarkin-gpu-check`). Both pushed to
+Commits: `6871935` (driver, binding, Kconfig, docs), `82c619e` (package list,
+checker, `tarkin-gpu-check`) and `21d3d05` (the suite, the report, and the
+config-gate bug the suite found). All three pushed to
 `arena/928e7073-postmarketos-sur-google-tarkin`.
+
+**CI:** run
+[`47512156430`](https://github.com/lino739815-ai/postmarketOS-sur-Google-Tarkin-CM1406-MT8189/actions/runs/47512156430)
+on `21d3d05` — **success**, all three jobs (offline tests and static checks;
+rootfs (Alpine aarch64); FIT and USB image). The two earlier phase-21 commits
+failed that job on `test-mainline-phase4.sh`'s config-gate fixture, which is
+the bug `21d3d05` fixes; the correcting commit is the one that is green.
 
 `mainline-patch.sh --check`: stack verified, 11 local patches, hashes pinned.
 `mainline-check.sh --chain`: 3 ok, 0 failed. `check-packages.sh`: 77 names
