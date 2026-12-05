@@ -250,9 +250,11 @@ in that both rely on `linux-firmware-mediatek`, which `tarkin-firmware` reports.
 
 ## 12. Delivery
 
-Seven commits on `arena/928e7073-postmarketOS-sur-Google-Tarkin`, pushed to the
-canonical ref (the lowercase alias on the remote ends at `158445c` and is not
-pushed to):
+Twelve commits on `arena/928e7073-postmarketOS-sur-Google-Tarkin`, pushed to the
+canonical ref (the lowercase alias on the remote ends at `158445c`; it is not
+pushed to and receives nothing).
+
+*Phase 25 proper:*
 
 | Commit | Contents |
 |---|---|
@@ -262,28 +264,39 @@ pushed to):
 | `5d431f6` | the two read-only doctors |
 | `444c8dd` | `tests/test-phase25.sh` (26) wired into `run-all.sh` |
 | `b8fa577` | `docs/POWER.md`, `docs/PHASE25-REPORT.md` |
-| `71c9c92`, `f3f996c`, `14a8c0b` | CI: the phase 23 upstream probe |
 
-CI run **47528174993** at `14a8c0b`: **success**, all three jobs
+*CI repairs — the phase 24 commit's run was already red, and fixing it took six
+commits and four CI runs (the first four attempts each failed for a different
+reason in the same family):*
+
+| Commit | Contents |
+|---|---|
+| `71c9c92` | the upstream probe no longer fails on an unreachable GitHub |
+| `f3f996c` | bound the probe: six `--max-time 25` requests wedged a job to timeout |
+| `14a8c0b` | classify by HTTP status — `curl -f` discards the body, so the rate-limit check read an empty file |
+| `ebdf76c` | this section |
+| `4ec442f` | one `t_fetch` helper; phase 22 was writing 403 bodies into a tree it then `git apply`-ed |
+| `75cc8a1` | phase 21: a Kconfig that could not be fetched is not an invented symbol |
+
+**Final CI: run 47530061950 at `75cc8a1` — success**, all three jobs
 (`offline tests and static checks`, `rootfs (Alpine aarch64)`, `FIT and USB image`).
 
-### The CI failure, because it is a result too
+### What the CI failure taught, because it is a result too
 
-The phase 24 commit's CI run had already failed (47522354039). The cause was in
-phase 23's upstream probe, and it was not a flake: `curl -sf` reports both a 404
-and a 403 as exit 22, and GitHub throttles unauthenticated runners, so a
-rate-limited machine reported that the MT8189 audio stack had left v6.19. Three
-commits were needed, the second of which was itself wrong:
+Four consecutive reds, none of them about power management:
 
-1. `71c9c92` — distinguish transport failures from 404s, read curl's own exit
-   code (inside `if !` it is the negation and always 0).
-2. `f3f996c` — bound the probe: a cheap reachability request first, because six
-   `--max-time 25` requests wedged a job into its 20-minute timeout (run
-   47524997296 was cancelled, not failed).
-3. `14a8c0b` — classify by HTTP status. `curl -f` **discards the body** on a
-   4xx, so the "is this a rate limit?" grep read an empty file and every
-   throttled runner still failed. The probe now uses `-w '%{http_code}'` with
-   no `-f`: 200 verifies, 401/403/429 skip, 404/410 fail, 5xx skip.
+| Run | Symptom | Actual cause |
+|---|---|---|
+| 47522354039 | "the audio stack is no longer upstream" | rate-limited runner; `-f` makes 403 and 404 the same exit 22 |
+| 47524997296 | cancelled at 20 min, no log | six `--max-time 25` fetches in a sub-3-minute job |
+| 47527617052 | same false claim as the first | `curl -f` discards the body, so the "is this a rate limit?" grep read an empty file |
+| 47528939232 | "a non-clock file no longer applies upstream" | phase 22 wrote a JSON 403 body into the tree and `git apply`-ed it |
+| 47529520760 | "the fragment names symbols no Kconfig defines" | one throttled fetch left its symbols out of the index |
 
-The lesson is in the tests now: this repository's checks reach the network, and
-a network check must distinguish *the fact changed* from *I could not look*.
+The pattern is one pattern: *a check that reaches the network must distinguish
+the fact changing from the machine not being able to look.* Every suite that
+touches `api.github.com` now goes through `t_fetch` (`tests/lib-test.sh`), which
+returns 0 for verified, 1 for a real 404 and 77 for could-not-look, and the
+tests skip on 77 instead of inventing a finding. No test's assertion was
+weakened: the six audio files, the ten vcodec files, the nine Kconfigs and the
+panfrost patches are all still checked whenever they can be fetched.
