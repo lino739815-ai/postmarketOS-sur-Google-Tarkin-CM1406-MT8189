@@ -599,11 +599,37 @@
 		};
 	};
 
-	/* GPIO 146: WIFI_KILL_1V8_L (active low: driven high to unkill) */
+	/*
+	 * The two module kill lines, from ChromeOS's skywalker-tarkin gpio map
+	 * (BT_KILL_1V8_L = index 145, WIFI_KILL_1V8_L = index 146). Both are
+	 * active-low enables held by the EC at boot: coreboot drives them with
+	 * gpio_output(..., 0) in its early_gpio_setup(), i.e. asserted high on
+	 * the pin means the chip is held in reset.
+	 *
+	 * Driving them here as output-high UNasserts them (1.8 V on an active-
+	 * low kill line = chip powered). Leaving them unclaimed leaves the
+	 * module dead with no error anywhere, which is the failure mode this
+	 * whole phase exists to stop.
+	 */
 	wifi_pins: wifi-pins {
 		pins-wifi-kill {
 			pinmux = <PINMUX_GPIO146__FUNC_GPIO146>;
 			output-high;
+		};
+	};
+
+	bt_pins: bt-pins {
+		pins-bt-kill {
+			pinmux = <PINMUX_GPIO145__FUNC_GPIO145>;
+			output-high;
+		};
+	};
+
+	/* GPIO 1: PCIE_WLAN_PMU_EN_L, the module's own enable (active low) */
+	wifi_pmu_pins: wifi-pmu-pins {
+		pins-pmu-en {
+			pinmux = <PINMUX_GPIO1__FUNC_GPIO1>;
+			output-low;
 		};
 	};
 };
@@ -750,6 +776,15 @@
  * The xHCI controller the stick boots from. QUIGON: the node shape (clocks,
  * phys, vusb supplies) is theirs; Tarkin's VBUS pin is the same GPIO 131, which
  * is the one board fact that makes this block portable.
+ *
+ * The Bluetooth half of the MT7925 is ALSO on this controller. It is not on an
+ * external port: the module is soldered and its USB lines go straight to the
+ * SoC, so there is no hub and no port-level node to describe it. That makes
+ * this controller the node that owns BT_KILL_1V8_L (GPIO 145), which is why
+ * `bt_pins` is in its pinctrl: claim it here and the kill line is released when
+ * xHCI probes, i.e. before btusb ever looks for a device. A pin group that is
+ * defined but never referenced is applied by nothing and the module stays in
+ * reset with no error -- exactly the silent failure this phase removes.
  */
 &soc {
 	xhci0: usb@11200000 {
@@ -767,6 +802,8 @@
 		phys = <&u2port0 PHY_TYPE_USB2>, <&u3port0 PHY_TYPE_USB3>;
 		phy-names = "u2", "u3";
 		vusb33-supply = <&mt6359_vusb_ldo_reg>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&bt_pins>;
 		status = "okay";
 	};
 };
@@ -777,8 +814,37 @@
 
 &pcie {
 	pinctrl-names = "default";
-	pinctrl-0 = <&pcie_pins>, <&wifi_pins>;
+	pinctrl-0 = <&pcie_pins>, <&wifi_pins>, <&wifi_pmu_pins>;
 	status = "okay";
+};
+
+/*
+ * Wi-Fi: MediaTek MT7925 on PCIe, 14c3:7925.
+ *
+ * EVIDENCE, because "MT7925" was previously an assumption carried from one
+ * notes file. All four of these agree:
+ *   - upstream mt76's mt7925/pci.c claims PCI 14c3:7925, and MT7925E is a real
+ *     Kconfig symbol;
+ *   - the Bluetooth half is on USB as 13d3:3602, which btusb_main.c lists under
+ *     "Additional MediaTek MT7925 Bluetooth devices" with BTUSB_MEDIATEK;
+ *   - the board file names the pins PCIE_WLAN_{WAKE,RST,CLKREQ} and both
+ *     BT_KILL_1V8_L / WIFI_KILL_1V8_L, i.e. one radio module with two kill
+ *     lines and one PCIe slot -- a combo part, which MT7925 is;
+ *   - the module is the only PCIe consumer on the board, so it owns the link
+ *     that &pcie brings up.
+ *
+ * The node is not strictly required -- mt7925e binds by PCI ID -- but it is
+ * what makes the pin states actually applied, and it is what lets the module be
+ * described rather than merely enumerated. reg = <0 0 0 0 0> is bus-0,
+ * device-0, function-0: the slot is not behind a bridge, so it is always 0.
+ */
+&pcie {
+	wifi@0,0 {
+		compatible = "mediatek,mt76";
+		reg = <0 0 0 0 0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wifi_pins>, <&wifi_pmu_pins>;
+	};
 };
 
 /*
