@@ -62,6 +62,30 @@ CONFIG_EXT4_FS=y
 CONFIG_BLK_DEV_INITRD=y
 CONFIG_USB_XHCI_HCD=y
 CONFIG_USB_MTU3=n
+# The GPU node is only meaningful if the driver, its OPP/devfreq back end, its
+# thermal hook, its regulator provider and the power-domain provider that
+# registers MFG2/MFG3 are all in the same kernel.
+CONFIG_COMMON_CLK_MT8189_MFG=y
+CONFIG_PM_OPP=y
+CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND=y
+CONFIG_DEVFREQ_THERMAL=y
+CONFIG_REGULATOR_MT6359=y
+CONFIG_MTK_SCPSYS_PM_DOMAINS=y
+# Phase 22: the video decoder. CONFIG_COMMON_CLK_MT8189_VCODEC is the one that
+# is easy to get wrong -- it is not an upstream symbol, it is created by
+# mainline-mt8189-vcodec.patch, so a tree built without row 11 of ORDER.md has
+# no such option and the decoder node's clocks never resolve. The three below it
+# are the driver, the co-processor firmware loader and the mailbox channel the
+# decoder's register writes go through.
+CONFIG_MEDIA_SUPPORT=y
+CONFIG_VIDEO_DEV=y
+CONFIG_COMMON_CLK_MT8189_VCODEC=y
+CONFIG_VIDEO_MEDIATEK_VCODEC=y
+CONFIG_VIDEO_MEDIATEK_VCODEC_SCP=y
+CONFIG_MTK_SCP=y
+CONFIG_RPMSG_MTK_SCP=y
+CONFIG_MTK_IOMMU=y
+CONFIG_MTK_SMI=y
 "
 
 # Is the target a kernel tree? A source tree has Makefile + Kconfig at its root;
@@ -121,7 +145,11 @@ cmd_verify() {
   local incomplete=0 sym want got
   say "verifying $CONFIG"
   while read -r want; do
+    # REQUIRED is written like a config file, so it may carry comments. A '#'
+    # line is documentation, not a symbol: treating it as one made every check
+    # past the first comment fail with "found: nothing".
     [[ -n "$want" ]] || continue
+    [[ "$want" == \#* ]] && continue
     sym="${want%%=*}"
     if grep -qxF "$want" "$CONFIG"; then
       info "[ok] $want"
@@ -146,7 +174,8 @@ cmd_report() {
   say "symbols of interest"
   for s in DRM_PANFROST DRM_MEDIATEK PCIE_MEDIATEK_GEN3 PHY_MTK_XSPHY \
            MEDIATEK_WATCHDOG CROS_EC_SPI KEYBOARD_CROS_EC I2C_HID_OF_ELAN \
-           MT7921E MT7925E SERIAL_8250_MT6577 PSTORE_RAM; do
+           MT7921E MT7925E SERIAL_8250_MT6577 PSTORE_RAM COMMON_CLK_MT8189_MFG \
+           PM_OPP DEVFREQ_THERMAL REGULATOR_MT6359 MTK_SCPSYS_PM_DOMAINS; do
     grep -E "^${s}=|^CONFIG_${s}=|^# CONFIG_${s} is not set" "$CONFIG" \
       | sed 's/^/   /' || printf '   CONFIG_%s: not present in this tree\n' "$s"
   done

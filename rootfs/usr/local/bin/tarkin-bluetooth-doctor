@@ -1,0 +1,242 @@
+#!/bin/sh
+# tarkin-bluetooth-doctor - where the Bluetooth stack stops, in seven answers.
+#
+# Run ON THE CM1406. Read-only: reads sysfs, the kernel log, `lsusb`, `rfkill`
+# and D-Bus properties from BlueZ. It never powers a controller, never starts a
+# scan, never pairs, and never writes a config.
+#
+#   tarkin-bluetooth-doctor              the seven checks, top to bottom
+#   tarkin-bluetooth-doctor --json       the same, machine readable
+#   tarkin-bluetooth-doctor --validate   the only mode that can scan
+#   tarkin-bluetooth-doctor --help
+#
+# WHY SEVEN CHECKS AND NOT ONE
+#   The MT7925's Bluetooth half is on USB as 13d3:3602, and this SoC's btusb path
+#   has a trap that produces a convincing false positive: btusb enumerates the
+#   controller and creates hci0 even when CONFIG_BT_HCIBTUSB_MTK is off, because
+#   the USB ID matches and only the MediaTek *protocol* handler is missing. The
+#   result is an hci0 with a MAC address that cannot scan, and no error.
+#
+#     1. CONTROLLER  the USB device is on the bus, as 13d3:3602. Proves the
+#                    module is powered (BT_KILL_1V8_L, GPIO 145, unasserted).
+#     2. DRIVER      btusb is loaded AND CONFIG_BT_HCIBTUSB_MTK was compiled in.
+#                    The second half is what stops the false positive above.
+#     3. FIRMWARE    BT_RAM_CODE_MT7925_1_1_hdr.bin exists on disk.
+#     4. HCI         an hciN device exists. This is WEAKER than it looks: see
+#                    above, it does not prove the firmware loaded.
+#     5. SERVICE     bluetoothd is running and reachable on D-Bus.
+#     6. POWERED     the controller is powered and unblocked (rfkill + BlueZ).
+#     7. VALIDATED   someone actually scanned or paired. "not performed" until
+#                    --validate, and even then it reports what was seen.
+#
+#   Levels 1-6 are automatic. Level 7 is never inferred.
+#
+# Exit: 0 levels 1-6 ok, 1 something missing (reason printed), 2 bad option,
+#       3 not a CM1406 (report still printed).
+#
+# See docs/WIRELESS.md and docs/PHASE24-REPORT.md.
+set -u
+
+JSON=0
+VALIDATE=0
+for arg in "$@"; do
+	case "$arg" in
+		--json) JSON=1 ;;
+		--validate) VALIDATE=1 ;;
+		-h|--help) sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		*) echo "unknown option: $arg" >&2; exit 2 ;;
+	esac
+done
+
+MODEL=""
+[ -r /proc/device-tree/model ] && MODEL="$(tr -d '\000' < /proc/device-tree/model)"
+is_tarkin() { case "$MODEL" in *[Tt]arkin*|*CM1406*) return 0 ;; esac; return 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+EXPECT_USB="13d3:3602"
+RESULTS=""
+record() { RESULTS="${RESULTS}$1|$2|$3
+"; }
+
+# ---- 1. controller ----------------------------------------------------------
+CTL_STATE="unknown"; CTL_DETAIL="cannot look: lsusb not installed (apk add usbutils)"
+if have lsusb; then
+	usb_line="$(lsusb 2>/dev/null | grep -i "$EXPECT_USB" | head -1)"
+	if [ -n "$usb_line" ]; then
+		CTL_STATE="ok"
+		CTL_DETAIL="$(printf '%s' "$usb_line" | sed 's/^Bus [0-9]* Device [0-9]*: ID //' | cut -c1-52)"
+	else
+		other="$(lsusb 2>/dev/null | grep -i 'bluetooth' | head -1)"
+		if [ -n "$other" ]; then
+			CTL_STATE="missing"
+			CTL_DETAIL="a Bluetooth device is on USB but not $EXPECT_USB"
+		else
+			CTL_STATE="missing"
+			CTL_DETAIL="no Bluetooth USB device. Check BT_KILL_1V8_L (GPIO 145) is unasserted"
+		fi
+	fi
+fi
+
+# ---- 2. driver --------------------------------------------------------------
+# Two separate facts: btusb present, and the MediaTek protocol compiled in.
+DRV_STATE="missing"; DRV_DETAIL="btusb not loaded"
+btusb=0
+[ -d /sys/module/btusb ] && btusb=1
+grep -qw 'btusb' /proc/modules 2>/dev/null && btusb=1
+mtk_proto=0
+# BT_MTK is a hidden symbol selected by BT_HCIBTUSB_MTK. When it is built in,
+# btmtk.o is linked into btusb -- which is visible as a symbol if debugfs is
+# mounted, and always visible if the module was built separately.
+[ -d /sys/module/btmtk ] && mtk_proto=1
+[ -d /sys/module/btusb ] && [ -e /sys/module/btusb/holders/btmtk ] && mtk_proto=1
+if [ -r /proc/kallsyms ] && grep -q 'btmtk_usb_setup' /proc/kallsyms 2>/dev/null; then
+	mtk_proto=1
+fi
+case "$btusb$mtk_proto" in
+	11) DRV_STATE="ok";      DRV_DETAIL="btusb loaded with the MediaTek protocol (btmtk)" ;;
+	10) DRV_STATE="missing"; DRV_DETAIL="btusb loaded WITHOUT MediaTek protocol -- CONFIG_BT_HCIBTUSB_MTK is not set; hci0 would appear and never scan" ;;
+	01) DRV_STATE="missing"; DRV_DETAIL="MediaTek protocol present, btusb not loaded (modprobe btusb)" ;;
+	*)  DRV_DETAIL="btusb not loaded (modprobe btusb; CONFIG_BT_HCIBTUSB must be m or y)" ;;
+esac
+# If we could not read kallsyms and btmtk is not a module, "built in" and
+# "absent" are indistinguishable here; say so rather than guessing.
+if [ "$btusb" = 1 ] && [ "$mtk_proto" = 0 ] && [ ! -r /proc/kallsyms ]; then
+	DRV_STATE="unknown"
+	DRV_DETAIL="btusb loaded; cannot confirm the MediaTek protocol (no readable /proc/kallsyms)"
+fi
+
+# ---- 3. firmware ------------------------------------------------------------
+FW_STATE="missing"; FW_DETAIL="BT_RAM_CODE_MT7925_1_1_hdr.bin not found (apk add linux-firmware-mediatek)"
+for r in /lib/firmware /usr/lib/firmware; do
+	[ -e "$r/mediatek/mt7925/BT_RAM_CODE_MT7925_1_1_hdr.bin" ] && {
+		FW_STATE="ok"; FW_DETAIL="present: mediatek/mt7925/BT_RAM_CODE_MT7925_1_1_hdr.bin"; }
+done
+
+# ---- 4. HCI device ----------------------------------------------------------
+# Deliberately reported as weak evidence and labelled as such below.
+HCI=""; HCI_STATE="missing"; HCI_DETAIL="no /sys/class/bluetooth/hci*"
+for h in /sys/class/bluetooth/hci*; do
+	[ -e "$h" ] || continue
+	HCI="$(basename "$h")"
+	HCI_STATE="ok"
+	HCI_DETAIL="$HCI present"
+	break
+done
+# Address, when readable, is the only per-controller fact available here.
+HCI_ADDR=""
+[ -n "$HCI" ] && [ -r "/sys/class/bluetooth/$HCI/address" ] && \
+	HCI_ADDR="$(cat "/sys/class/bluetooth/$HCI/address" 2>/dev/null)"
+[ -n "$HCI_ADDR" ] && HCI_DETAIL="$HCI_ADDR"
+
+# ---- 5. service -------------------------------------------------------------
+SVC_STATE="missing"; SVC_DETAIL="bluetoothd not running"
+if [ -d /sys/module/bluetooth ] || grep -qw bluetooth /proc/modules 2>/dev/null; then
+	SVC_DETAIL="bluetooth kernel module loaded, bluetoothd not running (rc-service bluetooth start)"
+fi
+if pgrep -x bluetoothd >/dev/null 2>&1; then
+	SVC_STATE="ok"; SVC_DETAIL="bluetoothd running"
+	if have busctl && ! busctl status org.bluez >/dev/null 2>&1; then
+		SVC_STATE="available"; SVC_DETAIL="bluetoothd running but org.bluez is not on D-Bus"
+	fi
+fi
+
+# ---- 6. powered -------------------------------------------------------------
+# rfkill first (that is the EC kill line surfacing), then BlueZ's own view.
+PWR_STATE="missing"; PWR_DETAIL="no controller to power"
+if [ -n "$HCI" ]; then
+	PWR_STATE="unknown"; PWR_DETAIL="cannot read rfkill (/usr/bin/rfkill ships with util-linux, already installed)"
+	blocked=0
+	if have rfkill; then
+		PWR_STATE="missing"; PWR_DETAIL="$HCI is blocked by rfkill"
+		case "$(rfkill list bluetooth 2>/dev/null | tr '\n' ' ')" in
+			*"Soft blocked: yes"*|*"Hard blocked: yes"*) blocked=1 ;;
+		esac
+	fi
+	if [ "$blocked" = 0 ]; then
+		PWR_STATE="available"; PWR_DETAIL="$HCI not rfkill-blocked"
+		# BlueZ's `Powered` property is the real answer; it can only be read
+		# with bluetoothd up.
+		if [ "$SVC_STATE" = "ok" ] && have busctl; then
+			prop="$(busctl get-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered 2>/dev/null)"
+			case "$prop" in
+				*b\ true*) PWR_STATE="ok"; PWR_DETAIL="$HCI powered, BlueZ Adapter1.Powered=true" ;;
+				*b\ false*) PWR_DETAIL="$HCI unblocked but Powered=false -- bluetoothctl power on" ;;
+			esac
+		fi
+	fi
+fi
+
+# ---- 7. validation ----------------------------------------------------------
+VAL_STATE="not performed"; VAL_DETAIL="run \"tarkin-bluetooth-doctor --validate\" to ask the controller to scan"
+if [ "$VALIDATE" = 1 ]; then
+	VAL_STATE="incomplete"; VAL_DETAIL=""
+	if [ -z "$HCI" ]; then
+		VAL_DETAIL="no controller to scan with (levels 1-4 must pass first)"
+	elif [ "$SVC_STATE" != "ok" ]; then
+		VAL_DETAIL="bluetoothd must be running to scan"
+	elif ! have bluetoothctl; then
+		VAL_DETAIL="bluetoothctl not available (apk add bluez)"
+	else
+		# A scan proves the firmware is running and the radio transmits. It
+		# does not prove pairing -- that needs a device, which needs a person.
+		if timeout 12 bluetoothctl --timeout 10 scan on >/tmp/tbd.log 2>&1; then
+			found="$(grep -c 'Device ' /tmp/tbd.log 2>/dev/null || echo 0)"
+			VAL_STATE="validated"
+			VAL_DETAIL="scan completed, $found device(s) seen (a scan is not a pairing)"
+		else
+			VAL_DETAIL="scan failed: $(tail -1 /tmp/tbd.log 2>/dev/null)"
+		fi
+		rm -f /tmp/tbd.log
+	fi
+fi
+
+# ------------------------------------------------------------------ output ---
+record controller "$CTL_STATE" "$CTL_DETAIL"
+record driver     "$DRV_STATE" "$DRV_DETAIL"
+record firmware   "$FW_STATE"  "$FW_DETAIL"
+record hci        "$HCI_STATE" "$HCI_DETAIL"
+record service    "$SVC_STATE" "$SVC_DETAIL"
+record powered    "$PWR_STATE" "$PWR_DETAIL"
+record validated  "$VAL_STATE" "$VAL_DETAIL"
+
+if [ "$JSON" = 1 ]; then
+	j() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'; }
+	printf '{'
+	printf '"board":"%s",'            "$(j "${MODEL:-unknown}")"
+	printf '"expected_usb_id":"%s",'  "$EXPECT_USB"
+	printf '"controller":{"state":"%s","detail":"%s"},' "$(j "$CTL_STATE")" "$(j "$CTL_DETAIL")"
+	printf '"driver":{"state":"%s","detail":"%s"},'     "$(j "$DRV_STATE")" "$(j "$DRV_DETAIL")"
+	printf '"firmware":{"state":"%s","detail":"%s"},'   "$(j "$FW_STATE")"  "$(j "$FW_DETAIL")"
+	printf '"hci":{"state":"%s","detail":"%s","name":"%s"},' "$(j "$HCI_STATE")" "$(j "$HCI_DETAIL")" "$(j "$HCI")"
+	printf '"service":{"state":"%s","detail":"%s"},'    "$(j "$SVC_STATE")" "$(j "$SVC_DETAIL")"
+	printf '"powered":{"state":"%s","detail":"%s"},'    "$(j "$PWR_STATE")" "$(j "$PWR_DETAIL")"
+	printf '"validation":{"state":"%s","detail":"%s"},' "$(j "$VAL_STATE")" "$(j "$VAL_DETAIL")"
+	printf '"note":"state values are ok/available/missing/unknown/not performed/incomplete/validated. An hci device is not proof that firmware loaded; only a scan is, and a scan is not a pairing."'
+	printf '}\n'
+else
+	printf '%s\n' "== tarkin-bluetooth-doctor"
+	[ -n "$MODEL" ] && printf '   board: %s\n' "$MODEL"
+	printf '   looking for: %s (MediaTek MT7925 Bluetooth, USB)\n\n' "$EXPECT_USB"
+	printf '%-12s %-12s %s\n' "CHECK" "STATE" "DETAIL"
+	printf '%-12s %-12s %s\n' "------------" "------------" "--------------------------------------"
+	printf '%s' "$RESULTS" | while IFS='|' read -r n st dt; do
+		[ -n "$n" ] || continue
+		printf '%-12s %-12s %s\n' "$n" "$st" "$dt"
+	done
+	printf '\n'
+	printf '   An hci device is NOT proof that the firmware loaded: btusb\n'
+	printf '   enumerates the MT7925 and creates hci0 even with the MediaTek\n'
+	printf '   protocol left out (CONFIG_BT_HCIBTUSB_MTK=n). That controller has\n'
+	printf '   a MAC and cannot scan. "driver" above is the check that catches it.\n'
+	printf '   Only level 7 can say a scan happened, and a scan is not a pairing.\n'
+	case "$CTL_STATE$DRV_STATE$HCI_STATE$SVC_STATE" in
+		okokokok) : ;;
+		*) printf '\n   Fix the FIRST non-ok line above: each level depends on the one\n'
+		   printf '   before it. docs/WIRELESS.md has the order and the kill lines.\n' ;;
+	esac
+fi
+
+is_tarkin || exit 3
+[ "$CTL_STATE" = "ok" ] && [ "$DRV_STATE" = "ok" ] && [ "$HCI_STATE" = "ok" ] \
+	&& [ "$SVC_STATE" = "ok" ] && [ "$PWR_STATE" = "ok" ] && exit 0
+exit 1

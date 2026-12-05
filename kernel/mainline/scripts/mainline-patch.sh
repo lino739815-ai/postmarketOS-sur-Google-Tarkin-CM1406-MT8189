@@ -77,6 +77,16 @@ STACK=(
   "series:24-scp-clock"
   "series:75-scp"
   "series:50-vcodec"
+  # Phase 22: the four patches the quigon port actually uses for hardware
+  # decode, imported verbatim. They are local files now rather than the posted
+  # v13 series (which is still under review and cannot be fetched reproducibly),
+  # and they carry two things the posted series does not: the SCP platform data
+  # for MT8189 and the vdec-core clock provider. They apply after the clock
+  # series because three of their files are created by it -- see ORDER.md.
+  "patch:quigon/mainline-mt8189-vcodec.patch"
+  "patch:quigon/mainline-mt8189-vdec-gce-fixes.patch"
+  "patch:quigon/mainline-mt8189-vcodec-wip.patch"
+  "patch:quigon/mainline-mt8189-vdec-working.patch"
   "patch:quigon/mainline-mt8189-display.patch"
   "patch:quigon/mainline-mtk-crtc-route-priv.patch"
   "patch:quigon/mainline-mt8189-rdma-golden.patch"
@@ -133,13 +143,22 @@ cmd_check() {
   done
 
   # 2. hashes match PROVENANCE.txt
-  say "SHA256 of the local patches"
+  #
+  # The hashes are of the VERBATIM reference copies in reference/, never of the
+  # working patches. A working patch may be rebased -- phase 20 corrected two
+  # hunk headers in mainline-mt8189-gpu.patch after finding the file did not
+  # parse -- and pretending a rebased file still has the reference hash either
+  # fails the build for a correct fix or, worse, tempts someone to edit the
+  # recorded hash until it matches. What must always hold is that the ORIGINAL
+  # is what the reference project wrote, and that any divergence is written
+  # down in PROVENANCE.txt (checked by tests/test-phase20.sh).
+  say "SHA256 of the reference copies"
   local prov="$QUIGON/PROVENANCE.txt"
   if [[ -f "$prov" ]]; then
     while read -r pname psha _bytes; do
       [[ -n "${pname:-}" && "$pname" != \#* ]] || continue
-      f="$QUIGON/$pname"
-      [[ -f "$f" ]] || { info "[--] $pname: recorded but missing"; rc=1; continue; }
+      f="$QUIGON/reference/$pname"
+      [[ -f "$f" ]] || { info "[--] $pname: recorded but missing from reference/"; rc=1; continue; }
       local got; got="$(sha256sum "$f" | cut -d' ' -f1)"
       if [[ "$got" == "$psha" ]]; then
         info "[ok] $pname"
@@ -148,6 +167,15 @@ cmd_check() {
         rc=1
       fi
     done <"$prov"
+    # And say, out loud, which working patches are rebased relative to those.
+    local w rebased=""
+    for w in "$QUIGON"/*.patch; do
+      [[ -f "$QUIGON/reference/$(basename "$w")" ]] || continue
+      cmp -s "$w" "$QUIGON/reference/$(basename "$w")" || rebased+=" $(basename "$w")"
+    done
+    if [[ -n "$rebased" ]]; then
+      info "[i]  rebased working patches (see PROVENANCE.txt):$rebased"
+    fi
   else
     info "[--] no PROVENANCE.txt: hashes cannot be verified"
     rc=1

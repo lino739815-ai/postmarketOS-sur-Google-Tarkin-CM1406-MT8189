@@ -65,9 +65,21 @@ find_fw() { # find_fw <relative path> -> prints the path, or nothing
 # name:required:package:why
 #   "required" is yes for the SCP (the decoder cannot bind without it) and no for
 #   the Mali firmware (only needed once panfrost probes, which is a later step).
+# The three MT7925 blobs are optional-on-disk but required-in-practice: the
+# driver loads, and then has no radio. Each name is taken from the macro the
+# driver itself uses, not from a guess --
+#   MT7925_ROM_PATCH   drivers/net/wireless/mediatek/mt76/mt792x.h
+#   MT7925_FIRMWARE_WM drivers/net/wireless/mediatek/mt76/mt792x.h
+#   FIRMWARE_MT7925    drivers/bluetooth/btmtk.h
+# and all three live under mediatek/, which is the linux-firmware-mediatek
+# subpackage in Alpine (main/linux-firmware APKBUILD: _folders contains
+# "mediatek").
 FW_ENTRIES=(
   "mediatek/mt8189/scp.img|yes|linux-firmware-mediatek|the co-processor the video decoder is driven through; without it mtk_scp fails and the decoder defers forever"
   "arm/mali/arch10.8/mali_csffw.bin|no|linux-firmware|panfrost's firmware for the Mali-G57; only read once a mainline kernel with panfrost probes the GPU"
+  "mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin|no|linux-firmware-mediatek|Wi-Fi ROM patch for the MT7925; without it mt7925e fails probe with -ENOENT and there is no wlan0"
+  "mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin|no|linux-firmware-mediatek|Wi-Fi RAM code for the MT7925; without it the PCIe driver cannot bring the firmware up"
+  "mediatek/mt7925/BT_RAM_CODE_MT7925_1_1_hdr.bin|no|linux-firmware-mediatek|Bluetooth RAM code for the MT7925; without it hci0 exists and cannot scan -- the exact false positive phase 24 has to avoid"
 )
 
 missing_required=0

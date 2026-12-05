@@ -32,6 +32,11 @@ GPU_EXPERIMENTAL="${TARKIN_GPU_EXPERIMENTAL:-0}"
 # it cannot do anything on the kernel we boot (the board DT disables the SCP the
 # decoder needs), so installing it by default would be weight with no function.
 HWVIDEO="${TARKIN_HWVIDEO:-0}"
+# The desktop chosen at install time. Empty means "ask"; the default when the
+# question is declined or there is no terminal is KDE Plasma, as specified.
+DESKTOP_CHOICE="${TARKIN_DESKTOP:-}"
+DESKTOP_CHOSEN=""          # resolved in stage 2, after the stick is chosen
+DESKTOP_OK=1               # 0 when the chosen desktop's packages failed to install
 # Reserve a third, empty kernel partition for the EXPERIMENTAL mainline kernel
 # (docs/BOOT-SELECTION.md). Nothing is written into it: it only removes the need
 # to repartition later, which is the risky operation.
@@ -72,6 +77,11 @@ TARKIN_TEST_ALLOW_REGULAR="${TARKIN_TEST_ALLOW_REGULAR:-0}"   # tests: allow a p
 . "$REPO_ROOT/scripts/lib-modules.sh"
 # shellcheck source=../packages/manifest.sh
 . "$REPO_ROOT/packages/manifest.sh"
+# The desktop question and what each answer means. In its own file so that the
+# tests drive the same code the menu uses, including the parts that report a
+# desktop as unable to render.
+# shellcheck source=../scripts/lib-desktop.sh
+. "$REPO_ROOT/scripts/lib-desktop.sh"
 
 CMDLINE="$TARKIN_DEFAULT_CMDLINE"
 
@@ -284,6 +294,11 @@ while [[ $# -gt 0 ]]; do
     --with-pipewire) PIPEWIRE=1; shift ;;
     --experimental-gpu) GPU_EXPERIMENTAL=1; shift ;;
     --hwvideo) HWVIDEO=1; shift ;;
+    --desktop|-d)
+      DESKTOP_CHOICE="${2:?missing value for $1}"
+      desktop_available "$DESKTOP_CHOICE" \
+        || die "--desktop must be one of: ${TARKIN_DESKTOPS[*]} (got '$DESKTOP_CHOICE')"
+      shift 2 ;;
     --kernel-slot)  KERNEL_SLOT=1; shift ;;
     --wifi-ssid|-s) WIFI_SSID="${2:?missing value for $1}"; shift 2 ;;
     --wifi-pass|-w) die "Do not pass Wi-Fi passwords on the command line; the installer prompts for it." ;;
@@ -296,11 +311,17 @@ while [[ $# -gt 0 ]]; do
       cat <<'USAGE'
 Usage: sudo bash install/install-usb.sh [options] [/dev/sdX]
 
-  With no device, the installer lists the disks it can see, says which ones are
-  usable USB sticks and why the others are not, and asks you to confirm the one
-  to erase. It runs every preparation step itself (board, tools, devkeys, the
-  running ChromeOS kernel, the repack) before it touches the stick: you do not
-  need to run preflight-tarkin.sh, extract-kernel.sh or repack-kernel.sh first.
+  This is the whole installer. With no device it lists the disks it can see,
+  says which ones are usable USB sticks and why the others are not, asks you to
+  confirm the one to erase, and then asks which desktop to install. It runs
+  every preparation step itself (board, tools, devkeys, the running ChromeOS
+  kernel, the repack, the rootfs, the packages) before it touches the stick:
+  you do not need to run preflight-tarkin.sh, extract-kernel.sh or
+  repack-kernel.sh first, and there is no second command.
+
+  It never writes to the internal eMMC. Installing there is a separate,
+  optional program it copies onto the stick (/usr/local/sbin/install-emmc.sh)
+  for you to run later, after booting from it.
 
   Naming a device skips the question, never the checks:
       sudo bash install/install-usb.sh /dev/sda
@@ -314,6 +335,11 @@ Options:
   --keymap,  -k <layout>          Keyboard layout of the on-screen terminal (xkb name: fr, us, de, ...). Default: fr
   --network, -n <wpa|nm>          Wi-Fi stack: wpa_supplicant+dhcpcd (default, what the reference project
                                   uses) or NetworkManager (opt-in, unverified on this board)
+  --desktop, -d <name>            kde (default) | gnome | xfce | minimal. Without this flag
+                                  the installer asks, after the stick, and shows what each
+                                  choice can render on THIS kernel. KDE and GNOME are
+                                  GL-only: they install here but cannot draw until a
+                                  kernel with a DRM render node boots (docs/SESSIONS.md).
   --with-pipewire                 install PipeWire for the console session (per-user daemon, optional)
   --hwvideo                       install the hardware-video-decode userspace (GStreamer v4l2codecs,
                                   v4l-utils, ffmpeg). It is opt-in because the ChromeOS kernel we boot
@@ -350,7 +376,13 @@ case "$NET_MODE" in
   *) die "--network must be 'wpa' (wpa_supplicant + dhcpcd) or 'nm' (NetworkManager), not '$NET_MODE'." ;;
 esac
 
-[[ "$EUID" -eq 0 ]]   || die "Run this script as root, in VT2: sudo bash install.sh (or install/install-usb.sh)"
+# Root, or a test pretending to be. TARKIN_ASSUME_ROOT exists so the argument
+# parsing and the platform refusal can be exercised on a machine where root is
+# not available (CI's runners refuse unshare -r). It bypasses THIS gate only:
+# every later check -- the board, the devkeys, the device safety checks -- still
+# runs, and the thing it would then do is write to a block device that a
+# non-root test does not have. It cannot turn a refusal into a write.
+[[ "${TARKIN_ASSUME_ROOT:-0}" == 1 || "$EUID" -eq 0 ]]   || die "Run this script as root, in VT2: sudo bash install.sh (or install/install-usb.sh)"
 
 echo "=== postmarketOS-sur-Google-Tarkin-CM1406 v$TARKIN_VERSION - target: ASUS Chromebook CM1406 (Google Tarkin, MT8189) ==="
 (( DRY_RUN )) && echo "=== DRY RUN: nothing is downloaded, written or changed ==="
@@ -446,12 +478,61 @@ is_device() { tarkin_is_block "$1"; }
 is_device "$DEV" || die "$DEV is not a block device."
 
 # ---------------------------------------------------------------------------
+# Stage 2b - choose the desktop environment
+# ---------------------------------------------------------------------------
+# Asked after the stick and before the confirmation, so the user sees the target
+# and the desktop together in the summary that follows. On --resume the answer
+# from the first run is reused, because the packages already installed are the
+# ones that were chosen then: silently switching would install a second desktop
+# over the first and leave two display managers enabled.
+HAVE_RENDER_NODE="$(render_node_present)"
+if (( RESUMING )) && [[ -n "$(state_get DESKTOP)" ]]; then
+  DESKTOP_CHOSEN="$(state_get DESKTOP)"
+  if [[ -n "$DESKTOP_CHOICE" && "$DESKTOP_CHOICE" != "$DESKTOP_CHOSEN" ]]; then
+    die "--resume: this stick was built with --desktop $DESKTOP_CHOSEN; you asked for $DESKTOP_CHOICE.
+    Add the original choice, or start over with --fresh to change it."
+  fi
+  echo "[i] Resuming with the desktop chosen earlier: $(desktop_label "$DESKTOP_CHOSEN")"
+elif [[ -n "$DESKTOP_CHOICE" ]]; then
+  DESKTOP_CHOSEN="$DESKTOP_CHOICE"
+  echo "[i] Desktop: $(desktop_label "$DESKTOP_CHOSEN") (from the command line)"
+else
+  echo
+  DESKTOP_CHOSEN="$(choose_desktop "$HAVE_RENDER_NODE")" \
+    || die "No desktop was chosen; nothing was written. Re-run and pick 1-${#TARKIN_DESKTOPS[@]}."
+fi
+desktop_available "$DESKTOP_CHOSEN" \
+  || die "internal: '$DESKTOP_CHOSEN' is not a desktop this installer knows"
+
+DESKTOP_DM="$(desktop_dm "$DESKTOP_CHOSEN")"
+DESKTOP_SVC="$(desktop_session_service "$DESKTOP_CHOSEN")"
+DESKTOP_PKGS="$(desktop_packages "$DESKTOP_CHOSEN")"
+DESKTOP_RENDER="$(desktop_render "$DESKTOP_CHOSEN" "$HAVE_RENDER_NODE")"
+# Whether the session can start at all on THIS kernel, as opposed to whether its
+# packages can be installed. The two are different questions and phase 19
+# conflated them: a desktop that installs and cannot present a frame is a black
+# panel. desktop_session_can_start() carries the audit behind that distinction.
+DESKTOP_STARTABLE="$(desktop_session_can_start "$DESKTOP_CHOSEN" "$HAVE_RENDER_NODE")"
+DESKTOP_REASON="$(desktop_render_reason "$DESKTOP_CHOSEN" "$HAVE_RENDER_NODE")"
+state_set DESKTOP "$DESKTOP_CHOSEN"
+
+# ---------------------------------------------------------------------------
 # Stage 3 - the target is decided; report what will happen to it
 # ---------------------------------------------------------------------------
 echo
 echo "Target       : $DEV ($(tarkin_usb_size_h "$(tarkin_disk_row_bytes "$DEV")"), $(tarkin_disk_model "$DEV"))"
 echo "ChromeOS stays: $part_kern is only READ; the internal eMMC is never opened for writing."
 echo "Will be erased: everything on $DEV."
+echo "Desktop      : $(desktop_label "$DESKTOP_CHOSEN")  (renders: $DESKTOP_RENDER)"
+if [[ "$(desktop_needs_render_node "$DESKTOP_CHOSEN")" == 1 && "$HAVE_RENDER_NODE" != 1 ]]; then
+  echo
+  echo "   [!] $(desktop_label "$DESKTOP_CHOSEN") will be INSTALLED but will NOT START."
+  echo "       $DESKTOP_REASON"
+  echo "       What starts instead: the on-screen console on tty1, with rescue"
+  echo "       shells on tty2-tty6. Your packages stay on the disk; once a kernel"
+  echo "       with a render node boots, 'sudo tarkin-desktop --$(printf '%s' "$DESKTOP_CHOSEN")'"
+  echo "       switches to it without reinstalling anything."
+fi
 
 part1="$(tarkin_part "$DEV" 1)"; part2="$(tarkin_part "$DEV" 2)"
 
@@ -1166,6 +1247,7 @@ echo "google-tarkin" > "$MNT/etc/hostname"
 # override with TARKIN_USER=... when running the installer.
 HOME_DIR="/home/$TARKIN_USER"
 cp -R --no-preserve=ownership "$REPO_ROOT/rootfs/." "$MNT/"
+
 # Service files that must know the desktop account carry @TARKIN_USER@; the
 # installer is the only place that knows it. Replace it in every copied file.
 while IFS= read -r f; do
@@ -1182,6 +1264,42 @@ done
 ( cd "$REPO_ROOT/rootfs" && find . -type l ) | while read -r f; do
   chown -h 0:0 "$MNT/$f"
 done
+
+# The eMMC installer, on the stick, where the task says it must be:
+# /usr/local/sbin/install-emmc.sh, run as `sudo install-emmc.sh` after booting
+# from USB. It is copied, never invoked: this installer never writes to the
+# eMMC, and install-emmc.sh's own gates refuse a target that is not internal
+# MMC. It needs the libraries and the recovery helpers next to it, because on
+# the stick there is no repository checkout to source them from.
+echo "== Installing the optional eMMC installer on the stick..."
+mkdir -p "$MNT/usr/local/sbin" "$MNT/usr/local/lib/tarkin" \
+         "$MNT/usr/local/libexec/tarkin/emmc"
+install -m 0755 "$REPO_ROOT/install/install-emmc.sh" \
+  "$MNT/usr/local/sbin/install-emmc.sh" \
+  || die "Could not copy install-emmc.sh onto the stick."
+for lib in lib-tarkin lib-target lib-modules lib-chromeos lib-kernel-recovery; do
+  install -m 0644 "$REPO_ROOT/scripts/$lib.sh" \
+    "$MNT/usr/local/lib/tarkin/$lib.sh" \
+    || die "Could not copy scripts/$lib.sh onto the stick."
+done
+# scripts/vboot/ is where lib-kernel-recovery.sh looks for its verifier: it
+# resolves "<its own directory>/vboot/vboot_kernel.py". The libraries are in
+# /usr/local/lib/tarkin, so the verifier goes UNDER that directory, not next to
+# the installer script. Putting it anywhere else means the verifier is silently
+# not found and tarkin_verify_kernel falls back to futility alone.
+if [[ -d "$REPO_ROOT/scripts/vboot" ]]; then
+  cp -R --no-preserve=ownership "$REPO_ROOT/scripts/vboot" \
+    "$MNT/usr/local/lib/tarkin/" \
+    || die "Could not copy the vboot verifiers onto the stick."
+fi
+# The kernel blob this machine accepted, kept beside the installer: the eMMC
+# install needs a signed payload, and the blob that just booted this stick is
+# the only one known to be accepted by this machine's firmware.
+if [[ -s "$KERNEL_TMP_DIR/kernel.bin" ]]; then
+  install -m 0644 "$KERNEL_TMP_DIR/kernel.bin" \
+    "$MNT/usr/local/libexec/tarkin/emmc/kernel.bin" \
+    || echo "[!] could not keep a copy of the kernel for install-emmc.sh" >&2
+fi
 
 # postmarketOS user: create it if the rootfs does not have it
 USER_UID="$(awk -F: -v u="$TARKIN_USER" '$1 == u { print $3 }' "$MNT/etc/passwd" 2>/dev/null || true)"
@@ -1205,7 +1323,7 @@ USER_UID="${USER_UID:-1000}"; USER_GID="${USER_GID:-1000}"
 echo '%wheel ALL=(ALL:ALL) ALL' > "$MNT/etc/sudoers.d/10-wheel"; chmod 440 "$MNT/etc/sudoers.d/10-wheel"
 
 mkdir -p "$MNT/etc/tarkin"
-printf 'XKB_DEFAULT_LAYOUT=%s\nTARKIN_SESSION=terminal\n' "$KEYMAP" > "$MNT/etc/tarkin/console.env"
+printf 'XKB_DEFAULT_LAYOUT=%s\nTARKIN_SESSION=terminal\nTARKIN_USER=%s\n' "$KEYMAP" "$TARKIN_USER" > "$MNT/etc/tarkin/console.env"
 chmod 644 "$MNT/etc/tarkin/console.env"
 printf '%s\n' "$TARKIN_VERSION" > "$MNT/etc/tarkin/version"
 chmod 644 "$MNT/etc/tarkin/version"
@@ -1367,6 +1485,25 @@ else
       fi
     done
   fi
+  # The chosen desktop. Installed as ONE apk transaction so that the dependency
+  # solver sees the whole set: installing sddm, then plasma-desktop, then
+  # plasma-workspace one at a time can downgrade or split a dependency in
+  # between, and the failure it produces looks like a broken mirror.
+  #
+  # A desktop that fails to install is NOT silently replaced by another one.
+  # The install continues (the base system is already usable and the console
+  # works), the failure is recorded, and the final summary says the chosen
+  # desktop is not there. Replacing XFCE for Plasma would give the user a
+  # machine they did not ask for and no way to tell.
+  if (( PKG_OK )) && [[ -n "$DESKTOP_PKGS" ]]; then
+    echo "   Desktop: $(desktop_label "$DESKTOP_CHOSEN") ($(wc -w <<<"$DESKTOP_PKGS") packages)"
+    # shellcheck disable=SC2086
+    if ! in_chroot apk add --no-cache $DESKTOP_PKGS; then
+      DESKTOP_OK=0
+      echo "[!] The $(desktop_label "$DESKTOP_CHOSEN") packages could not all be installed." >&2
+      echo "    The base system is in place and the console works; the desktop is not." >&2
+    fi
+  fi
   sync
   [[ -x "$MNT/usr/bin/cage" && -x "$MNT/usr/bin/foot" && -x "$MNT/sbin/openrc" ]] || PKG_OK=0
   rm -f "$MNT/etc/resolv.conf"
@@ -1374,6 +1511,8 @@ else
   restore_sysctl
   throttle_writeback
   if (( PKG_OK )); then mark_done packages; fi
+  # Recorded so the summary can distinguish "installed" from "asked for".
+  state_set DESKTOP_OK "${DESKTOP_OK:-1}"
 fi
 
 [[ -x "$MNT/usr/bin/usermod" || -x "$MNT/sbin/adduser" || -x "$MNT/usr/sbin/adduser" ]] \
@@ -1478,11 +1617,101 @@ fi
 # Bluetooth: the hardware is present (MT7925 combo); whether the firmware loads
 # is only knowable on the board, so the service is enabled and tolerated.
 enable_svc bluetooth default
-for svc in seatd tarkin-touchpad tarkin-audio tarkin-audio-jack tarkin-bootcheck tarkin-firstboot tarkin-console; do
+for svc in seatd tarkin-touchpad tarkin-audio tarkin-audio-jack tarkin-bootcheck tarkin-firstboot; do
   enable_svc "$svc" default
 done
+# Exactly one program owns the screen: the chosen desktop's service, or the
+# on-screen console when no desktop was chosen or it could not be installed.
+# tarkin-console is the fallback because it is the only one verified on this
+# board; a machine with no screen owner is a black panel with a working kernel.
+if [[ "$DESKTOP_CHOSEN" != minimal && "${DESKTOP_OK:-1}" == 1 && -n "$DESKTOP_SVC" \
+      && "$DESKTOP_STARTABLE" == 1 ]]; then
+  enable_svc "$DESKTOP_SVC" default
+  rm -f "$MNT"/etc/runlevels/*/tarkin-console 2>/dev/null || true
+elif [[ "$DESKTOP_CHOSEN" == minimal && "${DESKTOP_OK:-1}" == 1 && "$DESKTOP_STARTABLE" == 1 ]]; then
+  enable_svc tarkin-x default
+  rm -f "$MNT"/etc/runlevels/*/tarkin-console 2>/dev/null || true
+else
+  # No desktop can own the screen: the console does. This covers "minimal
+  # chosen but packages failed", "KDE or GNOME chosen and no render node", and
+  # "nothing chosen". The packages, when they installed, are still there.
+  enable_svc tarkin-console default
+fi
 if (( PIPEWIRE )); then
   enable_svc tarkin-audio-tools default
+fi
+# What the desktop services read at boot. Written only when a desktop was
+# actually installed: an /etc/tarkin/desktop naming a display manager that is
+# not there makes tarkin-dm fail at every boot with a message instead of
+# falling back, which is honest but noisy for a machine that asked for XFCE and
+# got nothing.
+# The minimal session has no display manager, so it needs a .xinitrc in the
+# desktop account's home: startx reads it, and without it startx opens an
+# xterm-or-nothing and tarkin-x's own pre-check refuses to start. Written only
+# when that desktop was chosen -- a stray .xinitrc in someone's home on a Plasma
+# install is a trap for the next person.
+if [[ "$DESKTOP_CHOSEN" == minimal && "${DESKTOP_OK:-1}" == 1 ]]; then
+  if [[ -d "$HOME_DIR" ]]; then
+    cat > "$HOME_DIR/.xinitrc" <<'XINITRC'
+#!/bin/sh
+# Written by install/install-usb.sh for the "Minimal" desktop choice.
+# startx runs this. It starts a window manager, a panel and a terminal, in that
+# order, and on exit leaves the console usable again.
+#
+# No compositor: on this board there is no DRM render node, so a compositor
+# would only add a failure mode. xfwm4 without --compositor=on draws through
+# X11, which works here.
+xrdb </dev/null 2>/dev/null || true
+tint2 >/dev/null 2>&1 &
+xfce4-panel >/dev/null 2>&1 &
+xfce4-terminal >/dev/null 2>&1 &
+exec xfwm4
+XINITRC
+    chmod 755 "$HOME_DIR/.xinitrc"
+    chown "$TARKIN_USER:$TARKIN_USER" "$HOME_DIR/.xinitrc" 2>/dev/null || true
+    echo "   Minimal desktop: $HOME_DIR/.xinitrc written (xfwm4 + panel + terminal)"
+  else
+    echo "[!] $HOME_DIR does not exist; the minimal session has no .xinitrc" >&2
+    DESKTOP_OK=0
+  fi
+fi
+
+if [[ "$DESKTOP_CHOSEN" != minimal && "${DESKTOP_OK:-1}" == 1 && -n "$DESKTOP_DM" ]]; then
+  {
+    echo "# Written by install/install-usb.sh. Edited by tarkin-desktop."
+    echo "DESKTOP=$DESKTOP_CHOSEN"
+    echo "DISPLAY_MANAGER=$DESKTOP_DM"
+    echo "SERVICE=$DESKTOP_SVC"
+    # SESSION_STARTS=0 means: this desktop's packages are installed and the
+    # user asked for them, but no service was enabled for it because this
+    # kernel cannot run it. tarkin-desktop reads this and says so.
+    echo "SESSION_STARTS=$DESKTOP_STARTABLE"
+    echo "RENDER_NOTE=$DESKTOP_REASON"
+  } > "$MNT/etc/tarkin/desktop"
+  chmod 644 "$MNT/etc/tarkin/desktop"
+  sed -i "s/^TARKIN_SESSION=.*/TARKIN_SESSION=$DESKTOP_CHOSEN/" "$MNT/etc/tarkin/console.env" 2>/dev/null || true
+  echo "   At next boot: $(desktop_label "$DESKTOP_CHOSEN") via $DESKTOP_DM ($DESKTOP_SVC)"
+fi
+
+# A desktop that cannot start leaves a note the console and the boot check both
+# read, so the reason is on the machine and not only in the installer's output.
+if [[ "$DESKTOP_STARTABLE" != 1 && "${DESKTOP_OK:-1}" == 1 ]]; then
+  mkdir -p "$MNT/var/lib/tarkin"
+  {
+    echo "$(desktop_label "$DESKTOP_CHOSEN") is installed but cannot start on this kernel."
+    echo
+    echo "  $DESKTOP_REASON"
+    echo
+    echo "What to do, from the terminal on the screen:"
+    echo "  sudo tarkin-desktop --xfce     a desktop that can start today"
+    echo "  sudo tarkin-desktop --none     the console only"
+    echo "  then: sudo reboot"
+    echo
+    echo "The $(desktop_label "$DESKTOP_CHOSEN") packages are still installed: this"
+    echo "changed which session starts, not what is on the disk."
+  } > "$MNT/var/lib/tarkin/desktop-cannot-start"
+  chmod 644 "$MNT/var/lib/tarkin/desktop-cannot-start"
+  echo "   At next boot: console only ($DESKTOP_REASON)"
 fi
 enable_svc local default
 for svc in killprocs mount-ro savecache; do enable_svc "$svc" shutdown; done
@@ -1549,9 +1778,20 @@ WARN
 fi
 mark_done complete
 RESUMABLE=0
+# The desktop verdict, stated separately from "the stick is written": those are
+# two different facts and the user needs both.
+DESKTOP_VERDICT="$(desktop_label "$DESKTOP_CHOSEN")"
+if [[ "${DESKTOP_OK:-1}" != 1 ]]; then
+  DESKTOP_VERDICT="$DESKTOP_VERDICT  [NOT INSTALLED: the packages failed; the console works]"
+elif [[ "$DESKTOP_STARTABLE" != 1 ]]; then
+  DESKTOP_VERDICT="$DESKTOP_VERDICT  [installed, but its session cannot start: $DESKTOP_REASON]"
+  DESKTOP_VERDICT="$DESKTOP_VERDICT
+    At boot: the console. Recovery shells: Ctrl+Alt+F2..F6."
+fi
 cat <<EOF
 ==========================================================
 [+] USB written: $DEV   (postmarketOS-sur-Google-Tarkin-CM1406 v$TARKIN_VERSION)
+    Desktop: $DESKTOP_VERDICT
 
 What was verified (and what was not):
   [x] the ChromeOS kernel on this machine was read, byte for byte, and saved

@@ -314,7 +314,22 @@ mainline series, no Panfrost, no SCF clock provider. The mainline picture in §7
 is real and unchanged, but it is the *long-term* path, not the gate on hardware
 video decode.
 
-## 7. The mainline path: three series, and none of them merged
+## 7. The mainline path: three series, none merged -- and phase 22's import
+
+**Phase 22 changed the conclusion of this section.** The three series below are
+still unmerged and still have no stable URL, so the decoder would have stayed
+unreachable indefinitely. It no longer has to: the four patches the reference
+port actually runs are now vendored in this repository, hashed, and placed in the
+stack. Everything in this section about *why upstream has not taken them* is
+still true and still worth knowing; read it as the reason the patches are
+imported rather than fetched.
+
+The four are `mainline-mt8189-vcodec.patch`, `-vdec-gce-fixes`, `-vcodec-wip`
+and `-vdec-working`, at `kernel/mainline/patches/quigon/`, positions 11-14 in
+`ORDER.md`, hashes in `PROVENANCE.txt`. They chain on each other file by file.
+They also carry the MT8189 SCP `of_data` that `series/75-scp` was supposed to
+provide, so the two empty series are now superseded in practice rather than
+merely stuck.
 
 This is where phase 15 was thinnest. It said "two posted series". Reading the
 list properly, and checking torvalds/master directly, there are **three**
@@ -382,6 +397,58 @@ entirely kernel-side:
 None of the three is in this repository's gift. What *is* in its gift — naming
 them, ordering them, and making their absence a testable fact rather than a
 memory — is done.
+
+### What phase 22 does about it
+
+The import makes the decoder *bindable*. It does not make it *sufficient*: the
+stack stops at the driver, and the parts that are still missing are listed in
+`docs/PHASE22-REPORT.md` rather than papered over. The two that matter:
+
+* **No `larb4`, no GCE node, no `vdec_core_clk` node in our DTS yet.** They are
+  in `ORDER.md` rows 20 (SMI) and 11 (vdec clock), and the decoder node that
+  would consume them is deliberately *not* written into `mt8189-tarkin.dts` —
+  a node pointing at a label that does not exist does not compile, and a node
+  pointing at a larb that is not defined does not probe. The SCP node *is*
+  written, because every one of its dependencies exists.
+* **`mediatek,mt8189-memory-port.h` is not in this tree.** The decoder's
+  `iommus` are M4U_L4 port numbers and they come from `series/70-smi`. The DTS
+  includes that header, so the tree does not compile until row 20 is applied.
+  That is intentional and is stated in the DTS comment, not discovered at build
+  time.
+
+### The capability ceiling, which is not a bug
+
+Whatever the driver advertises, three limits stack and each one alone produces a
+silent software fallback:
+
+1. **Pure single core.** MT8189's decoder is `MTK_VDEC_PURE_SINGLE_CORE`; the
+   HEVC and AV1 backends only implement the LAT+core flow. The imported patch
+   clears those capability bits. That is correct, not a regression: addressing
+   them anyway crashes the SCP firmware (below).
+2. **CAPTURE is MM21 and nothing else.** MM21 is MediaTek's 8-bit block-tiled
+   NV12. There is no MDP node in this SoC's mainline tree to convert it, so
+   userspace must detile on the CPU. Stock libva has no V4L2-stateless driver at
+   all; `libva-v4l2_request` does, but as packaged it does not know MM21.
+3. **MM21 here is 8-bit.** VP9 Profile 2 is 10-bit and is refused at CAPTURE
+   format negotiation. YouTube serves Profile 2 for many sources, so "VP9
+   hardware decode" is true for Profile 0 and false for Profile 2.
+
+So the honest statement is **H.264 8-bit and VP9 Profile 0 decode in hardware;
+HEVC, AV1 and 10-bit VP9 decode in software.** `tarkin-video-capabilities`
+reports exactly this per machine and distinguishes "advertised" from "possible".
+
+**HEVC must stay unadvertised, and this is not caution.** On the reference
+port, HEVC fails at OUTPUT `CREATE_BUFS` with `EINVAL` and then crashes the SCP
+firmware; the watchdog restarts it, `ap_inst_addr` is left `NULL`, and *every*
+subsequent decode times out until the machine reboots. That is a whole-system
+failure caused by offering a codec we cannot serve.
+
+Two more measured hazards from the same port, both of which look like a broken
+decoder rather than a tooling bug: GStreamer's `v4l2sl*dec` elements decode but
+read back zeros past the first 4 KiB page (an mmap-of-exported-dmabuf bug on
+this kernel), and unbinding/rebinding `mtk-vcodec-dec` while `/dev/video5` is
+held wedges the machine. Neither is ours to fix here; both are written down so
+they are not re-diagnosed from scratch.
 
 ## 8. What was changed in this phase
 

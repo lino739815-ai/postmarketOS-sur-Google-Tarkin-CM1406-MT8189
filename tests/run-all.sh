@@ -44,6 +44,13 @@ SUITES=(
   "phase16:test-phase16.sh"
   "vendor-gpu:test-vendor-gpu.sh"
   "phase18:test-phase18.sh"
+  "phase19:test-phase19.sh"
+  "phase19.1:test-phase19-1.sh"
+  "phase20:test-phase20.sh"
+  "phase21:test-phase21.sh"
+  "phase22:test-phase22.sh"
+  "phase23:test-phase23.sh"
+  "phase24:test-phase24.sh"
   "audio:test-audio.sh"
   "network:test-network.sh"
   "kernel:test-kernel.sh"
@@ -74,6 +81,27 @@ selected() {
   return 1
 }
 
+# A suite that hangs must fail, not outlive the job.
+#
+# Every suite is run through a command substitution, which blocks until the
+# child's stdout closes -- so a suite that stops making progress blocks run-all
+# forever, and CI's own job timeout kills the run with no diagnosis at all.
+# That is exactly what happened on the phase 19 push: the job sat for 25 minutes
+# and was cancelled, with the log unreachable, which says nothing about which
+# suite was stuck.
+#
+# The bound is generous: the slowest suite observed here takes ~20 s, and CI is
+# slower than this sandbox. Anything past TARKIN_SUITE_TIMEOUT (default 600 s)
+# is a hang, and a hang is reported as a failure naming the suite that hung.
+# timeout(1) is coreutils; if it is absent the suite runs unbounded, as before,
+# rather than the whole harness refusing to work.
+TARKIN_SUITE_TIMEOUT="${TARKIN_SUITE_TIMEOUT:-600}"
+RUNNER=()
+if command -v timeout >/dev/null 2>&1; then
+  RUNNER=(timeout --signal=TERM --kill-after=20 "$TARKIN_SUITE_TIMEOUT")
+  export TARKIN_SUITE_TIMEOUT
+fi
+
 failed=()
 ran=0
 for entry in "${SUITES[@]}"; do
@@ -84,16 +112,28 @@ for entry in "${SUITES[@]}"; do
     echo "[-] missing suite $file"; failed+=("$name"); continue
   fi
   ran=$((ran + 1))
+  # Time each suite. CI has a hard job budget, and a run that dies of it says
+  # nothing about which suite grew -- that cost a debugging round in phase 20,
+  # where the answer was visible in this sandbox in 90 seconds. A one-line
+  # duration per suite makes the next such run self-diagnosing. printf's %(%s)T
+  # is bash 4.2+, absent on macOS's /bin/bash 3.2, so seconds come from SECONDS
+  # arithmetic instead.
+  started=$SECONDS
   if (( VERBOSE )); then
     echo "########## $name"
     # Captured so a failure can be bracketed and re-printed, exactly as the
     # compact path does. Without this, a verbose CI run has no markers for the
     # failing suite -- and a reader who cannot fetch the job log then has
     # nothing to annotate.
-    out="$(bash "$file" 2>&1)"; rc=$?
+    out="$("${RUNNER[@]}" bash "$file" 2>&1)"; rc=$?
     printf '%s\n' "$out"
     case $rc in
       0) : ;;
+      124|137)
+        failed+=("$name")
+        echo "----- $name: HUNG (no output for ${TARKIN_SUITE_TIMEOUT}s, killed) -----"
+        echo "FAILURE|$name|the suite stopped making progress for ${TARKIN_SUITE_TIMEOUT}s and was killed"
+        ;;
       77) SKIPPED+=("$name") ;;
       *)
         failed+=("$name")
@@ -103,12 +143,17 @@ for entry in "${SUITES[@]}"; do
         ;;
     esac
   else
-    out="$(bash "$file" 2>&1)"
+    out="$("${RUNNER[@]}" bash "$file" 2>&1)"
     rc=$?
     # print the per-test lines but keep it compact
     printf '%s\n' "$out" | sed -n '/^  /p;/^== [0-9]/p'
     case $rc in
       0) : ;;
+      124|137)
+        failed+=("$name")
+        echo "----- $name: HUNG (no output for ${TARKIN_SUITE_TIMEOUT}s, killed) -----"
+        echo "FAILURE|$name|the suite stopped making progress for ${TARKIN_SUITE_TIMEOUT}s and was killed"
+        ;;
       # 77: the machine cannot host the suite (no root, no loop devices, no
       # partition table tool). Reported as skipped, never as passed.
       77) SKIPPED+=("$name") ;;
@@ -123,6 +168,7 @@ for entry in "${SUITES[@]}"; do
         ;;
     esac
   fi
+  printf '== %-24s %3ds\n' "$name" "$((SECONDS - started))"
   echo
 done
 

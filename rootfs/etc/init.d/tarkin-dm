@@ -1,0 +1,118 @@
+#!/sbin/openrc-run
+# Display manager for the desktop chosen at install time (sddm, gdm or lightdm).
+#
+# WHY THIS EXISTS INSTEAD OF `rc-update add sddm default`
+#   The installer offers four desktops and knows which one was chosen, but the
+#   service files those desktops bring are named after their display manager.
+#   Enabling whichever one happened to be installed would mean the installer
+#   can no longer say what starts at boot, and a later install of a different
+#   desktop would leave two of them enabled. Here there is exactly one service
+#   name, /etc/tarkin/desktop names the program, and tarkin-console refuses to
+#   start when this one is enabled (see /etc/init.d/tarkin-console).
+#
+# /etc/tarkin/desktop is written by the installer and removed by
+# `tarkin-desktop --none`. Without it this service starts nothing.
+# can_render: the one question, asked the same way everywhere.
+#
+# Uses the shared checker when it is installed. If it is not, the SAME rule is
+# applied inline rather than skipped: a "check" that silently passes when its
+# tool is missing is worse than no check, because it reads like a green light.
+can_render() {
+	for f in "$(command -v tarkin-render-check 2>/dev/null)" \
+	         /usr/local/libexec/tarkin/tarkin-render-check; do
+		[ -n "$f" ] && [ -x "$f" ] && { "$f" >/dev/null 2>&1; return $?; }
+	done
+	set -- /dev/dri/renderD*
+	[ -e "$1" ]
+}
+
+description="Tarkin desktop session (display manager chosen at install time)"
+pidfile="/run/${RC_SVCNAME}.pid"
+command_background="yes"
+respawn_delay=10
+
+# WHY respawn_max IS NOT 0
+#   It was 0, which in OpenRC means "respawn for ever". On this board a Plasma
+#   or GNOME session with no DRM render node cannot attach a renderer: sddm or
+#   gdm starts, fails, is restarted ten seconds later, for ever. That is a
+#   machine that looks dead, fills its log, and gives no way in from the panel.
+#   Five attempts is enough to ride out a slow DRM probe, and few enough that a
+#   compositor that cannot work stops trying and leaves a readable failure.
+respawn_max=5
+output_log="/var/log/tarkin-dm.log"
+error_log="/var/log/tarkin-dm.log"
+
+depend() {
+	need seatd
+	after seatd dbus elogind modules udev-settle sysfs
+	before local
+}
+
+start_pre() {
+	checkpath --file --mode 0644 /var/log/tarkin-dm.log
+
+	if [ ! -r /etc/tarkin/desktop ]; then
+		eerror "no desktop is configured (/etc/tarkin/desktop is missing)."
+		eerror "Re-run the installer, or fall back to the console with:"
+		eerror "  sudo tarkin-desktop --none"
+		return 1
+	fi
+
+	# The desktop must be readable from here: this is the same string the
+	# installer chose, and an unknown one is a broken install, not a default.
+	DM="$(sed -n 's/^DISPLAY_MANAGER=//p' /etc/tarkin/desktop | tail -1)"
+	case "$DM" in
+		sddm|gdm|lightdm) ;;
+		*)
+			eerror "unrecognised DISPLAY_MANAGER '${DM}' in /etc/tarkin/desktop"
+			return 1 ;;
+	esac
+
+	command="/usr/sbin/${DM}"
+	[ -x "$command" ] || command="/usr/bin/${DM}"
+	if [ ! -x "$command" ]; then
+		eerror "${DM} is not installed, but /etc/tarkin/desktop asks for it."
+		eerror "The install is incomplete:  sudo apk add ${DM}"
+		return 1
+	fi
+
+	# Does this desktop have any path to the screen on THIS kernel?
+	#
+	# KWin 6 has no CPU compositor (QPainterCompositing is an empty branch in
+	# Compositor::createRenderer) and mutter requires EGL_KHR_platform_gbm,
+	# which llvmpipe does not provide. Without a render node those desktops
+	# cannot present a frame, so starting them is a guaranteed respawn loop.
+	# Refusing here, once, with a reason, is the difference between a broken
+	# desktop and a console that says why.
+	DESKTOP="$(sed -n 's/^DESKTOP=//p' /etc/tarkin/desktop | tail -1)"
+	case "$DESKTOP" in
+		kde|gnome)
+			if true; then
+				if ! can_render; then
+					eerror "$DESKTOP cannot start on this kernel: no DRM render node."
+					eerror "no /dev/dri/renderD* and no software compositor for it"
+					eerror "The console is available: log in on tty2-tty6, or run"
+					eerror "  sudo tarkin-desktop --none   then reboot for the console."
+					# Recorded once, so the first-boot report can say it without
+					# having to parse the service log.
+					: > /var/lib/tarkin/desktop-cannot-start
+					return 1
+				fi
+			fi ;;
+	esac
+
+	# A DRM card is needed for a display manager to put anything on the panel.
+	# Waiting here rather than failing gives the driver time to probe; a card
+	# that never appears is reported by the service, not hidden.
+	i=0
+	while [ ! -e /dev/dri/card0 ] && [ "$i" -lt 30 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	if [ ! -e /dev/dri/card0 ]; then
+		eerror "no /dev/dri/card0 after 30s: nothing can be drawn on the panel."
+		eerror "The system still boots; there are rescue shells on tty2-tty6."
+		return 1
+	fi
+	return 0
+}

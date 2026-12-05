@@ -2,7 +2,7 @@ diff --git a/drivers/clk/mediatek/Kconfig b/drivers/clk/mediatek/Kconfig
 index 244251ae1..87e622270 100644
 --- a/drivers/clk/mediatek/Kconfig
 +++ b/drivers/clk/mediatek/Kconfig
-@@ -883,6 +883,12 @@ config COMMON_CLK_MT8189_IIC
+@@ -883,6 +883,17 @@ config COMMON_CLK_MT8189_IIC
  	  the MT8189 chipset, improving the overall performance and power
  	  efficiency of the device.
  
@@ -95,14 +95,50 @@ diff --git a/drivers/gpu/drm/panfrost/panfrost_drv.c b/drivers/gpu/drm/panfrost/
 index 70c05210e..5a44b7ca0 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_drv.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_drv.c
-@@ -1177,6 +1177,7 @@ static const struct of_device_id dt_match[] = {
+@@ -1153,6 +1153,23 @@ static const struct panfrost_compatible mediatek_mt8370_data = {
+ 	.gpu_quirks = BIT(GPU_QUIRK_FORCE_AARCH64_PGTABLE),
+ };
+ 
++/*
++ * MT8189 integrates the same Mali-G57 (Valhall-JM) as MT8188 and MT8370, with
++ * the same two MFG power domains exposed as "core0"/"core1", so the platform
++ * data is the same set of fields. It is spelled out rather than aliased to
++ * mediatek_mt8370_data because the two SoCs are not compatible: their MMU and
++ * clock plumbing differ, and a later fix to one must not silently retarget
++ * the other.
++ */
++static const struct panfrost_compatible mediatek_mt8189_data = {
++	.num_supplies = ARRAY_SIZE(default_supplies) - 1,
++	.supply_names = default_supplies,
++	.num_pm_domains = 2,
++	.pm_domain_names = mediatek_pm_domains,
++	.pm_features = BIT(GPU_PM_CLK_DIS) | BIT(GPU_PM_VREG_OFF),
++	.gpu_quirks = BIT(GPU_QUIRK_FORCE_AARCH64_PGTABLE),
++};
++
+ static const struct of_device_id dt_match[] = {
+ 	/* Set first to probe before the generic compatibles */
+ 	{ .compatible = "amlogic,meson-gxm-mali",
+@@ -1177,6 +1192,7 @@ static const struct of_device_id dt_match[] = {
  	{ .compatible = "mediatek,mt8186-mali", .data = &mediatek_mt8186_data },
  	{ .compatible = "mediatek,mt8188-mali", .data = &mediatek_mt8188_data },
  	{ .compatible = "mediatek,mt8192-mali", .data = &mediatek_mt8192_data },
-+	{ .compatible = "mediatek,mt8189-mali", .data = &mediatek_mt8370_data },
++	{ .compatible = "mediatek,mt8189-mali", .data = &mediatek_mt8189_data },
  	{ .compatible = "mediatek,mt8370-mali", .data = &mediatek_mt8370_data },
  	{ .compatible = "allwinner,sun50i-h616-mali", .data = &default_pm_rt_data },
  	{}
+diff --git a/Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml b/Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml
+index 9db9f84ad..c4b0e7f21 100644
+--- a/Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml
++++ b/Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml
+@@ -45,6 +45,7 @@
+               - allwinner,sun55i-a523-mali
+               - mediatek,mt8188-mali
+               - mediatek,mt8192-mali
++              - mediatek,mt8189-mali
+               - mediatek,mt8370-mali
+           - const: arm,mali-valhall-jm # Mali Valhall GPU model/revision is fully discoverable
+ 
 diff --git a/include/dt-bindings/clock/mediatek,mt8189-clk.h b/include/dt-bindings/clock/mediatek,mt8189-clk.h
 index ca433f969..fe37441e9 100644
 --- a/include/dt-bindings/clock/mediatek,mt8189-clk.h

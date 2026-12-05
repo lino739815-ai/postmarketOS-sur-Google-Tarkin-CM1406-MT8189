@@ -41,13 +41,33 @@ libinput
 brightnessctl
 "
 
-# Wi-Fi (MT7925) and Bluetooth
+# Wi-Fi (MediaTek MT7925, PCIe 14c3:7925) and Bluetooth (MT7925, USB
+# 13d3:3602) -- docs/WIRELESS.md has the evidence.
+#
+# What is NOT here and why:
+#   linux-firmware-mediatek  supplies mediatek/mt7925/*.bin. The firmware is
+#                            redistributable (linux-firmware has a licence for
+#                            it) but it is not a *userspace* dependency: the
+#                            kernel loads it, and installing it through the
+#                            firmware channel keeps one source of truth. See
+#                            kernel/mainline/scripts/mainline-firmware.sh and
+#                            `tarkin-firmware`.
+#   bluez-openrc             IS here: bluez alone ships no /etc/init.d/bluetooth
+#                            (checked in Alpine main/bluez APKBUILD, where the
+#                            initd is in the -openrc subpackage). Without it the
+#                            installer's `enable_svc bluetooth default` finds no
+#                            service and Bluetooth never starts, while `bluez`
+#                            installs cleanly -- a silent hole.
+#   pciutils/usbutils        are what the two doctors use to name the part
+#                            (lspci -nn / lsusb). They are already in
+#                            TARKIN_PKGS_TOOLS, so they are not repeated here.
 TARKIN_PKGS_NETWORK="
 wpa_supplicant
 dhcpcd
 iw
 wireless-regdb
 bluez
+bluez-openrc
 bluez-deprecated
 "
 
@@ -168,6 +188,11 @@ mesa-gbm
 mesa-utils
 "
 
+# The "minimal" choice reuses the old TARKIN_PKGS_DESKTOP_MINIMAL list, which was
+# never exercised: it had no display manager (correct) but also no way to start
+# an X session in the configured account (xinit as root is not a desktop). The
+# .xinitrc and the `startx -- vt1` invocation that make it work are written by
+# install/install-usb.sh; xinit and xorg-server are what they call.
 TARKIN_PKGS_DESKTOP_MINIMAL="
 xfwm4
 xfce4-terminal
@@ -176,8 +201,72 @@ thunar
 tint2
 xterm
 xinit
+xorg-server
+xf86-input-libinput
+elogind
+font-noto
 "
 
+# The four desktop choices offered by install/install-usb.sh, one variable each so
+# the installer can never install a mixture and a test can assert on the set.
+# Every name below was checked against aports: all four exist in community with
+# arch="all !armhf", so aarch64 builds are published. Versions at the time of
+# writing: plasma-desktop 6.8.4, sddm 0.21.0, gnome-shell 51.2, gdm 48.0,
+# xfce4 4.20, lightdm 1.33.0.
+#
+# Plasma and GNOME are GL-only: KWin and mutter have no usable software
+# fallback, so on this board (no DRM render node on the ChromeOS kernel) they
+# install but cannot draw. That is reported, never hidden.
+TARKIN_PKGS_DESKTOP_KDE="
+plasma-desktop
+plasma-workspace
+plasma-systemmonitor
+plasma-nm
+plasma-pa
+kde-gtk-config
+breeze
+sddm
+sddm-kcm
+konsole
+dolphin
+kwallet
+xorg-server
+xf86-input-libinput
+elogind
+polkit
+font-noto
+"
+TARKIN_PKGS_DESKTOP_GNOME="
+gnome-shell
+gnome-session
+gnome-control-center
+gnome-terminal
+nautilus
+gnome-tweaks
+gdm
+xorg-server
+xf86-input-libinput
+elogind
+polkit
+font-noto
+"
+TARKIN_PKGS_DESKTOP_XFCE_FULL="
+xfce4
+xfce4-terminal
+xfce4-session
+xfce4-panel
+thunar
+thunar-volman
+xfce4-pulseaudio-plugin
+network-manager-applet
+lightdm
+lightdm-gtk-greeter
+xorg-server
+xf86-input-libinput
+elogind
+polkit
+font-noto
+"
 TARKIN_PKGS_DESKTOP_FULL="
 plasma-desktop
 gnome-shell
@@ -228,16 +317,46 @@ gstreamer-tools
 v4l-utils
 ffmpeg
 linux-firmware-mediatek
+libva
+libva-utils
 "
+# libva/libva-utils are VANILLA libva and vainfo. They are here because they are
+# what proves the VA-API stack is installed and what names the driver that is
+# actually loaded; they are NOT enough to decode on this SoC, because stock
+# libva ships no driver for a V4L2 stateless decoder.
+#
+# The driver that does exist is `libva-v4l2_request` (sofus13), the only VA-API
+# backend that drives the kernel's V4L2 stateless decoder. Alpine packages it as
+# libva-v4l2_request in testing/, arch="aarch64" -- it is genuinely available for
+# this board. It is installed by the opt-in step below, NOT by this list, because
+# (a) it lives in testing/ and the base lists stay on stable repos, and (b) it
+# cannot decode MM21 without the tiled-format patch this project ships.
+TARKIN_PKGS_HWVIDEO_VAAPI_V4L2_REQUEST="
+libva-v4l2_request
+"
+
+# Where the patched backend is installed. Deliberately NOT /usr/lib/dri: this
+# project never overwrites a system Mesa or libva file (phase 16 rule, enforced
+# by tests/test-video.sh and test-phase22.sh). LIBVA_DRIVERS_PATH points here.
+TARKIN_VAAPI_DRIVERS_PATH="/opt/tarkin-va/dri"
 
 # Experimental GPU path: panfrost's *Vulkan* driver exists in Mesa for aarch64 in
 # Alpine (subpackage mesa-vulkan-panfrost), so Vulkan can be attempted without
 # any blob. It is NOT installed by default: without a render node it only adds
 # weight, and docs/GRAPHICS.md refuses to present it as working before it is
 # proven on the board.
+#
+# vulkan-tools is what provides `vulkaninfo`, and it is the only package that
+# does: tarkin-gpu-check used to tell the user to install mesa-utils for it,
+# which would never have produced the binary. Checking the aports tree, the
+# mesa-demos `_utils` subpackage ships eglinfo/es2_info/glxinfo and nothing
+# Vulkan, while main/vulkan-tools ships vulkaninfo. Without this package the
+# Vulkan branch of tarkin-gpu-check reports "ICD present, vulkaninfo not
+# installed" forever, i.e. PanVK could never be measured on the machine.
 TARKIN_PKGS_GPU_EXPERIMENTAL="
 mesa-vulkan-panfrost
 vulkan-loader
+vulkan-tools
 mesa-utils
 gcc
 musl-dev
@@ -270,6 +389,8 @@ networkmanager-cli
 # Names that are *subpackages* of another APKBUILD (checked by
 # tests/check-packages.sh): name parent-apkbuild-path
 TARKIN_SUBPACKAGE_PARENTS="
+bluez-openrc:main/bluez
+bluez-deprecated:main/bluez
 ca-certificates-bundle:main/ca-certificates
 foot-extra-terminfo:community/foot
 mesa-egl:main/mesa
@@ -283,4 +404,15 @@ networkmanager-cli:community/networkmanager
 pipewire-alsa:community/pipewire
 pipewire-tools:community/pipewire
 e2fsprogs-extra:main/e2fsprogs
+# Phase 21: the experimental GPU list was never validated online, and three of
+# its names are subpackages, not packages. All three are real:
+#   mesa-utils  = community/mesa-demos, subpackages="mesa-utils:_utils" (eglinfo,
+#                 es2_info, glxinfo)
+#   musl-dev    = main/musl; it is the *pkgname* itself under BOOTSTRAP=nocc and
+#                 a -dev subpackage otherwise, which is why it is listed as the
+#                 subpackage of main/musl rather than as a package of its own
+#   libdrm-dev  = main/libdrm, which lists its -dev and -tests subpackages
+mesa-utils:community/mesa-demos
+musl-dev:main/musl
+libdrm-dev:main/libdrm
 "

@@ -101,6 +101,21 @@ else
 fi
 if [ -d /usr/lib/dri ]; then
 	printf '   DRI drivers: %s\n' "$(ls /usr/lib/dri 2>/dev/null | tr '\n' ' ')"
+	# "a render node exists" and "Mesa can drive THIS GPU" are different claims.
+	# Mesa picks its driver by PCI/USB ID or by the DT compatible, and on ARM the
+	# match is the compatible string. If panfrost_dri.so is missing the GPU is
+	# driven by nothing and Mesa silently falls back to llvmpipe.
+	if [ -e /usr/lib/dri/panfrost_dri.so ]; then
+		echo "   panfrost_dri.so: present (Mesa's gallium driver for Mali Midgard/Bifrost/Valhall)"
+	else
+		echo "   panfrost_dri.so: MISSING - this Mesa cannot drive a Mali GPU."
+		echo "     apk add mesa-dri-gallium (it ships the gallium megadriver for aarch64)."
+	fi
+fi
+if [ -e /usr/lib/libgbm.so.1 ] || [ -e /usr/lib/libgbm.so ]; then
+	echo "   Mesa GBM: installed (Wayland compositors and kms_swrast need it)"
+else
+	echo "   Mesa GBM: not installed (apk add mesa-gbm); Wayland sessions cannot start"
 fi
 
 echo
@@ -141,7 +156,7 @@ if [ -d /usr/share/vulkan/icd.d ]; then
 			vulkaninfo --summary 2>/dev/null | sed -n '/deviceName/,+2p' | head -6 | sed 's/^/   /' \
 				|| echo "   vulkaninfo found no device (expected without a render node)."
 		else
-			echo "   (vulkaninfo not installed; apk add mesa-utils for it)"
+			echo "   (vulkaninfo not installed; it is in the vulkan-tools package)"
 		fi
 	fi
 else

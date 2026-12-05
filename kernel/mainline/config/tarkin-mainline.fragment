@@ -69,17 +69,62 @@ CONFIG_EXT4_FS=y
 CONFIG_DEVTMPFS=y
 CONFIG_DEVTMPFS_MOUNT=y
 
-# --- network: MT7925 on PCIe -------------------------------------------------
+# --- wireless: one MT7925 combo module ---------------------------------------
+# Wi-Fi is 14c3:7925 on PCIe; Bluetooth is 13d3:3602 on USB. They are one part
+# with two hosts and two kill lines (WIFI_KILL_1V8_L GPIO146, BT_KILL_1V8_L
+# GPIO145), so both halves are enabled together or neither works.
+#
+# Phase 24 verified each of these against upstream source rather than carrying
+# them over: mt7925/pci.c for the PCI ID, mt792x.h for the firmware names,
+# btusb_main.c for the USB ID, btmtk.h for the BT firmware name.
 CONFIG_PCI=y
 CONFIG_PCIE_MEDIATEK_GEN3=y
 CONFIG_PHY_MTK_XSPHY=y
+# WiFi: the mt76 core plus the 7925 variant. CFG80211/MAC80211 are its parents;
+# a missing parent drops the driver from the build silently.
 CONFIG_CFG80211=m
 CONFIG_MAC80211=m
-CONFIG_MT7921E=m
+CONFIG_MT76_CORE=m
+CONFIG_MT76_USB=m
+CONFIG_MT76_SDIO=m
+CONFIG_MT7925_COMMON=m
 CONFIG_MT7925E=m
+# The regulatory database decides which channels the card may use. Without it
+# the world domain is used and 5 GHz stays mostly unavailable, which reads as
+# "Wi-Fi is slow/limited" rather than "a package is missing".
+CONFIG_CFG80211_CRDA_SUPPORT=y
+# Bluetooth over USB. BT_HCIBTUSB_MTK is the load-bearing line: it DEFAULTS TO
+# n, and without it btusb enumerates the controller, reports a MAC, and then
+# never downloads BT_RAM_CODE_MT7925_1_1_hdr.bin -- so hci0 exists and cannot
+# scan. That is exactly the false-positive this phase has to avoid.
 CONFIG_BT=m
 CONFIG_BT_HCIBTUSB=m
 CONFIG_BT_HCIBTUSB_MTK=y
+# Autosuspend on a MediaTek combo part is a known source of "controller
+# disappears after idle" reports, and the upstream default is n. It is stated
+# as n rather than left out so a later defconfig change cannot switch it on.
+# CONFIG_BT_HCIBTUSB_AUTOSUSPEND is not set
+CONFIG_BT_LE=y
+# BT_BREDR gates RFCOMM and BNEP (both `depends on BT_BREDR`). It is
+# `default y`, but an EXPERT build flips that, and the failure mode is silent:
+# the two symbols below stay "set" and are simply dropped.
+CONFIG_BT_BREDR=y
+CONFIG_BT_RFCOMM=m
+CONFIG_BT_RFCOMM_TTY=y
+CONFIG_BT_BNEP=m
+# HIDP needs the HID bus (`depends on BT && BT_BREDR && HID`).
+CONFIG_HID=y
+CONFIG_BT_HIDP=m
+CONFIG_BT_HCIVHCI=m
+# rfkill is what the EC's kill lines are surfaced through, and what the doctor
+# reads to tell "soft-blocked" from "no hardware".
+CONFIG_RFKILL=y
+# RFKILL_INPUT is `default y if !EXPERT`, so it is normally implied -- but its
+# other dependency is INPUT = y, and a build with INPUT=n silently drops the
+# rfkill input device while leaving the symbol "set". INPUT=y is the parent, so
+# it is stated rather than assumed.
+CONFIG_INPUT=y
+CONFIG_RFKILL_INPUT=y
 
 # --- display (stage 3) -------------------------------------------------------
 CONFIG_DRM=y
@@ -96,9 +141,47 @@ CONFIG_BACKLIGHT_PWM=y
 # --- GPU (stage 4) -----------------------------------------------------------
 # Panfrost speaks the DRM render-node ABI; this is the whole point of leaving
 # the ChromeOS kernel, which only exposes kbase (/dev/mali0).
+#
+# DRM_PANFROST selects DRM_SCHED, IOMMU_SUPPORT, IOMMU_IO_PGTABLE_LPAE,
+# DRM_GEM_SHMEM_HELPER, PM_DEVFREQ, DEVFREQ_GOV_SIMPLE_ONDEMAND and
+# WANT_DEV_COREDUMP by itself, so they are not repeated here. What it does NOT
+# select is what the device tree node needs to be usable, and each of those is
+# a silent no-op when missing:
+#
+#   * The "operating-points-v2" table is parsed by PM_OPP, which PM_DEVFREQ
+#     selects. It is stated below anyway: if it were ever off, panfrost would
+#     skip its own regulator handling ("OPP will handle regulators"), devfreq
+#     would find no table, and the GPU would run at whatever rate the
+#     bootloader left, with no DVFS and no throttling.
+#   * DEVFREQ_THERMAL (defined in drivers/thermal/Kconfig) is what makes the
+#     GPU a thermal cooling device. The DT node has "#cooling-cells = <2>";
+#     without this symbol the thermal zone's cooling-device phandle resolves to
+#     nothing and throttling is a silent no-op.
+#   * The MT6359 PMIC is the only regulator provider on this board, and
+#     "mali-supply" (buck_vgpu) plus the GPU SRAM rail live in it. A board with
+#     no MT6359 driver has no GPU regulator at all; the OPP table's voltages
+#     then cannot be applied and panfrost's devfreq reports -ENODEV.
+#   * The two "core0"/"core1" domains are NOT registered by MTK_MFG_PM_DOMAIN
+#     (the separate mfgcfg/mailbox driver used by mt8195). On MT8189 the MFG
+#     hierarchy -- mfg0 > mfg1 > {mfg2, mfg3} -- is described under "&spm" and
+#     registered by MTK_SCPSYS_PM_DOMAINS from mtk-pm-domains.c, which carries
+#     mt8189_scpsys_data and the MT8189_POWER_DOMAIN_MFG0..MFG3 entries. With
+#     that symbol off, the GPU node's phandles do not resolve, panfrost's
+#     of_count_phandle_with_args() returns 0, and probe stops with
+#     "Incorrect number of power domains: 0 provided, 2 needed".
+#
+# DEVFREQ_THERMAL, PM_OPP and REGULATOR_MT6359 are already =y in arm64
+# defconfig, and MTK_SCPSYS/MTK_SCPSYS_PM_DOMAINS are set above. They are
+# stated here too so this fragment spells out the whole GPU contract and a
+# later defconfig change cannot silently disable the GPU.
 CONFIG_DRM_PANFROST=y
+CONFIG_PM_OPP=y
 CONFIG_PM_DEVFREQ=y
 CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND=y
+CONFIG_DEVFREQ_THERMAL=y
+CONFIG_REGULATOR=y
+CONFIG_REGULATOR_MT6359=y
+CONFIG_MTK_SCPSYS_PM_DOMAINS=y
 
 # --- input, EC, battery (stage 5) -------------------------------------------
 CONFIG_CROS_EC=y
@@ -159,6 +242,12 @@ CONFIG_V4L2_VP9=y
 CONFIG_VIDEO_MEDIATEK_VCODEC=y
 CONFIG_VIDEO_MEDIATEK_VCODEC_SCP=y
 CONFIG_VIDEO_MEDIATEK_MDP=y
+# Phase 22: the vdec-core clock provider. It is NOT upstream: the four video
+# patches add it (mainline-mt8189-vcodec.patch creates clk-mt8189-vcodec.c and
+# its Kconfig entry). The decoder node's "vdec-soc-vdec"/"vdec" clocks and the
+# larb4 "smi" clock come from it, so without this line the decoder cannot get
+# its clocks and larb4 fails to probe.
+CONFIG_COMMON_CLK_MT8189_VCODEC=y
 # The co-processor. MTK_SCP compiles the rproc and the SCP IPI mailbox; MTK_SCP
 # alone is not enough on this SoC, because its SCP has two clusters and a
 # secure-domain register that only the mt8189 platform data describes.
@@ -168,16 +257,33 @@ CONFIG_RPMSG=y
 CONFIG_RPMSG_MTK_SCP=y
 CONFIG_RPMSG_VIRTIO=y
 
-# --- sound (stage 6) ---------------------------------------------------------
-# The machine driver for mt8189 + RT5650 does not exist upstream: this enables
-# the codec and the platform, the wiring is still to be written.
+# --- sound (stage 6, completed in phase 23) ----------------------------------
+# All of this is upstream as of v6.19 and the pinned base is linux-next
+# next-20261008, which is later -- so nothing here needs a patch.
+#
+#   SND_SOC_MT8189         -> sound/soc/mediatek/mt8189/ (AFE, I2S, TDM, ADDA)
+#   SND_SOC_MT8189_NAU8825 -> mt8189-nau8825.c, the machine driver. Despite the
+#                             name it carries the `mediatek,mt8189-rt5650`
+#                             compatible and the "mt8189_rt5650" card, and it
+#                             selects SND_SOC_RT5645 for us.
+#   SND_SOC_RT5645         -> sound/soc/codecs/rt5645.c, which claims
+#                             `realtek,rt5650`. There is no rt5650.c and none
+#                             is needed.
+#
+# Phase 22 and earlier said the machine driver did not exist. It did; the DTS
+# comment claiming otherwise was wrong and is corrected.
 CONFIG_SOUND=y
 CONFIG_SND=y
 CONFIG_SND_SOC=y
 CONFIG_SND_SOC_MEDIATEK=m
 CONFIG_SND_SOC_MT8189=m
+CONFIG_SND_SOC_MT8189_NAU8825=m
 CONFIG_SND_SOC_RT5645=m
 CONFIG_SND_SOC_DMIC=m
+# The AFE's DMA pool is a reserved-memory region and its power domain is the
+# SCPSYS AUDIO one; both are already enabled above, listed here because a
+# missing either is a silent probe deferral rather than a build error.
+CONFIG_SND_SOC_HDMI_CODEC=m
 
 # --- what we do not want in the image ---------------------------------------
 # CONFIG_DRM_NOUVEAU is not set

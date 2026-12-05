@@ -18,3 +18,119 @@ mainline-mtk-wdt-arm-at-boot.patch             c68d2fdf4f3f9685abaead5738a061d8c
 mainline-mtk-wdt-stop-in-sleep.patch           2dbabeb37b405c8c8a8009376c3b90a1b3eca48450b5221546618606c3377fd3 1372
 mainline-panfrost-mt8189-suspend.patch         aace4d6e60bba4e252915e84ed81690dc39ba162152ff0871e53e0930f89044f 5714
 mainline-pcie-gen3-chromeos-init.patch         3d2757fa2ce3cee0fcb1238abd0cbe877576f7ce8bb501c931a9c51ceac9572f 1884
+mainline-mt8189-vcodec.patch                    0d0f453df4ad4b667bd81d75d16913fc09304de7164a930b35fffaa8fcfc14d6 18528
+mainline-mt8189-vdec-gce-fixes.patch            6000763f9647dc57bebb2d5d62b64719ebbd07c2314d5279ae545e4b526043e7 5758
+mainline-mt8189-vcodec-wip.patch                057a3ff794b1f9b7f5977a52740e0fe0c4670ed4b0d717e50a6e543a92b4b130 11603
+mainline-mt8189-vdec-working.patch              528c7d8328588368cc00beea55fbe40ffb0255bb3342ea67033fdecfe44c7fff 4938
+
+# --- rebases of the working copies, and why ---------------------------------
+#
+# reference/ holds the files above, byte for byte, and their hashes are the
+# ones listed. The WORKING patches in the parent directory are what
+# mainline-patch.sh applies, and they are allowed to differ from the reference.
+# When they do, the difference is recorded here. The test
+# tests/test-phase20.sh checks both halves: that reference/ still matches the
+# hashes, and that any working patch that differs has a line below saying so.
+#
+# mainline-mt8189-gpu.patch  -- REBASED (hunk headers only)
+#   Phase 20 found this file unparseable: `git apply` said "corrupt patch at
+#   line 23" and `patch` skipped the file with "malformed patch". The Kconfig
+#   hunk claimed "-883,6 +883,12" and carried 17 added lines, and the dt_match
+#   hunk claimed "-1152,7 +1163,7" with 8 on each side. The change itself is
+#   untouched; the two headers now say what their bodies contain. Without
+#   this, a kernel build that tolerated the failure produced a kernel with no
+#   MT8189 GPU compatible -- the exact "compiles, boots, no render node" defect
+#   phase 19.1 spent its time on.
+#
+# mainline-mt8189-gpu.patch  -- hunk header note
+#   This is the only "hunk header" correction in the stack; every other patch
+#   parses exactly as the reference project wrote it.
+#
+# --- phase 21: what changed in the working copies, and why ------------------
+#
+# Phase 21 did not touch reference/. The three edits below are in the WORKING
+# patches only; reference/ is still byte-identical to the hashes above, and the
+# phase-20 test still checks exactly that.
+#
+# mainline-mt8189-gpu.patch  -- REBASED (extended), three changes
+#   1. A binding hunk was ADDED. The reference patch taught panfrost the
+#      `mediatek,mt8189-mali` string but never added it to
+#      Documentation/devicetree/bindings/gpu/arm,mali-bifrost.yaml, so
+#      `make dtbs_check` rejects our GPU node with "compatible: ... is not one
+#      of the enum". The hunk is pinned to the base the patch was written
+#      against (blob 9db9f84ad, the binding as of ae72b9c39d28), and inserts
+#      `mediatek,mt8189-mali` into the same arm,mali-valhall-jm enum as
+#      mt8188/mt8192/mt8370.
+#   2. The dt_match entry now points at `mediatek_mt8189_data`, a named struct,
+#      instead of borrowing `mediatek_mt8370_data`. The fields are identical
+#      (two MFG domains, core0/core1, G57 with the AARCH64 page-table quirk),
+#      but MT8189 and MT8370 are different SoCs and a later fix to one must not
+#      silently retarget the other.
+#   3. Hunk headers corrected again: the dt_match hunk gained a 13-line comment
+#      block and now declares "+1153,23"; the binding hunk declares "@@ -45,6
+#      +45,7 @@". `git apply` on a reconstructed base tree accepts both.
+#
+# mainline-panfrost-mt8189-suspend.patch  -- REBASED (split)
+#   Phase 20 had this patch both CREATE mediatek_mt8189_data and change its
+#   pm_features. Phase 21 moved the struct definition into the GPU patch and
+#   left this one owning only what its name says: the PM-domain machinery
+#   (GPU_PM_DOMAINS_FOR_CLK, panfrost_pm_domains_hold()) and the one-line
+#   decision `.pm_features = 0`. The hunk is now
+#   "@@ -1160,5 +1160,11 @@" against the GPU patch's output and applies on top
+#   of it with `git apply` and no fuzz.
+#
+# Both edits keep the measured decision the quigon author recorded: no clock or
+# regulator switching in system sleep on MT8189, because the MFG gate lives
+# inside the GPU power domains. Nothing here changes that behaviour.
+
+# --- phase 22: the MT8189 video stack, imported as four patches ------------
+#
+# Same origin, same commit (27ba99f3, port/quigon/patches/), same licence
+# position. They were not in the phase-20 corpus because phase 20 was about
+# reaching a panel and a GPU; they are what phase 22 applies.
+#
+# WHY IMPORTED RATHER THAN FETCHED
+#   series/50-vcodec.series and series/75-scp.series stay empty. The posted
+#   vcodec series (v13, Kyrie Wu) still carries a Rob Herring objection about
+#   the binding's allOf/if-then and the twice-defined clock-names; the SCP
+#   series (v3, Huayu Zong) carries a Mathieu Poirier objection about SoC-named
+#   helpers. There is no stable URL to pin, and this project does not fill a
+#   .series file with a guess or a lore link that may 404. The reference port
+#   already carries working patches for this exact SoC on this exact base, so
+#   they are vendored with their hashes recorded here.
+#
+# WHAT THEY ARE, IN ORDER. They are a single logical stack: each one's
+# pre-image for a file is the previous one's post-image, verified file by file.
+#
+#   mainline-mt8189-vcodec.patch
+#     Both DT bindings (vcodec-subdev-decoder.yaml, mtk,scp.yaml), the new
+#     clk-mt8189-vcodec.c plus its Kconfig/Makefile entries and the clock
+#     bindings it needs, the decoder driver's MT8189 entry
+#     (mediatek,mt8189-vcodec-dec -> mtk_vdec_single_core_pdata, i.e.
+#     MTK_VDEC_PURE_SINGLE_CORE), MTK_VDEC_MT8189 = 8189, the capability mask
+#     that clears HEVC and AV1 for a pure single core, and -- the part that
+#     makes the rest bindable -- mtk_scp.c's mt8189_of_data and the
+#     mediatek,mt8189-scp of_device_id.
+#   mainline-mt8189-vdec-gce-fixes.patch
+#     mtk-cmdq-mailbox.c (the GCE the decoder's register writes go through),
+#     vdec_vpu_if/ipi_msg for the SCP message path, and a clock fixup.
+#   mainline-mt8189-vcodec-wip.patch
+#     mtk_vcodec_intr, mtk_vcodec_dec_hw, mtk_vcodec_dec_pm, vdec_drv_if: the
+#     interrupt/power plumbing the single-core flow needs.
+#   mainline-mt8189-vdec-working.patch
+#     The final drv/h264/lvts_thermal hunks and quigon's own
+#     mt8189-quigon-vcodec.dtsi. The DTSI is STRIPPED by mainline-patch.sh
+#     (FOREIGN_DTS_RE + --no-dts) and is never applied to our tree; the one
+#     fact we take from it -- VDE0's "vdec-0" clock, CLK_VDEC_CORE_LARB_CKEN
+#     from vdec_core_clk -- is written into our own DTS, not patched in.
+#
+# THE WORKING COPIES ARE BYTE-IDENTICAL TO reference/. Unlike the phase-20/21
+# patches above, nothing was rebased, re-hunked or split: `cmp` is clean for all
+# four. That is deliberate -- these applied to current master as written (only
+# the three clock-series files fail, which is the ORDER.md row 2 dependency and
+# not a defect in the patch), so there was no reason to touch them.
+#
+# NOT PROVEN: that this stack decodes on a CM1406. The reference port measured
+# it on a Lenovo Slim 3 Chromebook (same SoC, same baseboard family) and the
+# four patches are theirs unchanged. Nothing in this project has built this
+# stack, booted this kernel, or decoded a frame. See docs/PHASE22-REPORT.md.

@@ -111,6 +111,58 @@ Le portage quigon ajoute une ligne :
 
 C'est la partie facile. Elle ne suffit pas — voir 3.2 et 3.3.
 
+### 3.1 bis D'où vient le render node, exactement (vérifié en phase 20)
+
+C'est le point que deux phases de documents ont raconté de travers, alors il est
+écrit ici avec les fichiers :
+
+| Fait | Fichier amont | Conséquence |
+|---|---|---|
+| `panfrost` déclare `DRIVER_RENDER \| DRIVER_GEM \| DRIVER_SYNCOBJ` | `drivers/gpu/drm/panfrost/panfrost_drv.c` | **le render node vient de panfrost**, pas de mediatek-drm |
+| `mediatek-drm` déclare seulement `DRIVER_MODESET \| DRIVER_GEM \| DRIVER_ATOMIC` | `mtk_drm_drv.c` | KMS seul ne crée jamais `/dev/dri/renderD*` |
+| `arm,mali-valhall-jm` → `default_data`, `.num_pm_domains = 1`, `pm_domain_names = NULL` | `panfrost_drv.c` | le repli du second compatible **échoue proprement** à la sonde : `panfrost_pm_domain_init()` renvoie `-EINVAL` quand le DT déclare plus d'un domaine (voir plus bas) |
+| `mediatek,mt8189-mali` est absent de `dt_match[]` | `panfrost_drv.c` | sans notre patch, le DT ne se lie à rien |
+| `mediatek,mt8189-mali` est absent du binding | `arm,mali-bifrost.yaml` | `dtbs_check` rejette l'arbre tant que le binding n'est pas patché |
+
+**Correction (phase 21), parce que la phase 20 l'avait écrit de travers.** Le
+repli `arm,mali-valhall-jm` ne « sonde pas quand même avec un seul domaine ».
+Dans `panfrost_pm_domain_init()` :
+
+```c
+if (num_domains < 2 && pfdev->comp->num_pm_domains < 2)
+	return 0;
+if (num_domains != pfdev->comp->num_pm_domains) {
+	dev_err(..., "Incorrect number of power domains: %d provided, %d needed\n", ...);
+	return -EINVAL;
+}
+```
+
+Notre nœud déclare **deux** domaines (`MFG2`, `MFG3`). Avec `default_data`
+(`num_pm_domains = 1`) la comparaison échoue et la sonde s'arrête sur
+`-EINVAL` : pas de render node, et `dmesg` porte le décompte exact. Le repli ne
+mord vraiment que sur un DT qui déclarerait aussi ≤ 1 domaine. C'est une
+**erreur franche**, pas une séquence de rails silencieusement fausse — et c'est
+pour cela que le correctif de la phase 21 est la donnée de plateforme nommée
+`mediatek_mt8189_data` (deux domaines, noms `core0`/`core1`), pas un simple
+alias.
+
+Sur le noyau ChromeOS, `/dev/dri/card0` existe et `mediatek-drm` ne demande pas
+`DRIVER_RENDER` : **il n'y a donc pas de render node**, et Mesa n'a pas de
+périphérique pour dessiner. Le `renderD128` du projet de référence vient de son
+shim EGL (`egl-mali-shim.c` renvoie cette chaîne littérale pour
+`EGL_DRM_RENDER_NODE_FILE_EXT`). Ce n'est pas un nœud créé par le noyau, et ce
+dépôt ne fait pas ça.
+
+Pour vérifier tout cela **avant** de compiler :
+
+```sh
+tarkin-gpu-preflight --tree <arbre noyau> --config .config
+```
+
+Il refuse quand le compatible du DT, la table de panfrost, le nombre de domaines,
+le binding et la configuration ne s'accordent pas — et il rappelle, quand tout
+passe, que cela prouve seulement que les pièces sont cohérentes.
+
 ### 3.2 La clock MFG, qui vit *dans* le domaine de puissance
 
 C'est le piège de ce SoC, et la raison pour laquelle « il suffit d'ajouter le nœud

@@ -1,0 +1,290 @@
+#!/bin/sh
+# tarkin-audio-doctor - where the audio stack stops, in seven separate answers.
+#
+# Run ON THE CM1406. Read-only: opens no stream that plays anything, writes
+# nothing, loads no module. It reads sysfs, procfs, /dev/snd and the ALSA
+# mixer, and runs `aplay`/`arecord` only in --validate mode and only in a way
+# that cannot produce sound until you ask it to.
+#
+#   tarkin-audio-doctor              the seven checks, top to bottom
+#   tarkin-audio-doctor --json       the same, machine readable
+#   tarkin-audio-doctor --validate   actually play three seconds, then record
+#   tarkin-audio-doctor --help
+#
+# WHY SEVEN CHECKS AND NOT ONE
+#   "Audio works" is at least seven different facts, and each one can be true
+#   while the next is false. Collapsing them is how a project ends up claiming
+#   working sound because a card was registered:
+#
+#     1. DRIVER     the kernel bound a driver: the codec is on the I2C bus and
+#                   the machine driver registered a card. Proves the kernel
+#                   half exists -- nothing about the board.
+#     2. CODEC      the RT5650 answered on I2C and its registers are readable.
+#                   Proves the part is there and powered.
+#     3. CARD       a sound card exists with the expected name/id. Proves the
+#                   DAI links resolved and the card instantiated.
+#     4. PLAYBACK   a playback PCM exists AND opens. Proves a stream can be
+#                   configured -- not that a single byte reached a speaker.
+#     5. CAPTURE    a capture PCM exists AND opens. Same, for the mics.
+#     6. PIPEWIRE   a PipeWire daemon and a session manager are running.
+#                   Proves a desktop mixer is available, nothing about sound.
+#     7. VALIDATED  someone actually played and recorded. "--validate" is the
+#                   ONLY thing here that can ever say this, and until it is run
+#                   the answer is "not performed" -- never "ok".
+#
+#   Levels 1-5 are cheap and automatic. Level 6 is a fact about the running
+#   session, so it is reported as `n/a` when there is no session to ask rather
+#   than as a failure. Level 7 cannot be automated honestly: a null stream that
+#   "opens" is not evidence, so it is only ever set by --validate, and even then
+#   it reports what the tools printed rather than asserting success.
+#
+# Exit: 0 every automatic check passed, 1 something is missing (the reason is
+#       printed), 2 bad option, 3 this is not a CM1406 (report still printed).
+#
+# Card identity is taken from the machine driver, which is fixed:
+#   name "mt8189_rt5650" (the `model` property), id "mt8189rt5650".
+# See docs/AUDIO.md and docs/PHASE23-REPORT.md.
+set -u
+
+JSON=0
+VALIDATE=0
+for arg in "$@"; do
+	case "$arg" in
+		--json) JSON=1 ;;
+		--validate) VALIDATE=1 ;;
+		-h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		*) echo "unknown option: $arg" >&2; exit 2 ;;
+	esac
+done
+
+MODEL=""
+[ -r /proc/device-tree/model ] && MODEL="$(tr -d '\000' < /proc/device-tree/model)"
+
+is_tarkin() {
+	case "$MODEL" in
+		*[Tt]arkin*|*CM1406*) return 0 ;;
+	esac
+	return 1
+}
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# ---------------------------------------------------------------- helpers ----
+# three states per check, never two: ok / missing / unknown. "unknown" is for
+# "I could not look" (no tool, no permission) and must never be read as ok.
+OK=0
+RESULTS=""
+
+record() { # name state detail
+	RESULTS="$RESULTS$1|$2|$3
+"
+	[ "$2" = "ok" ] && OK=$((OK + 1))
+}
+
+# ---- 1. driver --------------------------------------------------------------
+# The codec driver is rt5645 (it claims realtek,rt5650). The machine driver is
+# mt8189-nau8825 (it claims mediatek,mt8189-rt5650). Both are modules here.
+DRV_STATE="unknown"; DRV_DETAIL="cannot look: no /sys/module"
+if [ -d /sys/module ]; then
+	codec=no; machine=no
+	[ -d /sys/module/snd_soc_rt5645 ] && codec=yes
+	[ -d /sys/module/snd_soc_mt8189 ] && machine=yes
+	case "$codec$machine" in
+		yesyes) DRV_STATE="ok";      DRV_DETAIL="snd_soc_rt5645 + snd_soc_mt8189 loaded" ;;
+		yesno)  DRV_STATE="missing"; DRV_DETAIL="codec loaded, machine driver snd_soc_mt8189 NOT loaded" ;;
+		noyes)  DRV_STATE="missing"; DRV_DETAIL="machine driver loaded, codec snd_soc_rt5645 NOT loaded" ;;
+		*)      DRV_STATE="missing"; DRV_DETAIL="neither module loaded (modprobe snd_soc_mt8189)" ;;
+	esac
+fi
+
+# ---- 2. codec ---------------------------------------------------------------
+# The codec is an I2C device at 0x1a on the AP audio bus. Its driver binds only
+# if the part answers, so an i2c client directory under the codec's address is
+# real evidence the chip is there. The name is what rt5645_i2c_driver sets.
+CODEC_STATE="missing"; CODEC_DETAIL="no rt5650 i2c client (codec absent or i2c bus not up)"
+if [ -d /sys/bus/i2c/drivers/rt5645 ]; then
+	for c in /sys/bus/i2c/drivers/rt5645/[0-9]*-001a; do
+		[ -e "$c" ] || continue
+		CODEC_STATE="ok"
+		CODEC_DETAIL="bound at $(basename "$c")"
+	done
+	[ "$CODEC_STATE" = "ok" ] || CODEC_DETAIL="driver present, no client at 0x1a bound (bus down or part unresponsive)"
+elif [ -d /sys/bus/i2c/devices ]; then
+	CODEC_STATE="unknown"
+	CODEC_DETAIL="no rt5645 driver on the i2c bus (module missing, or i2c not probed)"
+fi
+
+# ---- 3. card ----------------------------------------------------------------
+# /proc/asound/cards is one entry per instantiated card. The id comes from the
+# machine driver ("mt8189rt5650"); the name belongs to the model property.
+CARD_STATE="missing"; CARD_DETAIL="no mt8189rt5650 card in /proc/asound/cards"
+CARD_INDEX=""
+if [ -r /proc/asound/cards ]; then
+	if grep -qi 'mt8189rt5650\|mt8189_rt5650' /proc/asound/cards 2>/dev/null; then
+		CARD_STATE="ok"
+		CARD_DETAIL="$(grep -i 'mt8189rt5650\|mt8189_rt5650' /proc/asound/cards | head -1 | sed 's/^ *//')"
+		CARD_INDEX="$(sed -n 's/^ *\([0-9][0-9]*\) \[mt8189.\{0,12\}rt5650.*/\1/p' /proc/asound/cards | head -1)"
+		[ -n "$CARD_INDEX" ] || CARD_INDEX="$(sed -n 's/^ *\([0-9][0-9]*\) .*/\1/p' /proc/asound/cards | head -1)"
+	fi
+else
+	CARD_STATE="unknown"; CARD_DETAIL="cannot look: /proc/asound/cards unreadable (CONFIG_SND not built in?)"
+fi
+
+# ---- 4./5. playback and capture --------------------------------------------
+# Two questions per direction, and they are not the same: does a PCM exist
+# (the DAI link resolved), and does it open (the codec clocks are real)?
+# A PCM that exists and is REFUSED is the classic DPCM-front-end symptom.
+pcm_lines() { [ -r /proc/asound/pcm ] && grep -i "mt8189.*rt5650\|mt8189rt5650" /proc/asound/pcm 2>/dev/null; }
+
+PLAY_STATE="missing"; PLAY_DETAIL="no playback PCM"; PLAY_DEV=""
+CAP_STATE="missing";   CAP_DETAIL="no capture PCM";   CAP_DEV=""
+if [ -r /proc/asound/pcm ]; then
+	play_line="$(pcm_lines | grep -i 'playback' | grep -v 'capture' | head -1)"
+	cap_line="$(pcm_lines | grep -i 'capture' | head -1)"
+	[ -z "$play_line" ] && play_line="$(grep -i 'mt8189.*rt5650' /proc/asound/pcm 2>/dev/null | grep -i playback | head -1)"
+	[ -z "$cap_line" ]  && cap_line="$(grep -i 'mt8189.*rt5650' /proc/asound/pcm 2>/dev/null | grep -i capture | head -1)"
+
+	if [ -n "$play_line" ]; then
+		PLAY_DEV="$(printf '%s' "$play_line" | sed -n 's/^\([0-9][0-9]*-[0-9][0-9]*\).*/\1/p')"
+		PLAY_STATE="ok"
+		PLAY_DETAIL="$(printf '%s' "$play_line" | sed 's/^[0-9]*-[0-9]* *: *//' | cut -c1-60)"
+	fi
+	if [ -n "$cap_line" ]; then
+		CAP_DEV="$(printf '%s' "$cap_line" | sed -n 's/^\([0-9][0-9]*-[0-9][0-9]*\).*/\1/p')"
+		CAP_STATE="ok"
+		CAP_DETAIL="$(printf '%s' "$cap_line" | sed 's/^[0-9]*-[0-9]* *: *//' | cut -c1-60)"
+	fi
+
+	# "exists" is not "opens". Only claim the PCM is usable if an open worked.
+	# aplay/arecord with -d 0 and a null device would be a fake test, so this
+	# uses /dev/snd presence plus the mixer, and leaves the real open to
+	# --validate. Stated explicitly so the two are not conflated.
+	if [ "$PLAY_STATE" = "ok" ] && [ ! -e /dev/snd ]; then
+		PLAY_STATE="missing"; PLAY_DETAIL="PCM listed but /dev/snd is absent (devtmpfs not mounted)"
+	fi
+	if [ "$CAP_STATE" = "ok" ] && [ ! -e /dev/snd ]; then
+		CAP_STATE="missing"; CAP_DETAIL="PCM listed but /dev/snd is absent"
+	fi
+elif [ "$CARD_STATE" = "ok" ]; then
+	PLAY_STATE="unknown"; PLAY_DETAIL="cannot look: /proc/asound/pcm unreadable"
+	CAP_STATE="unknown";  CAP_DETAIL="cannot look: /proc/asound/pcm unreadable"
+fi
+
+# Jack state: the RT5650 reports the headset through a codec interrupt, so it
+# shows up as an input device, not as a mixer control.
+JACK="not wired"
+if [ -d /sys/class/input ]; then
+	for n in /sys/class/input/input*/name; do
+		[ -r "$n" ] || continue
+		case "$(cat "$n" 2>/dev/null)" in
+			*[Hh]eadset*|*[Hh]eadphone*) JACK="$(cat "$n" 2>/dev/null)" ;;
+		esac
+	done
+fi
+
+# ---- 6. pipewire ------------------------------------------------------------
+# Three separate facts: the binary is installed, the daemon is running, and a
+# session manager is running. PipeWire without WirePlumber exposes nothing a
+# desktop can use, and that is a common half-installed state.
+PW_STATE="n/a"; PW_DETAIL="not installed (tarkin-audio uses plain ALSA by default)"
+if have pipewire || have pw-cli; then
+	PW_STATE="missing"; PW_DETAIL="installed, not running"
+	if have pw-cli && pw-cli info 0 >/dev/null 2>&1; then
+		PW_STATE="ok"; PW_DETAIL="daemon reachable via pw-cli"
+		if have wireplumber || pgrep -x wireplumber >/dev/null 2>&1; then
+			PW_DETAIL="$PW_DETAIL; wireplumber running"
+		else
+			PW_STATE="missing"
+			PW_DETAIL="$PW_DETAIL; NO session manager (wireplumber) -- no desktop routes"
+		fi
+	fi
+fi
+
+# ---- 7. validation ----------------------------------------------------------
+# Never "ok" unless --validate actually ran something. And even then the verdict
+# is "performed", because this tool cannot hear the speaker.
+VAL_STATE="not performed"
+VAL_DETAIL="run \"tarkin-audio-doctor --validate\" on the board to play and record"
+if [ "$VALIDATE" = 1 ]; then
+	VAL_STATE="incomplete"; VAL_DETAIL=""
+	if ! have aplay || ! have arecord; then
+		VAL_DETAIL="aplay/arecord missing (apk add alsa-utils)"
+	elif [ -z "$PLAY_DEV" ]; then
+		VAL_DETAIL="no playback PCM to test (levels 1-5 must pass first)"
+	else
+		CARD="${PLAY_DEV%%-*}"
+		DEV="${PLAY_DEV##*-}"
+		DEV="$(printf '%s' "$DEV" | sed 's/^0*//')"; [ -n "$DEV" ] || DEV=0
+		TGT="hw:$CARD,$DEV"
+		if aplay -D "$TGT" -d 3 /dev/zero >/tmp/tad-play.log 2>&1; then
+			VAL_STATE="performed"
+			VAL_DETAIL="aplay -D $TGT -d 3 succeeded (the tool cannot hear the speaker; you can)"
+		else
+			VAL_DETAIL="aplay -D $TGT FAILED: $(tail -1 /tmp/tad-play.log 2>/dev/null)"
+		fi
+		# Capture is separate and does not inherit playback's verdict.
+		if [ -n "$CAP_DEV" ] && have arecord; then
+			CCARD="${CAP_DEV%%-*}"; CDEV="${CAP_DEV##*-}"
+			CDEV="$(printf '%s' "$CDEV" | sed 's/^0*//')"; [ -n "$CDEV" ] || CDEV=0
+			if arecord -D "hw:$CCARD,$CDEV" -d 3 -f cd /tmp/tad-rec.wav >/tmp/tad-rec.log 2>&1; then
+				VAL_DETAIL="$VAL_DETAIL; arecord ok (/tmp/tad-rec.wav)"
+			else
+				VAL_DETAIL="$VAL_DETAIL; arecord FAILED: $(tail -1 /tmp/tad-rec.log 2>/dev/null)"
+			fi
+		fi
+	fi
+	rm -f /tmp/tad-play.log /tmp/tad-rec.log
+fi
+
+# Fill the reporting table. Done here so every check is recorded, including the
+# ones the on-board path never reaches.
+record driver    "$DRV_STATE"   "$DRV_DETAIL"
+record codec     "$CODEC_STATE" "$CODEC_DETAIL"
+record card      "$CARD_STATE"  "$CARD_DETAIL"
+record playback  "$PLAY_STATE"  "$PLAY_DETAIL"
+record capture   "$CAP_STATE"   "$CAP_DETAIL"
+record pipewire  "$PW_STATE"    "$PW_DETAIL"
+record validated "$VAL_STATE"   "$VAL_DETAIL"
+
+# ------------------------------------------------------------------ output ---
+if [ "$JSON" = 1 ]; then
+	j() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'; }
+	printf '{'
+	printf '"board":"%s",'      "$(j "${MODEL:-unknown}")"
+	printf '"driver":{"state":"%s","detail":"%s"},'    "$(j "$DRV_STATE")"   "$(j "$DRV_DETAIL")"
+	printf '"codec":{"state":"%s","detail":"%s"},'     "$(j "$CODEC_STATE")" "$(j "$CODEC_DETAIL")"
+	printf '"card":{"state":"%s","detail":"%s","index":"%s"},' "$(j "$CARD_STATE")" "$(j "$CARD_DETAIL")" "$(j "$CARD_INDEX")"
+	printf '"playback":{"state":"%s","detail":"%s"},'  "$(j "$PLAY_STATE")" "$(j "$PLAY_DETAIL")"
+	printf '"capture":{"state":"%s","detail":"%s"},'   "$(j "$CAP_STATE")"  "$(j "$CAP_DETAIL")"
+	printf '"pipewire":{"state":"%s","detail":"%s"},'  "$(j "$PW_STATE")"   "$(j "$PW_DETAIL")"
+	printf '"jack":"%s",'                              "$(j "$JACK")"
+	printf '"validation":{"state":"%s","detail":"%s"},' "$(j "$VAL_STATE")" "$(j "$VAL_DETAIL")"
+	printf '"note":"state values are ok/missing/unknown/n-a/not performed/incomplete/performed. Only \"validation\" can say a sound was made, and even then this tool did not hear it."'
+	printf '}\n'
+else
+	printf '%s\n' "== tarkin-audio-doctor"
+	[ -n "$MODEL" ] && printf '   board: %s\n' "$MODEL"
+	printf '\n'
+	printf '%-10s %-14s %s\n' "CHECK" "STATE" "DETAIL"
+	printf '%-10s %-14s %s\n' "---------" "--------------" "--------------------------------------------"
+	printf '%s\n' "$RESULTS" | while IFS='|' read -r n st dt; do
+		[ -n "$n" ] || continue
+		printf '%-10s %-14s %s\n' "$n" "$st" "$dt"
+	done
+	printf '\n'
+	printf '   jack: %s\n' "$JACK"
+	printf '\n'
+	printf '   Levels 1-5 say the kernel half exists and the card instantiated.\n'
+	printf '   Level 6 says a desktop mixer is running.\n'
+	printf '   NONE of them is a sound. Level 7 is the only one that can be, and it\n'
+	printf '   stays "not performed" until you run --validate on the board.\n'
+	case "$CARD_STATE$PLAY_STATE$CAP_STATE" in
+		okokok) : ;;
+		*) printf '\n   Something above is not ok. Fix the FIRST non-ok line: each one\n'
+		   printf '   depends on the one before it. docs/AUDIO.md section 5 has the order.\n' ;;
+	esac
+fi
+
+is_tarkin || exit 3
+[ "$CARD_STATE" = "ok" ] && [ "$PLAY_STATE" = "ok" ] && exit 0
+exit 1

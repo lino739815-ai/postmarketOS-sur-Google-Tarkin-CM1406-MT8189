@@ -68,13 +68,16 @@ check_chain() {
   say "sources"
   chain "patch format" python3 "$ML_ROOT/lib-patchcheck.py" \
         --patch "$ML_ROOT"/patches/quigon/*.patch --quiet
-  chain "series hashes" bash -c "
-      cd '$ML_ROOT/patches/quigon' || exit 1
+  # Hashes are of reference/, the verbatim copies. Working patches may be
+  # rebased (phase 20 corrected two hunk headers in mainline-mt8189-gpu.patch
+  # after finding it did not parse); PROVENANCE.txt records each divergence.
+  chain "reference hashes" bash -c "
+      cd '$ML_ROOT/patches/quigon/reference' || exit 1
       while read -r n h _; do
         case \"\$n\" in \#*|'') continue ;; esac
-        [ -f \"\$n\" ] || { echo \"missing \$n\"; exit 1; }
+        [ -f \"\$n\" ] || { echo \"missing reference/\$n\"; exit 1; }
         [ \"\$(sha256sum \"\$n\" | cut -d' ' -f1)\" = \"\$h\" ] || { echo \"hash mismatch \$n\"; exit 1; }
-      done < PROVENANCE.txt"
+      done < ../PROVENANCE.txt"
   chain "base evidence" python3 "$ML_ROOT/lib-patchcheck.py" --base \
         --dir "$ML_ROOT/patches/quigon" \
         --evidence "$ML_ROOT/patches/BASE-EVIDENCE.txt" --quiet

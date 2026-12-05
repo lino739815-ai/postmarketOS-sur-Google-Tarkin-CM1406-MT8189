@@ -157,6 +157,36 @@ When §4's `verdict:` line says `booted`, this table changes; not before.
 
 ---
 
+## 2c. The first five commands of the session
+
+Phase 20 added one tool that replaces the "which one do I run first" question.
+On the stick, in this order:
+
+```sh
+sudo tarkin-doctor                  # the whole machine, one screen, six statuses
+sudo tarkin-doctor --json > doctor.json
+sudo tarkin-video                   # decoder node, SCP, and what userspace can drive
+sudo tarkin-gpu-report              # renderer string and whether a render node exists
+sudo tarkin-audio                   # card, PCMs, mixer controls, UCM verbs
+```
+
+`tarkin-doctor` is careful about words on purpose. `DETECTED` means the kernel
+enumerated the device. `FUNCTIONAL` means something used it **in that run**.
+`HARDWARE-VERIFIED` is never printed by the tool — it is a claim only a person
+who ran a test on this model may make, and it goes in this document's §4 record,
+not in a script's output.
+
+Two results are worth checking specifically, because past phases got them wrong:
+
+- **`/dev/mali0` is not a render node.** It is the vendor kbase device the
+  ChromeOS kernel provides. `tarkin-doctor` says so in those words. A render
+  node is `/dev/dri/renderD*` and nothing else.
+- **A render node is not acceleration.** If one exists, run `tarkin-gpu-report`
+  and read the renderer string: `llvmpipe` is software, `Mali`/`Panfrost` is
+  hardware, and "no tool to ask" is neither.
+
+---
+
 ## 3. What may be tested now, and what may not
 
 ### Safe now (read-only, on the running ChromeOS)

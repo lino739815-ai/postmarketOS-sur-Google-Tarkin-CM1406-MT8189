@@ -40,16 +40,41 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname "$HERE")"
+
+# Where the libraries are. Two situations, and the script must work in both
+# because it is the same file in both:
+#
+#   * run from a repository checkout (INSTALL-DRY, tests, a developer's machine)
+#     -> next to this script, in ../scripts
+#   * run as /usr/local/sbin/install-emmc.sh on a booted stick (the documented
+#     way) -> in /usr/local/lib/tarkin, where install/install-usb.sh put them,
+#     because the stick has no checkout.
+#
+# Guessing wrong here used to mean "line 44: /scripts/lib-tarkin.sh: not found"
+# on the one machine where the script actually matters, so the choice is
+# explicit and the failure names both places it looked.
+LIBDIR=""
+if [[ -r "$REPO_ROOT/scripts/lib-tarkin.sh" ]]; then
+  LIBDIR="$REPO_ROOT/scripts"
+elif [[ -r /usr/local/lib/tarkin/lib-tarkin.sh ]]; then
+  LIBDIR=/usr/local/lib/tarkin
+else
+  echo "[-] cannot find the Tarkin shell libraries." >&2
+  echo "    looked in: $REPO_ROOT/scripts and /usr/local/lib/tarkin" >&2
+  echo "    On a stick this means the install did not copy them; re-run the installer." >&2
+  exit 1
+fi
+
 # shellcheck source=../scripts/lib-tarkin.sh
-. "$REPO_ROOT/scripts/lib-tarkin.sh"
+. "$LIBDIR/lib-tarkin.sh"
 # shellcheck source=../scripts/lib-target.sh
-. "$REPO_ROOT/scripts/lib-target.sh"
+. "$LIBDIR/lib-target.sh"
 # shellcheck source=../scripts/lib-modules.sh
-. "$REPO_ROOT/scripts/lib-modules.sh"
+. "$LIBDIR/lib-modules.sh"
 # shellcheck source=../scripts/lib-chromeos.sh
-. "$REPO_ROOT/scripts/lib-chromeos.sh"
+. "$LIBDIR/lib-chromeos.sh"
 # shellcheck source=../scripts/lib-kernel-recovery.sh
-. "$REPO_ROOT/scripts/lib-kernel-recovery.sh"
+. "$LIBDIR/lib-kernel-recovery.sh"
 
 DRY_RUN=0
 TARGET=""
@@ -85,7 +110,10 @@ done
 # ---------------------------------------------------------------------------
 # Gate 1: root
 # ---------------------------------------------------------------------------
-[[ ${EUID:-$(id -u)} -eq 0 ]] || die "Run as root: sudo bash install/install-emmc.sh --dry-run"
+# Root, or a test pretending to be (see the same hook in install-usb.sh). It
+# bypasses this gate only; gates 2-8 still run, and gate 7 needs artefacts that
+# a test machine does not have.
+[[ "${TARKIN_ASSUME_ROOT:-0}" == 1 || ${EUID:-$(id -u)} -eq 0 ]] || die "Run as root: sudo bash install/install-emmc.sh --dry-run"
 
 # ---------------------------------------------------------------------------
 # Gate 2: this must be postmarketOS on a Tarkin board, running from USB.
@@ -157,6 +185,14 @@ if [[ -z "$TARGET" ]]; then
   TARGET="${INTERNAL[0]}"
 else
   TARGET="/dev/$(tarkin_target_base "$TARGET")"
+  # A named target must be internal MMC. The loop below only matches it against
+  # the internal candidates, so a USB stick named with --target already fails;
+  # this says WHY, in the words a user needs, before the match loop reports a
+  # generic mismatch. There is no flag to override it: naming a stick as the
+  # eMMC target is the one confusion this script cannot survive.
+  if [[ "$(tarkin_disk_iface "$TARGET" 2>/dev/null)" == usb ]]; then
+    die "Refusing: $TARGET is a USB device. The eMMC installer only writes the internal eMMC; a stick is what you are running from. Nothing was changed."
+  fi
   match=0
   for d in "${INTERNAL[@]}"; do [[ "$d" == "$TARGET" ]] && match=1; done
   (( match )) || die "$TARGET is not one of the internal disks (${INTERNAL[*]}). Refusing."
@@ -197,14 +233,22 @@ need_file() {
   fi
 }
 
-# 1. The signed kernel blob. On a booted stick this is the kernel partition of
-#    the source disk, read back and re-verified rather than trusted.
+# 1. The signed kernel blob: the kernel partition of the disk this system was
+#    booted from. The USB installer also leaves a copy at
+#    /usr/local/libexec/tarkin/emmc/kernel.bin, which is used when the partition
+#    is not readable (a stick booted through a bridge, or a source disk that is
+#    no longer present). Either way the blob is verified before it is written;
+#    neither is trusted because of where it was found.
 KVER="$(uname -r)"
 say "   kernel release: $KVER"
+EMMC_KERNEL="${TARKIN_EMMC_KERNEL:-/usr/local/libexec/tarkin/emmc/kernel.bin}"
 if [[ -b "$(tarkin_part_name "$SOURCE_DISK" 1)" ]]; then
   say "   [ok]   kernel partition: $(tarkin_part_name "$SOURCE_DISK" 1)"
+elif [[ -s "$EMMC_KERNEL" ]]; then
+  say "   [ok]   kernel blob kept by the USB installer: $EMMC_KERNEL"
 else
-  warn "   [missing] kernel partition on $SOURCE_DISK"; ARTEFACT_ERRORS=$((ARTEFACT_ERRORS + 1))
+  warn "   [missing] no kernel partition on $SOURCE_DISK and no $EMMC_KERNEL"
+  ARTEFACT_ERRORS=$((ARTEFACT_ERRORS + 1))
 fi
 
 # 2. Modules and firmware, verified with the phase-8 checks.
@@ -511,8 +555,29 @@ step "Installing the boot components"
 # install is exactly what is booting now -- already signed, already verified.
 src_part1="$(tarkin_part_name "$SOURCE_DISK" 1)"
 blob_cmdline=""
-dd if="$src_part1" of="$part1" bs=1M conv=fsync status=none \
-  || die "copying the kernel blob from $src_part1 to $part1 failed"
+# Verify the source BEFORE writing it to the eMMC.
+#
+# This used to copy first and check the copy afterwards. The check was right and
+# the order was wrong: a blob that does not verify had already been written to
+# the target's kernel partition by the time it was rejected, so "nothing was
+# changed" would have been false for the one partition that decides whether the
+# machine boots. Verifying the source costs one dd and leaves the eMMC
+# untouched when the answer is no.
+SRC_KERNEL="$src_part1"
+[[ -b "$SRC_KERNEL" && -r "$SRC_KERNEL" ]] || SRC_KERNEL="$EMMC_KERNEL"
+[[ -s "$SRC_KERNEL" ]] || die "no kernel blob to install: neither $src_part1 nor $EMMC_KERNEL is readable. Nothing was written to $TARGET."
+tmp_src="$(mktemp)"
+dd if="$SRC_KERNEL" of="$tmp_src" bs=1M count=64 status=none \
+  || die "could not read the kernel blob from $SRC_KERNEL. Nothing was written to $TARGET."
+if ! VBOOT_MIN_SIZE=1 tarkin_verify_kernel "$tmp_src"; then
+  printf '%s\n' "$RC_MSG" | grep -E 'FAIL|\[-\]' | head -3 >&2 || true
+  rm -f "$tmp_src"
+  die "the kernel blob from $SRC_KERNEL is not a valid vboot2 kernel partition. Nothing was written to $TARGET: the eMMC is still bootable as it was."
+fi
+say "   [ok]   source kernel verifies: $SRC_KERNEL"
+dd if="$tmp_src" of="$part1" bs=1M conv=fsync status=none \
+  || { rm -f "$tmp_src"; die "copying the kernel blob to $part1 failed"; }
+rm -f "$tmp_src"
 #
 # The same check as the image builder, so the eMMC gets exactly the format the
 # USB path validated: a vboot2 kernel partition, not a bare Image. futility is

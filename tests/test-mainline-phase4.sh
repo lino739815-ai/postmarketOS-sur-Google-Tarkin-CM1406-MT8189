@@ -25,12 +25,18 @@ QUIGON="$ML/dts/reference/quigon/mt8189-quigon-all.dts"
 test_provenance_hashes_hold() {
   # Every verbatim copy is pinned. If someone edits a copied patch or DTS, the
   # analysis in docs/QUIGON-ANALYSIS.md is no longer about this repository.
+  #
+  # Phase 20 split the two ideas apart: reference/ holds the bytes as the
+  # reference project wrote them and THAT is what the hashes prove. A working
+  # patch may be rebased -- mainline-mt8189-gpu.patch had two hunk headers that
+  # made it unparseable and they were corrected -- so holding the working file
+  # to the reference hash would fail the build for a correct fix.
   local prov="$ML/patches/quigon/PROVENANCE.txt" n h f got
   [[ -f "$prov" ]] || { echo "no PROVENANCE.txt"; return 1; }
   while read -r n h _; do
     case "$n" in \#*|'') continue ;; esac
-    f="$ML/patches/quigon/$n"
-    [[ -f "$f" ]] || { echo "recorded but missing: $n"; return 1; }
+    f="$ML/patches/quigon/reference/$n"
+    [[ -f "$f" ]] || { echo "recorded but missing from reference/: $n"; return 1; }
     got="$(sha256sum "$f" | cut -d' ' -f1)"
     [[ "$got" == "$h" ]] || { echo "$n: $got != $h"; return 1; }
   done <"$prov"
@@ -237,6 +243,30 @@ CONFIG_EXT4_FS=y
 CONFIG_BLK_DEV_INITRD=y
 CONFIG_USB_XHCI_HCD=y
 CONFIG_USB_MTU3=n
+# Phase 21 added the GPU contract to REQUIRED: the driver needs an OPP table,
+# a devfreq governor, the thermal hook, a regulator provider and the driver
+# that registers MFG2/MFG3. A fixture without them stops being "a complete
+# config", which is exactly what this test is about.
+CONFIG_COMMON_CLK_MT8189_MFG=y
+CONFIG_PM_OPP=y
+CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND=y
+CONFIG_DEVFREQ_THERMAL=y
+CONFIG_REGULATOR_MT6359=y
+CONFIG_MTK_SCPSYS_PM_DOMAINS=y
+# Phase 22 added the video contract: the decoder, the SCP firmware loader and
+# transport, the IOMMU/SMI it allocates through, and the vdec clock provider --
+# a symbol this project's patch stack creates, not one upstream defines. A
+# fixture without them stops being "a complete config" for the same reason as
+# the GPU block above.
+CONFIG_MEDIA_SUPPORT=y
+CONFIG_VIDEO_DEV=y
+CONFIG_COMMON_CLK_MT8189_VCODEC=y
+CONFIG_VIDEO_MEDIATEK_VCODEC=y
+CONFIG_VIDEO_MEDIATEK_VCODEC_SCP=y
+CONFIG_MTK_SCP=y
+CONFIG_RPMSG_MTK_SCP=y
+CONFIG_MTK_IOMMU=y
+CONFIG_MTK_SMI=y
 SYMS
   TARKIN_ML_OUT="$TMP" TARKIN_ML_BUILD_ROOT="$TMP" \
     bash "$ML/scripts/mainline-config.sh" --verify >/dev/null 2>&1 \
@@ -245,6 +275,14 @@ SYMS
   if TARKIN_ML_OUT="$TMP" TARKIN_ML_BUILD_ROOT="$TMP" \
        bash "$ML/scripts/mainline-config.sh" --verify >/dev/null 2>&1; then
     echo "a config without DRM_PANFROST was accepted"; return 1
+  fi
+  # And the same for the GPU's power-domain provider: without it the node's
+  # MFG2/MFG3 phandles do not resolve and panfrost probes with zero domains.
+  grep -v '^CONFIG_MTK_SCPSYS_PM_DOMAINS=y' "$good" >"$TMP/bad2.out" \
+    && mv "$TMP/bad2.out" "$good"
+  if TARKIN_ML_OUT="$TMP" TARKIN_ML_BUILD_ROOT="$TMP" \
+       bash "$ML/scripts/mainline-config.sh" --verify >/dev/null 2>&1; then
+    echo "a config without MTK_SCPSYS_PM_DOMAINS was accepted"; return 1
   fi
 }
 
@@ -291,11 +329,13 @@ test_patch_script_plan_and_check() {
     || { echo "--plan failed"; return 1; }
   local n
   n="$(grep -c '^ *[0-9]*\. \(patch\|series\)' "$TMP/plan" || true)"
-  # 20 driver/series steps + the board DTS row that ORDER.md documents but the
-  # script does not apply = 21 rows. Phase 16 added 24-scp-clock (the SCP's own
-  # clock provider, which neither the vcodec nor the mtk_scp series names); if
-  # this number moves again, ORDER.md moves with it.
-  [[ "$n" -eq 20 ]] || { echo "the plan lists $n steps, ORDER.md says 21"; return 1; }
+  # 24 driver/series steps + the board DTS row that ORDER.md documents but the
+  # script does not apply = 25 rows. Phase 16 added 24-scp-clock (the SCP's own
+  # clock provider, which neither the vcodec nor the mtk_scp series names);
+  # phase 22 added the four imported video patches (ORDER.md rows 11-14), which
+  # stand in for the two series that never got URLs. If this number moves again,
+  # ORDER.md moves with it -- and this test is here so it cannot move silently.
+  [[ "$n" -eq 24 ]] || { echo "the plan lists $n steps, ORDER.md says 25"; return 1; }
   # the stack's local files all exist and are hashed in the plan
   TARKIN_ML_ART="$TMP/art" bash "$ML/scripts/mainline-patch.sh" --check >"$TMP/check" 2>&1 \
     || { echo "--check failed; see below"; cat "$TMP/check"; return 1; }
