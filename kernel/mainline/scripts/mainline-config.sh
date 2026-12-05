@@ -71,6 +71,21 @@ CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND=y
 CONFIG_DEVFREQ_THERMAL=y
 CONFIG_REGULATOR_MT6359=y
 CONFIG_MTK_SCPSYS_PM_DOMAINS=y
+# Phase 22: the video decoder. CONFIG_COMMON_CLK_MT8189_VCODEC is the one that
+# is easy to get wrong -- it is not an upstream symbol, it is created by
+# mainline-mt8189-vcodec.patch, so a tree built without row 11 of ORDER.md has
+# no such option and the decoder node's clocks never resolve. The three below it
+# are the driver, the co-processor firmware loader and the mailbox channel the
+# decoder's register writes go through.
+CONFIG_MEDIA_SUPPORT=y
+CONFIG_VIDEO_DEV=y
+CONFIG_COMMON_CLK_MT8189_VCODEC=y
+CONFIG_VIDEO_MEDIATEK_VCODEC=y
+CONFIG_VIDEO_MEDIATEK_VCODEC_SCP=y
+CONFIG_MTK_SCP=y
+CONFIG_RPMSG_MTK_SCP=y
+CONFIG_MTK_IOMMU=y
+CONFIG_MTK_SMI=y
 "
 
 # Is the target a kernel tree? A source tree has Makefile + Kconfig at its root;

@@ -77,6 +77,16 @@ STACK=(
   "series:24-scp-clock"
   "series:75-scp"
   "series:50-vcodec"
+  # Phase 22: the four patches the quigon port actually uses for hardware
+  # decode, imported verbatim. They are local files now rather than the posted
+  # v13 series (which is still under review and cannot be fetched reproducibly),
+  # and they carry two things the posted series does not: the SCP platform data
+  # for MT8189 and the vdec-core clock provider. They apply after the clock
+  # series because three of their files are created by it -- see ORDER.md.
+  "patch:quigon/mainline-mt8189-vcodec.patch"
+  "patch:quigon/mainline-mt8189-vdec-gce-fixes.patch"
+  "patch:quigon/mainline-mt8189-vcodec-wip.patch"
+  "patch:quigon/mainline-mt8189-vdec-working.patch"
   "patch:quigon/mainline-mt8189-display.patch"
   "patch:quigon/mainline-mtk-crtc-route-priv.patch"
   "patch:quigon/mainline-mt8189-rdma-golden.patch"

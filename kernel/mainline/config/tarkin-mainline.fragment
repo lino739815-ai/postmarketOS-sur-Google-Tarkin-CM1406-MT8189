@@ -197,6 +197,12 @@ CONFIG_V4L2_VP9=y
 CONFIG_VIDEO_MEDIATEK_VCODEC=y
 CONFIG_VIDEO_MEDIATEK_VCODEC_SCP=y
 CONFIG_VIDEO_MEDIATEK_MDP=y
+# Phase 22: the vdec-core clock provider. It is NOT upstream: the four video
+# patches add it (mainline-mt8189-vcodec.patch creates clk-mt8189-vcodec.c and
+# its Kconfig entry). The decoder node's "vdec-soc-vdec"/"vdec" clocks and the
+# larb4 "smi" clock come from it, so without this line the decoder cannot get
+# its clocks and larb4 fails to probe.
+CONFIG_COMMON_CLK_MT8189_VCODEC=y
 # The co-processor. MTK_SCP compiles the rproc and the SCP IPI mailbox; MTK_SCP
 # alone is not enough on this SoC, because its SCP has two clusters and a
 # secure-domain register that only the mt8189 platform data describes.

@@ -22,21 +22,45 @@ dependency below is not satisfied.
 | 8 | `series/24-scp-clock.series` | upstream series (URL) | `clk-mt8189-scp.c`, `COMMON_CLK_MT8189_SCP` | — |
 | 9 | `series/75-scp.series` | upstream series (URL) | `mtk_scp.c` platform data, `mt8189-scp` compatible | **8** (the clock this node consumes) |
 | 10 | `series/50-vcodec.series` | upstream series (URL) | `mt8189-vcodec-dec` compatible, decoder pdata | **1** (the node using it), **9** (the SCP phandle) |
-| 11 | `patches/quigon/mainline-mt8189-display.patch` | local | `mtk_dvo.c`, `phy-mtk-edp.c`, `mt8189-mmsys.h` | **7** |
-| 12 | `patches/quigon/mainline-mtk-crtc-route-priv.patch` | local | — | **11** (`mtk_crtc.c`) |
-| 13 | `patches/quigon/mainline-mt8189-rdma-golden.patch` | local | — | **12** (`mtk_disp_rdma.c`) |
-| 14 | `series/60-pcie.series` | upstream series (URL) | T-PHY bindings | — |
-| 15 | `patches/quigon/mainline-pcie-gen3-chromeos-init.patch` | local | — | **14** |
-| 16 | `series/70-smi.series` | upstream series (URL) | `mtk-smi` MT8189 data | **2** |
-| 17 | `patches/quigon/mainline-mt8189-smi-bus-sel.patch` | local | — | **16** |
-| 18 | `patches/quigon/mainline-mtk-wdt-arm-at-boot.patch` | local | — | — |
-| 19 | `patches/quigon/mainline-mtk-wdt-stop-in-sleep.patch` | local | — | **18** (same file, later hunk region) |
-| 20 | `patches/quigon/mainline-mt8189-suspend.patch` | local | — | **11**, **14** (`mtk_dp.c`, `pcie-mediatek-gen3.c`) |
-| 21 | `dts/mt8189-tarkin.dts` | ours | — | **1, 2, 3, 4, 7, 14, 16, 20** |
+| 11 | `patches/quigon/mainline-mt8189-vcodec.patch` | local | `clk-mt8189-vcodec.c`, both video bindings, MT8189 vcodec pdata, **MT8189 SCP of_data** | **2** (Kconfig/Makefile + `mediatek,mt8189-clk.h`), **10** |
+| 12 | `patches/quigon/mainline-mt8189-vdec-gce-fixes.patch` | local | — | **11** (same files, later hunks; the GCE/IPI half) |
+| 13 | `patches/quigon/mainline-mt8189-vcodec-wip.patch` | local | — | **12** |
+| 14 | `patches/quigon/mainline-mt8189-vdec-working.patch` | local | — (quigon DTSI stripped) | **13** |
+| 15 | `patches/quigon/mainline-mt8189-display.patch` | local | `mtk_dvo.c`, `phy-mtk-edp.c`, `mt8189-mmsys.h` | **7** |
+| 16 | `patches/quigon/mainline-mtk-crtc-route-priv.patch` | local | — | **15** (`mtk_crtc.c`) |
+| 17 | `patches/quigon/mainline-mt8189-rdma-golden.patch` | local | — | **16** (`mtk_disp_rdma.c`) |
+| 18 | `series/60-pcie.series` | upstream series (URL) | T-PHY bindings | — |
+| 19 | `patches/quigon/mainline-pcie-gen3-chromeos-init.patch` | local | — | **18** |
+| 20 | `series/70-smi.series` | upstream series (URL) | `mtk-smi` MT8189 data, `mediatek,mt8189-memory-port.h` | **2** |
+| 21 | `patches/quigon/mainline-mt8189-smi-bus-sel.patch` | local | — | **20** |
+| 22 | `patches/quigon/mainline-mtk-wdt-arm-at-boot.patch` | local | — | — |
+| 23 | `patches/quigon/mainline-mtk-wdt-stop-in-sleep.patch` | local | — | **22** (same file, later hunk region) |
+| 24 | `patches/quigon/mainline-mt8189-suspend.patch` | local | — | **15**, **18** (`mtk_dp.c`, `pcie-mediatek-gen3.c`) |
+| 25 | `dts/mt8189-tarkin.dts` | ours | — | **1, 2, 3, 4, 7, 18, 20, 24** |
 
-## Why the video decoder is three rows and not one
+Rows 11-14 are the MT8189 video stack, and they exist because rows 9 and 10
+never had URLs to fetch. `series/50-vcodec.series` and `series/75-scp.series`
+are still empty stubs: the vcodec series (v13) and the SCP series (v3) are both
+still under review, and the patchers refuse to guess a URL. Rather than leave
+the decoder unreachable, the four patches the reference port measures on real
+hardware are imported verbatim and hashed into `quigon/PROVENANCE.txt`. They
+supersede rows 9 and 10 where they overlap -- these four also carry the MT8189
+SCP `of_data`, so the SCP binds from a local patch instead of a posted series.
 
-Steps 8, 9 and 10 add the MT8189 video decoder, and the split is not cosmetic.
+**Row 11 needs row 2 first, and that is the one real constraint.** The vcodec
+patch edits `drivers/clk/mediatek/{Kconfig,Makefile}` and needs
+`include/dt-bindings/clock/mediatek,mt8189-clk.h`; all three are created by
+`series/20-clocks.series`. Verified by `git apply --check` against current
+master: every media, remoteproc, mailbox and binding hunk applies, and only
+those three files fail. That is an ordering fact, not damage to the patch.
+
+## Why the video decoder is now seven rows and not one
+
+Steps 8, 9, 10 and 11-14 add the MT8189 video decoder, and the split is not
+cosmetic. (Steps 9 and 10 are the posted series that never got URLs; step 11
+is the imported patch that replaces them in practice. Read the paragraph below
+as the reason the *ordering* looks like this, then note that row 11 already
+contains what rows 9 and 10 promised.)
 Step 8 is the SCP's clock provider, which is a real dependency and the one that
 is easiest to miss: `mtk_scp` probes for its clock before it looks for firmware,
 so without a registered provider it fails early and the only symptom is a
