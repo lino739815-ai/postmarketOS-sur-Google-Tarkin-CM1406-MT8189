@@ -60,7 +60,6 @@ RESULTS=""
 record() { RESULTS="${RESULTS}$1|$2|$3
 "; }
 
-# render_node: 1 if /dev/dri/renderD* exists
 has_render_node() {
     for n in /dev/dri/renderD*; do
         [ -e "$n" ] && return 0
@@ -72,33 +71,28 @@ has_card0() {
     return 1
 }
 
-# pkg_installed <name>: 1 if apk knows the package
 pkg_installed() {
     [ -n "$1" ] || return 1
     apk info -e "$1" >/dev/null 2>&1
 }
 
-# svc_enabled <name>: 1 if the OpenRC service is enabled in default runlevel
 svc_enabled() {
     [ -n "$1" ] || return 1
     [ -e "/etc/runlevels/default/$1" ] && return 0
     return 1
 }
 
-# svc_installed <name>: 1 if /etc/init.d/<name> exists
 svc_installed() {
     [ -n "$1" ] || return 1
     [ -x "/etc/init.d/$1" ] && return 0
     return 1
 }
 
-# desktop_for_conf: read DESKTOP= from /etc/tarkin/desktop
 conf_desktop() {
     [ -r /etc/tarkin/desktop ] || return 1
     sed -n 's/^DESKTOP=//p' /etc/tarkin/desktop 2>/dev/null | tail -1 | sed 's/^$//'
 }
 
-# dm_for <desktop>: display manager name
 dm_for() {
     case "$1" in
         kde)   echo sddm ;;
@@ -108,7 +102,6 @@ dm_for() {
     esac
 }
 
-# svc_for <desktop>: session service name
 svc_for() {
     case "$1" in
         minimal) echo tarkin-x ;;
@@ -117,18 +110,63 @@ svc_for() {
     esac
 }
 
-# pkgs_for <desktop>: space-separated package names
+# pkgs_for <desktop>: echo one package name per line (no word splitting needed)
 pkgs_for() {
     case "$1" in
         kde)
-            echo "plasma-desktop plasma-workspace sddm xorg-server xf86-input-libinput elogind polkit font-noto" ;;
+            cat <<'EOF'
+plasma-desktop
+plasma-workspace
+sddm
+xorg-server
+xf86-input-libinput
+elogind
+polkit
+font-noto
+EOF
+            ;;
         gnome)
-            echo "gnome-shell gnome-session gdm xorg-server xf86-input-libinput elogind polkit font-noto" ;;
+            cat <<'EOF'
+gnome-shell
+gnome-session
+gdm
+xorg-server
+xf86-input-libinput
+elogind
+polkit
+font-noto
+EOF
+            ;;
         xfce)
-            echo "xfce4 xfce4-session xfce4-panel xfce4-terminal thunar lightdm lightdm-gtk-greeter xorg-server xf86-input-libinput elogind polkit font-noto" ;;
+            cat <<'EOF'
+xfce4
+xfce4-session
+xfce4-panel
+xfce4-terminal
+thunar
+lightdm
+lightdm-gtk-greeter
+xorg-server
+xf86-input-libinput
+elogind
+polkit
+font-noto
+EOF
+            ;;
         minimal)
-            echo "xfwm4 xfce4-terminal xfce4-panel thunar tint2 xinit xorg-server xf86-input-libinput font-noto" ;;
-        *)     echo "" ;;
+            cat <<'EOF'
+xfwm4
+xfce4-terminal
+xfce4-panel
+thunar
+tint2
+xinit
+xorg-server
+xf86-input-libinput
+font-noto
+EOF
+            ;;
+        *)     : ;;
     esac
 }
 
@@ -182,24 +220,24 @@ record drm-card "$([ "$C0" = 1 ] && echo detected || echo driver_missing)" \
 for d in kde gnome xfce minimal none; do
     DM="$(dm_for "$d")"
     SVC="$(svc_for "$d")"
-    PKGS="$(pkgs_for "$d")"
     NRN="$(needs_render_node "$d")"
 
-    # Is the desktop configured?
     if [ "$CONF_DESKTOP" = "$d" ]; then
         configured="yes"
     else
         configured="no"
     fi
 
-    # Are its packages installed?
+    # Are its packages installed? Read one per line to avoid word splitting.
     missing=""
-    # shellcheck disable=SC2086
-    for p in $PKGS; do
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
         if ! pkg_installed "$p"; then
-            missing="$missing $p"
+            missing="${missing:+$missing }$p"
         fi
-    done
+    done <<PKGS
+$(pkgs_for "$d")
+PKGS
 
     # Is its DM installed?
     dm_state="not_installed"
@@ -252,7 +290,7 @@ for d in kde gnome xfce minimal none; do
         "configured=$configured missing_packages=$missing dm=$dm_state($dm_detail) svc=$svc_state($svc_detail) render=$render_state($render_detail)"
 done
 
-# Overall verdict
+# --- output ------------------------------------------------------------------
 OVERALL="not_validated"
 if [ "$CONF_DESKTOP" != none ]; then
     if [ "$RN" = 0 ] && [ "$(needs_render_node "$CONF_DESKTOP")" = 1 ]; then
@@ -266,7 +304,6 @@ else
     OVERALL="session_available"
 fi
 
-# --- output ------------------------------------------------------------------
 if [ "$JSON" = 1 ]; then
     j() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'; }
     printf '{\n'

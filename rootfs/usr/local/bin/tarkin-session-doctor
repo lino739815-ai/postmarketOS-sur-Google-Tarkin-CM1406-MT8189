@@ -110,20 +110,67 @@ svc_for() {
     esac
 }
 
+# pkgs_for <desktop>: echo one package name per line (no word splitting needed)
 pkgs_for() {
     case "$1" in
         kde)
-            echo "plasma-desktop plasma-workspace sddm xorg-server xf86-input-libinput elogind polkit font-noto" ;;
+            cat <<'EOF'
+plasma-desktop
+plasma-workspace
+sddm
+xorg-server
+xf86-input-libinput
+elogind
+polkit
+font-noto
+EOF
+            ;;
         gnome)
-            echo "gnome-shell gnome-session gdm xorg-server xf86-input-libinput elogind polkit font-noto" ;;
+            cat <<'EOF'
+gnome-shell
+gnome-session
+gdm
+xorg-server
+xf86-input-libinput
+elogind
+polkit
+font-noto
+EOF
+            ;;
         xfce)
-            echo "xfce4 xfce4-session xfce4-panel xfce4-terminal thunar lightdm lightdm-gtk-greeter xorg-server xf86-input-libinput elogind polkit font-noto" ;;
+            cat <<'EOF'
+xfce4
+xfce4-session
+xfce4-panel
+xfce4-terminal
+thunar
+lightdm
+lightdm-gtk-greeter
+xorg-server
+xf86-input-libinput
+elogind
+polkit
+font-noto
+EOF
+            ;;
         minimal)
-            echo "xfwm4 xfce4-terminal xfce4-panel thunar tint2 xinit xorg-server xf86-input-libinput font-noto" ;;
-        *)     echo "" ;;
+            cat <<'EOF'
+xfwm4
+xfce4-terminal
+xfce4-panel
+thunar
+tint2
+xinit
+xorg-server
+xf86-input-libinput
+font-noto
+EOF
+            ;;
+        *)     : ;;
     esac
 }
 
+# needs_render_node <desktop>: 1 for GL-only desktops
 needs_render_node() {
     case "$1" in
         kde|gnome) echo 1 ;;
@@ -172,7 +219,6 @@ record session-console "configured" "tarkin-console owns tty1 (cage + foot)"
 for d in kde gnome xfce minimal none; do
     DM="$(dm_for "$d")"
     SVC="$(svc_for "$d")"
-    PKGS="$(pkgs_for "$d")"
     NRN="$(needs_render_node "$d")"
 
     if [ "$CONF_DESKTOP" = "$d" ]; then
@@ -182,12 +228,14 @@ for d in kde gnome xfce minimal none; do
     fi
 
     missing=""
-    # shellcheck disable=SC2086
-    for p in $PKGS; do
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
         if ! pkg_installed "$p"; then
-            missing="$missing $p"
+            missing="${missing:+$missing }$p"
         fi
-    done
+    done <<PKGS
+$(pkgs_for "$d")
+PKGS
 
     dm_state="not_installed"
     dm_detail="no display manager"

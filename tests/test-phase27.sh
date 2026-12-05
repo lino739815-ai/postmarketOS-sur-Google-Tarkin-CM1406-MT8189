@@ -251,6 +251,8 @@ test_doctors_state_values() {
     states="installed configured session_available service_missing dependency_missing driver_missing unsupported not_validated"
     for doc in "$DOCTOR_DESKTOP" "$DOCTOR_SESSION"; do
         js="$("$doc" --json 2>/dev/null)" || continue
+        # The state list is iterated word by word; shellcheck's SC2086 is
+        # noise here because the words are fixed, trusted identifiers.
         # shellcheck disable=SC2086
         for s in $states; do
             :  # state values are used as JSON values; just ensure no unknown ones
