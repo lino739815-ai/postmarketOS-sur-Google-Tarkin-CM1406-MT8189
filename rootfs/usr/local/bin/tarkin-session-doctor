@@ -182,8 +182,8 @@ for d in kde gnome xfce minimal none; do
     fi
 
     missing=""
-    set -- $PKGS
-    for p; do
+    # shellcheck disable=SC2086  # intentional word split over the package list
+    for p in $PKGS; do
         if ! pkg_installed "$p"; then
             missing="$missing $p"
         fi
