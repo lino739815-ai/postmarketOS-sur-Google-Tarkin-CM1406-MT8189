@@ -36,7 +36,6 @@ MANIFEST="$ROOT/packages/manifest.sh"
 DESKTOP_DIR="$ROOT/packages/desktops"
 INSTALLER="$ROOT/install/install-usb.sh"
 LIBDESKTOP="$ROOT/scripts/lib-desktop.sh"
-# shellcheck source=scripts/lib-desktop.sh
 ROOTFS="$ROOT/rootfs"
 DOCTOR_DESKTOP="$ROOTFS/usr/local/bin/tarkin-desktop-doctor"
 DOCTOR_SESSION="$ROOTFS/usr/local/bin/tarkin-session-doctor"
@@ -145,6 +144,7 @@ test_installer_desktop_option() {
 test_desktop_packages_matches_manifest() {
     # desktop_packages() from lib-desktop.sh must return the same set as the
     # packages/desktops/ files.
+# shellcheck source=scripts/lib-desktop.sh
     . "$LIBDESKTOP"
     . "$MANIFEST"
     local d
@@ -166,6 +166,7 @@ test_desktop_packages_matches_manifest() {
 }
 
 test_desktop_needs_render_node_honest() {
+# shellcheck source=scripts/lib-desktop.sh
     . "$LIBDESKTOP"
     [[ "$(desktop_needs_render_node kde)" == 1 ]] || { echo "kde needs a render node"; return 1; }
     [[ "$(desktop_needs_render_node gnome)" == 1 ]] || { echo "gnome needs a render node"; return 1; }
@@ -175,6 +176,7 @@ test_desktop_needs_render_node_honest() {
 }
 
 test_desktop_session_can_start_honest() {
+# shellcheck source=scripts/lib-desktop.sh
     . "$LIBDESKTOP"
     # With no render node, only XFCE and Minimal can start.
     [[ "$(desktop_session_can_start kde 0)" == 0 ]] || { echo "kde can start without render node"; return 1; }
