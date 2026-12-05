@@ -131,16 +131,39 @@ CONFIG_INPUT=y
 CONFIG_RFKILL_INPUT=y
 
 # --- display (stage 3) -------------------------------------------------------
+#
+# THE INTERNAL PANEL is eDP through the MediaTek DP/eDP transmitter, and its
+# timings come from its own EDID (compatible "edp-panel"). DRM_PANEL_EDP is
+# therefore an exact requirement, not a convenience: without it the aux-bus
+# panel never binds and the machine has a DRM device with no connector on it.
+#
+# DRM_MEDIATEK_DP is the transmitter's driver: the quigon display patch adds
+# the mt8189-edp-tx compatible to this driver rather than adding a new one (see
+# kernel/mainline/patches/quigon/mainline-mt8189-display.patch, mtk_dp_of_match).
+# PHY_MTK_EDP is its PHY, added by the same patch (drivers/phy/mediatek).
+#
+# NOT ENABLED, and the reason is a missing driver rather than a missing option:
+# DRM_MEDIATEK_HDMI and DRM_MEDIATEK_HDMI_V2 drive MediaTek's *own* HDMI block.
+# The CM1406 has no such block -- its external display path is DSI0 into an ITE
+# IT61620 DSI-to-HDMI bridge, and `ite,it61620` appears zero times in
+# torvalds/linux. Enabling HDMI here would select a driver for hardware the
+# board does not have. docs/DISPLAY.md has the full evidence.
 CONFIG_DRM=y
 CONFIG_DRM_MEDIATEK=y
 CONFIG_DRM_MEDIATEK_DP=y
 CONFIG_PHY_MTK_EDP=y
 CONFIG_DRM_PANEL_EDP=y
 CONFIG_DRM_DISPLAY_DP_AUX_BUS=y
+# The backlight is PWM through the display PWM block, gated by a GPIO enable.
 CONFIG_PWM=y
 CONFIG_PWM_MTK_DISP=y
 CONFIG_BACKLIGHT_CLASS_DEVICE=y
 CONFIG_BACKLIGHT_PWM=y
+# DRM_PANEL_EDP also `depends on PM`, and PM is =y in the base configuration
+# already (it is not restated here: a symbol stated twice can disagree with
+# itself after a merge, which is why tests reject duplicates). The parent that
+# is worth stating is BACKLIGHT_CLASS_DEVICE above -- if that ever became =m,
+# the panel would silently not bind.
 
 # --- GPU (stage 4) -----------------------------------------------------------
 # Panfrost speaks the DRM render-node ABI; this is the whole point of leaving
@@ -197,10 +220,26 @@ CONFIG_CROS_EC_CHARDEV=m
 CONFIG_KEYBOARD_CROS_EC=m
 CONFIG_I2C_MT65XX=y
 CONFIG_I2C_CROS_EC_TUNNEL=m
+#
+# INPUT: keyboard through the EC, touchpad through I2C-HID.
+#
+# The keyboard has no driver of its own to enable beyond CROS_EC_SPI: the EC
+# scans the matrix and sends keycodes, and KEYBOARD_CROS_EC is the consumer.
+#
+# The touchpad is hid-over-i2c at 0x15 (see the DTS): I2C_HID_OF is the OF
+# transport and HID_MULTITOUCH is what turns its reports into a clickpad with
+# gestures. I2C_HID_OF_ELAN is for Elan parts that need quirk handling before
+# the HID descriptor can be read; the board's Elan variant at 0x2c is the plain
+# `elan,ekth3000` driver (MOUSE_ELAN_I2C), so both paths are kept.
 CONFIG_MOUSE_ELAN_I2C=m
+CONFIG_I2C_HID=m
 CONFIG_I2C_HID_OF=m
 CONFIG_I2C_HID_OF_ELAN=m
 CONFIG_HID_MULTITOUCH=m
+# Keyboard backlight, if the fitted keyboard has one. LEDS_CLASS is its parent;
+# the driver hangs off MFD_CROS_EC_DEV, which is =y above.
+CONFIG_LEDS_CLASS=m
+CONFIG_CROS_KBD_LED_BACKLIGHT=m
 
 # --- battery and charging (phase 25) -----------------------------------------
 # Tarkin's battery is an SBS gauge at 0x0f on the EC's I2C tunnel -- it is NOT on

@@ -76,7 +76,14 @@ bluez-deprecated
 # *same* packages carry the software rasteriser (llvmpipe/pixman, always usable)
 # and the hardware driver (panfrost, only usable if the ChromeOS kernel exposes a
 # DRM render node -- see docs/GRAPHICS.md, section "What is proven").
+# libdrm is the userspace half of DRM/KMS: seatd, Mesa and any DRM client
+# need it. It is listed explicitly (it is also pulled in by mesa as a
+# dependency) so the display stack's dependency is explicit instead of silent.
+# No package-name words appear in this comment on purpose: check-packages.sh
+# expands these variables unquoted and would otherwise treat comment words as
+# package names.
 TARKIN_PKGS_GRAPHICS="
+libdrm
 mesa
 mesa-egl
 mesa-gbm

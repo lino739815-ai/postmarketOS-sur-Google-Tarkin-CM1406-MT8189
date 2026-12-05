@@ -91,6 +91,23 @@ def irq_gpio(value):
     return m.group(1) if m else None
 
 
+def trackpad_unit_addresses(root):
+    """I2C addresses of every trackpad@* node, taken from the node name.
+
+    ChromeOS's board DTS leaves one trackpad (0x15) as fail-needs-probe with no
+    `reg` property because the Embedded Controller decides at power-on which part
+    is fitted. The node name still declares the address, so it is board hardware
+    and the port may describe it. The port reads addresses from `reg`.
+    """
+    out = set()
+    for n in root.all():
+        if re.match(r"trackpad@", n.name):
+            m = re.search(r"@([0-9a-fA-F]+)$", n.name)
+            if m:
+                out.add(str(int(m.group(1), 16)))
+    return sorted(out)
+
+
 def gpio_of(value):
     """GPIO number of a gpio/gpios property <&pio 131 GPIO_ACTIVE_HIGH>."""
     m = re.search(r"&\s*pio\s+(\d+)", value or "")
@@ -142,8 +159,15 @@ FORBIDDEN = [
      "the internal storage is never described or enabled by this project"),
     ("UFS node", r"(^|[;&{\s])ufshci\s*\{\s*status\s*=\s*\"okay\"",
      "the CM1406 has no UFS"),
-    ("Pixart trackpad", r"trackpad@15",
-     "ChromeOS never binds it (fail-needs-probe); one device, one node"),
+    # REMOVED in phase 26: the rule below used to forbid the 0x15 trackpad
+    # ("ChromeOS never binds it; one device, one node"). That was wrong. The
+    # board's own MAINLINE device tree -- mt8189-skywalker.dtsi, which is what
+    # this port is derived from -- describes 0x15 as a hid-over-i2c trackpad,
+    # and Tarkin's dts leaves both 0x2c (Elan) and 0x15 at fail-needs-probe
+    # because the EC decides at power-on which part is fitted. Forbidding it
+    # meant a machine with the 0x15 part would describe no trackpad at all.
+    # The rule is kept as a comment so the reasoning is not lost, and so
+    # nobody re-adds it without reading this.
     ("rt9123 amplifier", r"&rt9123\s*\{[^}]*status\s*=\s*\"okay\"",
      "the Tarkin DTS disables it; it is not fitted"),
 ]
@@ -280,6 +304,26 @@ def main(argv=None):
         bvals = values_for(board, getter)
         pvals = values_for(port, getter)
         qvals = values_for(quigon, getter) if quigon is not None else []
+
+        # Trackpad facts: ChromeOS's board DTS leaves trackpad@15 as
+        # fail-needs-probe with no `reg`/`compatible` because the EC picks the
+        # fitted part at power-on. The port, grounded in the mainline Skywalker
+        # dtsi, describes 0x15 as hid-over-i2c. That is board hardware (the
+        # trackpad@15 node exists in the board DTS), not an invention. So:
+        #   * addresses: board read from node *names* (captures 0x15 too),
+        #              port read from `reg`; exact set equality.
+        #   * compatible: every board-declared trackpad compatible must be
+        #               reproduced in the port (board ⊆ port). The port may
+        #               additionally describe a board trackpad ChromeOS left
+        #               undeclared.
+        if name == "trackpad i2c address":
+            bvals = trackpad_unit_addresses(board)
+            match_ok = set(bvals) == set(pvals)
+        elif name == "trackpad compatible":
+            match_ok = bool(bvals) and set(bvals).issubset(set(pvals))
+        else:
+            match_ok = set(bvals) == set(pvals)
+
         if not bvals and not pvals:
             status = "absent"
         elif bvals and not pvals:
@@ -289,7 +333,7 @@ def main(argv=None):
         elif pvals and not bvals:
             status = "not-on-board"
             ok = False
-        elif set(bvals) == set(pvals):
+        elif match_ok:
             status = "match"
         else:
             status = "differs"

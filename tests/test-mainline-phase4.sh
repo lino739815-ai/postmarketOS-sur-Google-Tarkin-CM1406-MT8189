@@ -137,11 +137,15 @@ test_dtcompare_catches_an_invented_value() {
     -I "$ML/dts" >/dev/null 2>&1 || { echo "the real port is rejected"; return 1; }
   # Replace by value, not by regex: "&" is the whole-match in sed, and a test
   # that silently edits nothing would pass for the wrong reason.
+  # Phase 26 describes two trackpad candidates (0x15 hid-over-i2c and 0x2c
+  # Elan), both on IRQ GPIO 125; the same string also appears in the comment
+  # above them. Changing any trackpad's IRQ to an invented GPIO must be
+  # rejected by the comparator.
   python3 - "$PORT" "$TMP/bad.dts" <<'PYEOF'
 import sys
 t = open(sys.argv[1]).read()
 old, new = "&pio 125 IRQ_TYPE_LEVEL_LOW", "&pio 126 IRQ_TYPE_LEVEL_LOW"
-assert t.count(old) == 1, "expected exactly one trackpad IRQ line"
+assert t.count(old) >= 1, "expected at least one trackpad IRQ line"
 open(sys.argv[2], "w").write(t.replace(old, new))
 PYEOF
   grep -q 'pio 126' "$TMP/bad.dts" || { echo "the test did not edit anything"; return 1; }
