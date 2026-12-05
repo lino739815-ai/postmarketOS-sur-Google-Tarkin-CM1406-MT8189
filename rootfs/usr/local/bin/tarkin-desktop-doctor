@@ -49,8 +49,10 @@ is_tarkin() {
         esac
     fi
     if [ -r /proc/device-tree/compatible ]; then
-        tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null \
-            | grep -qiE 'tarkin|mt8189' && return 0
+        if tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null \
+                | grep -qiE 'tarkin|mt8189'; then
+            return 0
+        fi
     fi
     return 1
 }
