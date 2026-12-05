@@ -1,0 +1,258 @@
+#!/bin/sh
+# tarkin-input-doctor - read-only diagnosis of the internal keyboard and
+# touchpad on the CM1406 (MT8189 / Tarkin).
+#
+# WHAT THIS TOOL IS FOR
+#   "The keys do nothing" and "the pointer does not move" have different causes:
+#   the ChromeOS EC may not have probed on SPI (so no keyboard device exists),
+#   the keymap may be missing (cros_ec_keyb refuses to probe without it), the
+#   trackpad may be the 0x15 hid-over-i2c part or the 0x2c Elan part (the EC
+#   decides at power-on), or i2c-hid/hid-multitouch may not be built. Each
+#   level below is one of those, in dependency order.
+#
+# WHAT IT NEVER DOES
+#   It reads /sys, /proc, device-tree nodes and `--help` output. It does not
+#   write anything, it does not load a module, it does not rebind a driver, and
+#   it does not press a key. `--json` exists for a bug report.
+#
+# WHAT IT CANNOT KNOW
+#   An input device node is not proof a keypress reaches userspace: the keymap
+#   may translate it to nothing, or nothing at all. Each level is reported as it
+#   reads, never smoothed over. Nothing here proves a key or a gesture works.
+#
+# Exit: 0 = every level that can be checked is ok
+#       1 = at least one level failed
+#       3 = this is not the CM1406 (no board match), so nothing was measured
+#
+# Levels: board, keyboard_device, keyboard_transport, keyboard_keymap,
+#         keyboard_backlight, touchpad_device, touchpad_bus, touchpad_driver,
+#         touchpad_multitouch, libinput, validated
+
+set -u
+
+JSON=0
+for arg in "$@"; do
+    case "$arg" in
+        --json) JSON=1 ;;
+        --help|-h)
+            sed -n '2,30p' "$0" | sed 's/^# \\{0,1\\}//'
+            exit 0 ;;
+        *)
+            echo "unknown option: $arg (try --help)" >&2
+            exit 2 ;;
+    esac
+done
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# The board check. DMI product name is the CM1406; the SoC compatible is the
+# fallback for a device tree that has no DMI. Both absent means "not here".
+is_tarkin() {
+    if [ -r /sys/devices/virtual/dmi/id/product_name ]; then
+        case "$(cat /sys/devices/virtual/dmi/id/product_name 2>/dev/null)" in
+            *CM1406*|*Tarkin*|*tarkin*) return 0 ;;
+        esac
+    fi
+    if [ -r /proc/device-tree/compatible ]; then
+        tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null \
+            | grep -qiE 'tarkin|mt8189' && return 0
+    fi
+    return 1
+}
+
+RESULTS=""
+record() { RESULTS="${RESULTS}$1|$2|$3
+"; }
+
+# ---- keyboard device --------------------------------------------------------
+# The internal keyboard is scanned by the ChromeOS EC and presented as an evdev
+# input device (cros_ec_keyb). Without linux,keymap the driver refuses to probe.
+KBD_STATE="driver_missing"; KBD_DETAIL="no keyboard input device (KEYBOARD_CROS_EC, cros_ec_keyb not bound)"
+KBD_DEV=""
+for d in /sys/class/input/*; do
+    [ -d "$d" ] || continue
+    nm="$(cat "$d/name" 2>/dev/null)"
+    case "$nm" in
+        *cros_ec*|*Keyboard*|*keyboard*|*EC*)
+            KBD_STATE="detected"
+            KBD_DEV="$(basename "$d")"
+            KBD_DETAIL="keyboard device '$KBD_DEV' ($nm)"
+            break ;;
+    esac
+done
+
+# ---- keyboard transport -----------------------------------------------------
+# The keyboard reaches the AP over the EC's SPI bus (spi0, EC interrupt 132).
+KBD_T_STATE="driver_missing"; KBD_T_DETAIL="no EC SPI keyboard transport in the device tree"
+if [ -d /sys/bus/spi/devices ]; then
+    for s in /sys/bus/spi/devices/*; do
+        [ -e "$s" ] || continue
+        nm="$(cat "$s/modalias" 2>/dev/null)"
+        case "$nm" in
+            *cros_ec_spi*|*spi-cros-ec*)
+                KBD_T_STATE="detected"
+                KBD_T_DETAIL="EC on SPI ($nm)"
+                break ;;
+        esac
+    done
+fi
+
+# ---- keyboard keymap --------------------------------------------------------
+# cros_ec_keyb will not register an input device without linux,keymap. We can
+# only see the *result* (a keyboard device exists), which implies a keymap was
+# supplied to the driver at build/bind time. Absence of a device is reported
+# below; presence is "detected", never "proven correct".
+KBD_K_STATE="not_validated"; KBD_K_DETAIL="keymap presence is implied by a bound keyboard device; the compiled-in keymap is not readable from userspace"
+if [ "$KBD_STATE" = "detected" ]; then
+    KBD_K_STATE="detected"
+    KBD_K_DETAIL="keyboard device bound (implies linux,keymap was supplied to cros_ec_keyb)"
+fi
+
+# ---- keyboard backlight -----------------------------------------------------
+# If the fitted keyboard has one, CROS_KBD_LED_BACKLIGHT exposes it as an LED.
+KBD_BL_STATE="driver_missing"; KBD_BL_DETAIL="no /sys/class/leds/*kbd_backlight* (CROS_KBD_LED_BACKLIGHT not bound or no backlight fitted)"
+for l in /sys/class/leds/*kbd_backlight*; do
+    [ -e "$l" ] || continue
+    KBD_BL_STATE="detected"
+    KBD_BL_DETAIL="keyboard backlight led '$l' present"
+    break
+done
+
+# ---- touchpad device --------------------------------------------------------
+# The trackpad is hid-over-i2c at 0x15 (the part mt8189-skywalker.dtsi expects)
+# or elan,ekth3000 at 0x2c (the ChromeOS alternative); the EC decides at
+# power-on. hid-over-i2c reports its own descriptor, so a HID device at either
+# address is the trackpad.
+TP_STATE="driver_missing"; TP_DETAIL="no HID/input touchpad device (I2C_HID_OF, hid-over-i2c at i2c7 0x15 or elan,ekth3000 at 0x2c)"
+TP_DEV=""
+for h in /sys/bus/hid/devices/*; do
+    [ -e "$h" ] || continue
+    # A touchpad is a HID device whose name/descriptor says touchpad, or any
+    # HID device on this board when no other HID device exists.
+    nm="$(cat "$h/name" 2>/dev/null)"
+    case "$nm" in
+        *touchpad*|*Touchpad*|*Trackpad*|*trackpad*)
+            TP_STATE="detected"
+            TP_DEV="$(basename "$h")"
+            TP_DETAIL="HID touchpad '$TP_DEV' ($nm)"
+            break ;;
+    esac
+done
+# Fallback: any HID device with no other explanation is the trackpad candidate.
+if [ "$TP_STATE" = "missing" ] && [ -d /sys/bus/hid/devices ]; then
+    n=0
+    for h in /sys/bus/hid/devices/*; do [ -e "$h" ] && n=$((n+1)); done
+    if [ "$n" = 1 ]; then
+        for h in /sys/bus/hid/devices/*; do
+            [ -e "$h" ] || continue
+            TP_STATE="detected"; TP_DEV="$(basename "$h")"
+            TP_DETAIL="single HID device '$TP_DEV' (the trackpad candidate; name=$(cat "$h/name" 2>/dev/null))"
+            break
+        done
+    fi
+fi
+
+# ---- touchpad bus -----------------------------------------------------------
+# The trackpad sits on AP_I2C_TCHPAD = i2c7 (GPIO 65/66).
+TP_B_STATE="driver_missing"; TP_B_DETAIL="no i2c7 touchpad bus binding"
+if [ -d /sys/bus/i2c/devices ]; then
+    for i in /sys/bus/i2c/devices/*; do
+        [ -e "$i" ] || continue
+        nm="$(cat "$i/name" 2>/dev/null)"
+        case "$nm" in
+            *i2c-*|*MT8189*|*mt8189*)
+                # i2c adapter names are like "i2c-7"; confirm the bus number.
+                case "$nm" in *7*) TP_B_STATE="detected"; TP_B_DETAIL="i2c bus 7 present"; break ;; esac
+        esac
+    done
+fi
+
+# ---- touchpad driver --------------------------------------------------------
+# hid-multitouch turns the HID descriptor into a clickpad with gestures;
+# elan_i2c binds the plain Elan part directly.
+TP_D_STATE="driver_missing"; TP_D_DETAIL="no touchpad driver bound (hid-multitouch or elan_i2c)"
+for h in /sys/bus/hid/devices/*; do
+    [ -e "$h" ] || continue
+    [ -e "$h/driver" ] || continue
+    drv="$(basename "$(readlink -f "$h/driver" 2>/dev/null)")"
+    case "$drv" in
+        hid-multitouch|elan_i2c)
+            TP_D_STATE="detected"
+            TP_D_DETAIL="touchpad driven by '$drv'"
+            break ;;
+    esac
+done
+
+# ---- touchpad multitouch ----------------------------------------------------
+# hid-multitouch is what reports two-finger scrolling and click-drag.
+TP_M_STATE="driver_missing"; TP_M_DETAIL="hid-multitouch not bound (no two-finger scroll, no click-drag)"
+for h in /sys/bus/hid/devices/*; do
+    [ -e "$h" ] || continue
+    [ -e "$h/driver" ] || continue
+    drv="$(basename "$(readlink -f "$h/driver" 2>/dev/null)")"
+    [ "$drv" = hid-multitouch ] || continue
+    TP_M_STATE="detected"
+    TP_M_DETAIL="hid-multitouch bound ($TP_DEV); two-finger scroll and click-drag available"
+    break
+done
+
+# ---- libinput ---------------------------------------------------------------
+# The desktop (XFCE/Plasma/GNOME) reads the touchpad through libinput.
+LIB_STATE="driver_missing"; LIB_DETAIL="libinput not installed (apk add libinput)"
+if have libinput; then
+    LIB_STATE="detected"
+    LIB_DETAIL="libinput installed; it owns the touchpad in a desktop session"
+fi
+
+# ---- validated --------------------------------------------------------------
+# Nothing in this project has been typed or clicked on a CM1406: no board, no
+# measurement. Every input line is configuration or a runtime read.
+VAL_STATE="not_validated"; VAL_DETAIL="no keyboard or touchpad has been exercised on this board; input is unproven until a mainline kernel boots and binds them"
+
+record keyboard-device    "$KBD_STATE"    "$KBD_DETAIL"
+record keyboard-transport "$KBD_T_STATE"  "$KBD_T_DETAIL"
+record keyboard-keymap    "$KBD_K_STATE"  "$KBD_K_DETAIL"
+record keyboard-backlight "$KBD_BL_STATE" "$KBD_BL_DETAIL"
+record touchpad-device    "$TP_STATE"     "$TP_DETAIL"
+record touchpad-bus       "$TP_B_STATE"   "$TP_B_DETAIL"
+record touchpad-driver    "$TP_D_STATE"   "$TP_D_DETAIL"
+record touchpad-multitouch "$TP_M_STATE"  "$TP_M_DETAIL"
+record libinput           "$LIB_STATE"    "$LIB_DETAIL"
+record validated          "$VAL_STATE"    "$VAL_DETAIL"
+
+if [ "$JSON" = 1 ]; then
+    j() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'; }
+    printf '{\n'
+    printf '  "board":"%s",\n' "$(j "${MODEL:-unknown}")"
+    have=0
+    printf '%s' "$RESULTS" | while IFS='|' read -r n st dt; do
+        [ -n "$n" ] || continue
+        have=$((have + 1))
+        if [ "$have" -gt 1 ]; then printf ',\n'; fi
+        printf '  "%s":{"state":"%s","detail":"%s"}' "$(j "$n")" "$(j "$st")" "$(j "$dt")"
+    done
+    printf ',\n'
+    printf '  "note":"state values are detected/configured/driver_missing/unsupported/not_validated. An input device is not proof a keypress reaches userspace; nothing here has been validated on a CM1406. docs/INPUT.md."\n'
+    printf '}\n'
+else
+    printf '%s\n' "== tarkin-input-doctor"
+    printf '   this machine: MT8189 CM1406, EC keyboard over SPI, hid-over-i2c trackpad on i2c7\\n\\n'
+    printf '%-24s %-14s %s\n' "CHECK" "STATE" "DETAIL"
+    printf '%-24s %-14s %s\n' "------------------------" "--------------" "----------------------------------------------"
+    printf '%s' "$RESULTS" | while IFS='|' read -r n st dt; do
+        [ -n "$n" ] || continue
+        printf '%-24s %-14s %s\n' "$n" "$st" "$dt"
+    done
+    printf '\n'
+    printf '   An input device is not proof a keypress reaches userspace.\\n'
+    printf '   Nothing here has been validated on a CM1406. docs/INPUT.md.\\n'
+fi
+
+is_tarkin || exit 3
+# Exit 0 needs an input path that can actually reach userspace: a keyboard
+# device whose driver bound (implying a keymap) and a touchpad with a driver.
+# libinput is reported but not required for exit 0: X11 can read evdev directly.
+if [ "$KBD_STATE" = "detected" ] && [ "$TP_D_STATE" = "detected" ]; then
+    exit 0
+fi
+exit 1
