@@ -41,13 +41,33 @@ libinput
 brightnessctl
 "
 
-# Wi-Fi (MT7925) and Bluetooth
+# Wi-Fi (MediaTek MT7925, PCIe 14c3:7925) and Bluetooth (MT7925, USB
+# 13d3:3602) -- docs/WIRELESS.md has the evidence.
+#
+# What is NOT here and why:
+#   linux-firmware-mediatek  supplies mediatek/mt7925/*.bin. The firmware is
+#                            redistributable (linux-firmware has a licence for
+#                            it) but it is not a *userspace* dependency: the
+#                            kernel loads it, and installing it through the
+#                            firmware channel keeps one source of truth. See
+#                            kernel/mainline/scripts/mainline-firmware.sh and
+#                            `tarkin-firmware`.
+#   bluez-openrc             IS here: bluez alone ships no /etc/init.d/bluetooth
+#                            (checked in Alpine main/bluez APKBUILD, where the
+#                            initd is in the -openrc subpackage). Without it the
+#                            installer's `enable_svc bluetooth default` finds no
+#                            service and Bluetooth never starts, while `bluez`
+#                            installs cleanly -- a silent hole.
+#   pciutils/usbutils        are what the two doctors use to name the part
+#                            (lspci -nn / lsusb). They are already in
+#                            TARKIN_PKGS_TOOLS, so they are not repeated here.
 TARKIN_PKGS_NETWORK="
 wpa_supplicant
 dhcpcd
 iw
 wireless-regdb
 bluez
+bluez-openrc
 bluez-deprecated
 "
 
@@ -369,6 +389,8 @@ networkmanager-cli
 # Names that are *subpackages* of another APKBUILD (checked by
 # tests/check-packages.sh): name parent-apkbuild-path
 TARKIN_SUBPACKAGE_PARENTS="
+bluez-openrc:main/bluez
+bluez-deprecated:main/bluez
 ca-certificates-bundle:main/ca-certificates
 foot-extra-terminfo:community/foot
 mesa-egl:main/mesa

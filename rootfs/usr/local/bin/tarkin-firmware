@@ -64,13 +64,27 @@ for p in /lib/firmware/arm/mali/arch10.8/mali_csffw.bin \
 	mali_state=missing
 done
 
+# The MT7925 module's three blobs. Names are the driver's own macros
+# (mt792x.h MT7925_ROM_PATCH / MT7925_FIRMWARE_WM, btmtk.h FIRMWARE_MT7925),
+# and all three ship in linux-firmware-mediatek.
+wifi_patch=missing; wifi_ram=missing; bt_ram=missing
+for r in /lib/firmware /usr/lib/firmware; do
+	[ -e "$r/mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin" ] && wifi_patch=present
+	[ -e "$r/mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin" ] && wifi_ram=present
+	[ -e "$r/mediatek/mt7925/BT_RAM_CODE_MT7925_1_1_hdr.bin" ] && bt_ram=present
+done
+
 rc=0
 [ "$scp_state" = present ] || rc=1
+# Wireless firmware is NOT a hard failure here: this tool's exit code has always
+# meant "the video path can work". The wireless doctor owns that verdict.
 
 if [ "$JSON" = 1 ]; then
-	printf '{"board":"%s","on_tarkin":%s,"scp":{"state":"%s","path":"%s","package":"linux-firmware-mediatek"},"mali":{"state":"%s"}}\n' \
+	printf '{"board":"%s","on_tarkin":%s,"scp":{"state":"%s","path":"%s","package":"linux-firmware-mediatek"},"mali":{"state":"%s"},' \
 		"$board" "$([ "$on_tarkin" = 1 ] && echo true || echo false)" \
 		"$scp_state" "$scp_path" "$mali_state"
+	printf '"wireless":{"wifi_patch":"%s","wifi_ram":"%s","bt_ram":"%s","package":"linux-firmware-mediatek"}}\n' \
+		"$wifi_patch" "$wifi_ram" "$bt_ram"
 	[ "$on_tarkin" = 1 ] || exit 3
 	exit $rc
 fi
@@ -93,6 +107,19 @@ else
 fi
 
 if [ "$ONLY_SCP" = 0 ]; then
+	echo
+	echo "== Wi-Fi and Bluetooth firmware (MT7925 combo)"
+	if [ "$wifi_patch$wifi_ram$bt_ram" = presentpresentpresent ]; then
+		echo "   present: mediatek/mt7925/ (patch + wifi ram code + bt ram code)"
+	else
+		echo "   Wi-Fi ROM patch:  $wifi_patch"
+		echo "   Wi-Fi RAM code:   $wifi_ram"
+		echo "   Bluetooth RAM:    $bt_ram"
+		echo "   Install with: apk add linux-firmware-mediatek"
+		echo "   Without the Wi-Fi pair mt7925e fails probe and there is no wlan0;"
+		echo "   without the BT blob hci0 is created and cannot scan."
+	fi
+
 	echo
 	echo "== Mali firmware (mainline panfrost only)"
 	case "$mali_state" in
