@@ -7,12 +7,19 @@ ChromeOS kernel configuration, not from a model name.
 
 | Element | Fact | Where |
 |---|---|---|
-| Wi-Fi | MediaTek **MT7925**, PCIe, behind a `14c3:8189` bridge | `notes/tarkin-findings.md`, `lspci` |
+| Wi-Fi | MediaTek **MT7925**, PCIe `14c3:7925`, direct slot (bus0/dev0/fn0) | upstream `mt7925/pci.c`; see `docs/WIRELESS.md` §1 |
 | Wi-Fi driver | `mt7925e` (`CONFIG_MT7925E=m` in the ChromeOS config) | `chromiumos-mediatek.flavour.config` |
-| Bluetooth | MT7925 combo, USB `13d3:3602` (unconfirmed), killed by `BT_KILL_1V8_L` on GPIO 145 | `mt8189-skywalker-tarkin.dts` |
+| Bluetooth | MT7925 combo, USB `13d3:3602`, killed by `BT_KILL_1V8_L` on GPIO 145 | `btusb_main.c`; `mt8189-skywalker-tarkin.dts` |
 | BT driver | `btusb` + `CONFIG_BT_HCIBTUSB_MTK=y` | same config file |
 | Firmware | `mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin`, `WIFI_RAM_CODE_MT7925_1_1.bin`, `BT_RAM_CODE_MT7925_1_1_hdr.bin` | copied by the installer |
 | Antenna kill switches | `WIFI_KILL_1V8_L` (GPIO 146), `BT_KILL_1V8_L` (GPIO 145) | Tarkin DTS |
+
+> **Correction (phase 24).** Earlier revisions of this table recorded the Wi-Fi
+> as sitting *behind a `14c3:8189` bridge*, quoting `notes/tarkin-findings.md`.
+> That record was wrong and the claim is **withdrawn**: `14c3:8189` appears in no
+> current MediaTek Wi-Fi driver, upstream `mt7925/pci.c` claims `14c3:7925` on a
+> direct slot, and the board has one PCIe consumer. The superseding evidence is
+> in `docs/WIRELESS.md`.
 
 The installer copies `/lib/firmware` from the running ChromeOS into
 `/lib/firmware/updates/` (the search path that takes precedence over the
