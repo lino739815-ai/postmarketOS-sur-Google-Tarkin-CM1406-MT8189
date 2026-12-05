@@ -8,6 +8,10 @@
 # Sizes matter: depthcharge decompresses into a fixed buffer sized for the
 # ChromeOS kernel (~33 MiB uncompressed). Keep debug info off.
 
+# zRAM: compressed block device in RAM for the 8 GB LPDDR5X + flash rootfs.
+# Swapping to compressed RAM is faster than to flash and saves write cycles.
+CONFIG_ZRAM=y
+
 # --- platform ---------------------------------------------------------------
 # Only MediaTek: every other SoC family is dead weight in the image.
 CONFIG_ARCH_MEDIATEK=y

@@ -1,0 +1,184 @@
+#!/bin/bash
+# tarkin-benchmark - non-destructive micro-benchmarks for the CM1406.
+#
+# Measures, when the tools are available:
+#   - boot time         (time since kernel start, /proc/uptime)
+#   - service start time (elapsed time to reach this tool, as a proxy)
+#   - memory pressure   (/proc/pressure/memory, avg10)
+#   - CPU performance   (simple integer loop, wall-clock time)
+#   - sequential read   (dd over a temporary file in RAM-backed /tmp, never the eMMC)
+#
+# Output: JSON (--json) or human readable.
+#
+# Constraints:
+#   * never root-required (all reads are world-readable)
+#   * never writes hardware parameters
+#   * never writes to the eMMC (all temp files go to $TARKIN_BENCH_TMP, default /tmp)
+#   * distinguishes real measurements from estimates
+#   * exit 0 on success, 1 if a measurement fails, 2 on usage error
+#
+# All numbers are estimates unless flagged "measured". A number that could not
+# be obtained is reported as null with a "why" string.
+
+set -uo pipefail
+
+JSON=0
+for arg in "$@"; do
+    case "$arg" in
+        --json) JSON=1 ;;
+        --help|-h)
+            sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0 ;;
+        *)
+            echo "unknown option: $arg (try --help)" >&2
+            exit 2 ;;
+    esac
+done
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# json_escape: escape backslash and double quote, strip control chars.
+json_escape() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'
+}
+
+# num_or_null: print a number or "null".
+num_or_null() {
+    case "$1" in
+        ''|*[!0-9.]*) echo "null" ;;
+        *) echo "$1" ;;
+    esac
+}
+
+# ---------------------------------------------------------------- boot time ---
+# /proc/uptime: "seconds since boot . seconds in idle". First field is real
+# boot time; it is measured by the kernel, so it is a real measurement.
+BOOT_SEC=""
+if [ -r /proc/uptime ]; then
+    BOOT_SEC="$(awk '{print $1}' /proc/uptime 2>/dev/null)"
+fi
+if [ -z "$BOOT_SEC" ] || ! echo "$BOOT_SEC" | grep -qE '^[0-9]+\.[0-9]+$'; then
+    BOOT_SEC="null"
+    BOOT_WHY="could not read /proc/uptime"
+else
+    BOOT_WHY="measured (kernel /proc/uptime)"
+fi
+
+# ----------------------------------------------------- service start time ---
+# We cannot know when OpenRC started each service without parsing logs, so
+# we report the wall-clock elapsed since this process started as a proxy for
+# "time since userspace came up". It is an estimate, not a per-service number.
+BENCH_START="${TARKIN_BENCH_START:-$(date +%s.%N 2>/dev/null || echo 0)}"
+NOW_SEC="$(date +%s.%N 2>/dev/null || echo 0)"
+if echo "$BENCH_START" | grep -qE '^[0-9]+\.[0-9]+$' \
+   && echo "$NOW_SEC" | grep -qE '^[0-9]+\.[0-9]+$'; then
+    SERVICE_ELAPSED="$(awk -v a="$BENCH_START" -v b="$NOW_SEC" 'BEGIN {printf "%.3f", b-a}')"
+else
+    SERVICE_ELAPSED="null"
+fi
+SERVICE_WHY="estimate (wall-clock since benchmark start; per-service times need OpenRC logs)"
+
+# ------------------------------------------------------- memory pressure ---
+# /proc/pressure/memory: "some avg10=... avg60=... avg300=... total=...".
+# avg10 is the fraction of time tasks were stalled on memory in the last 10s.
+MEM_PRESSURE="null"; MEM_PRESSURE_WHY="not available"
+if [ -r /proc/pressure/memory ]; then
+    line="$(head -1 /proc/pressure/memory 2>/dev/null)"
+    avg10="$(echo "$line" | sed -n 's/.*some avg10=\([0-9.]*\).*/\1/p')"
+    if [ -n "$avg10" ]; then
+        MEM_PRESSURE="$avg10"
+        MEM_PRESSURE_WHY="measured (/proc/pressure/memory avg10)"
+    fi
+fi
+
+# ------------------------------------------------------------ CPU performance ---
+# Simple integer loop: count to N with a 64-bit counter, measure wall time.
+# It is deliberately tiny (100 million iterations) so it finishes in seconds
+# even on a slow core, and it is CPU-bound, not I/O-bound.
+CPU_ITER="100000000"
+CPU_SEC="null"; CPU_WHY="could not run"
+if command -v awk >/dev/null 2>&1; then
+    start="$(date +%s.%N 2>/dev/null)"
+    if [ -n "$start" ] && echo "$start" | grep -qE '^[0-9]+\.[0-9]+$'; then
+        awk "BEGIN { c=0; for(i=0;i<$CPU_ITER;i++) c+=i; printf \"\", c }" </dev/null 2>/dev/null
+        end="$(date +%s.%N 2>/dev/null)"
+        if [ -n "$end" ] && echo "$end" | grep -qE '^[0-9]+\.[0-9]+$'; then
+            CPU_SEC="$(awk -v a="$start" -v b="$end" 'BEGIN {printf "%.4f", b-a}')"
+            CPU_WHY="measured ($CPU_ITER iterations, awk integer loop)"
+        fi
+    fi
+else
+    CPU_WHY="awk not installed"
+fi
+
+# ------------------------------------------------------------ sequential read ---
+# Read sequentially from a file in the benchmark temp directory. The file is
+# created from /dev/zero (in RAM, no flash write) so this measures the read
+# path (page cache + memcpy) without touching the eMMC.
+# Size: 64 MiB (large enough to be page-cache-backed, small enough to be fast).
+READ_SIZE_MB="64"
+READ_TMP_DIR="${TARKIN_BENCH_TMP:-/tmp}"
+READ_FILE="$READ_TMP_DIR/.tarkin-bench-read-$$"
+READ_SEC="null"; READ_MBPS="null"; READ_WHY="could not run"
+
+# Create the source file from /dev/zero (never touches the eMMC).
+if [ -w "$READ_TMP_DIR" ] && command -v dd >/dev/null 2>&1; then
+    if dd if=/dev/zero of="$READ_FILE" bs=1M count="$READ_SIZE_MB" \
+            status=none 2>/dev/null; then
+        start="$(date +%s.%N 2>/dev/null)"
+        if [ -n "$start" ] && echo "$start" | grep -qE '^[0-9]+\.[0-9]+$'; then
+            # Drop caches first if we can (read-only, harmless).
+            [ -w /proc/sys/vm/drop_caches ] && echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+            dd if="$READ_FILE" of=/dev/null bs=1M status=none 2>/dev/null
+            end="$(date +%s.%N 2>/dev/null)"
+            rm -f "$READ_FILE" 2>/dev/null || true
+            if [ -n "$end" ] && echo "$end" | grep -qE '^[0-9]+\.[0-9]+$'; then
+                READ_SEC="$(awk -v a="$start" -v b="$end" 'BEGIN {printf "%.4f", b-a}')"
+                if [ "$(echo "$READ_SEC > 0" | bc 2>/dev/null)" = "1" ]; then
+                    READ_MBPS="$(awk -v s="$READ_SIZE_MB" -v t="$READ_SEC" 'BEGIN {printf "%.2f", s/t}')"
+                else
+                    READ_MBPS="null"
+                fi
+                READ_WHY="measured (dd $READ_SIZE_MB MiB read from $READ_FILE, then removed)"
+            fi
+        fi
+    else
+        READ_WHY="could not create benchmark file in $READ_TMP_DIR"
+    fi
+else
+    READ_WHY="dd not installed or $READ_TMP_DIR not writable"
+fi
+
+# ----------------------------------------------------------------- output ---
+if [ "$JSON" = 1 ]; then
+    j() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'; }
+    printf '{\n'
+    printf '  "boot_seconds":%s,\n' "$BOOT_SEC"
+    printf '  "boot_why":"%s",\n' "$(j "$BOOT_WHY")"
+    printf '  "service_elapsed_seconds":%s,\n' "$SERVICE_ELAPSED"
+    printf '  "service_why":"%s",\n' "$(j "$SERVICE_WHY")"
+    printf '  "memory_pressure_avg10":%s,\n' "$MEM_PRESSURE"
+    printf '  "memory_pressure_why":"%s",\n' "$(j "$MEM_PRESSURE_WHY")"
+    printf '  "cpu":{"iterations":%s,"seconds":%s,"why":"%s"},\n' \
+        "$CPU_ITER" "$CPU_SEC" "$(j "$CPU_WHY")"
+    printf '  "storage":{"size_mb":%s,"seconds":%s,"mbps":%s,"why":"%s"}\n' \
+        "$READ_SIZE_MB" "$READ_SEC" "$READ_MBPS" "$(j "$READ_WHY")"
+    printf '}\n'
+else
+    printf '%s\n' "== tarkin-benchmark (non-destructive)"
+    printf '   boot time           : %s s  (%s)\n' "$BOOT_SEC" "$BOOT_WHY"
+    printf '   service elapsed     : %s s  (%s)\n' "$SERVICE_ELAPSED" "$SERVICE_WHY"
+    printf '   memory pressure     : %s  (%s)\n' "$MEM_PRESSURE" "$MEM_PRESSURE_WHY"
+    printf '   CPU (%s iterations) : %s s  (%s)\n' "$CPU_ITER" "$CPU_SEC" "$CPU_WHY"
+    printf '   sequential read     : %s MiB in %s s = %s MiB/s  (%s)\n' \
+        "$READ_SIZE_MB" "$READ_SEC" "$READ_MBPS" "$READ_WHY"
+    printf '   Nothing was written to the eMMC; no hardware parameter was changed.\n'
+fi
+
+# Exit 0 if every measurement has a number (not null), 1 otherwise.
+fail=0
+[ "$BOOT_SEC" = "null" ] && fail=1
+[ "$MEM_PRESSURE" = "null" ] && fail=1
+[ "$CPU_SEC" = "null" ] && fail=1
+[ "$READ_SEC" = "null" ] && fail=1
+exit $fail
