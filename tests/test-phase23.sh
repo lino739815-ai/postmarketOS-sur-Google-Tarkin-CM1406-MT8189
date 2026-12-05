@@ -279,9 +279,34 @@ test_upstream_still_has_what_we_rely_on() {
 		Documentation/devicetree/bindings/sound/mediatek,mt8189-afe-pcm.yaml \
 		Documentation/devicetree/bindings/sound/mediatek,mt8189-nau8825.yaml \
 		Documentation/devicetree/bindings/sound/realtek,rt5645.yaml; do
+		# curl exit 22 is a real 404/410: the file is gone from v6.19, which is
+	# the fact this test exists to notice. 6/7/28/35/56 are transport and
+	# rate-limit failures -- GitHub answers an unauthenticated burst with 403
+	# "API rate limit exceeded", which curl reports as -f/22 too, so the code
+	# alone is not enough and the body is checked below. A CI runner that
+	# cannot reach github.com must SKIP, not claim the audio stack vanished:
+	# a false red is as damaging as a false green.
+	# NOTE on $?: it must be read from curl itself, not from the `if !` test,
+	# because `!` inverts the status and $? then reports the negation (always
+	# 0 inside the branch). Hence "rc=0; curl ... || rc=$?".
+		rc=0
 		curl -sf --max-time 25 -H 'Accept: application/vnd.github.raw' \
-			"$UPSTREAM/$f?ref=v6.19" -o "$TMP/probe" 2>/dev/null || {
-			echo "$f is not in v6.19: the audio stack is no longer upstream"; return 1; }
+			"$UPSTREAM/$f?ref=v6.19" -o "$TMP/probe" 2>/dev/null || rc=$?
+		if [ "$rc" -ne 0 ]; then
+			case "$rc" in
+				22)
+					# rate limited, or genuinely absent? ask the body
+					if grep -qi 'rate limit' "$TMP/probe" 2>/dev/null; then
+						echo "github API rate limit (unauthenticated) -- cannot verify upstream"; return 77
+					fi
+					echo "$f is not in v6.19: the audio stack is no longer upstream"
+					return 1 ;;
+				6|7|28|35|56)
+					echo "cannot reach api.github.com (curl $rc) -- cannot verify upstream"; return 77 ;;
+				*)
+					echo "upstream check failed (curl $rc) -- cannot verify upstream"; return 77 ;;
+			esac
+		fi
 		case "$f" in
 			*rt5645.c) grep -q 'realtek,rt5650' "$TMP/probe" \
 				|| { echo "rt5645.c no longer claims realtek,rt5650"; return 1; } ;;
