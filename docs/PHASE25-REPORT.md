@@ -278,8 +278,18 @@ reason in the same family):*
 | `4ec442f` | one `t_fetch` helper; phase 22 was writing 403 bodies into a tree it then `git apply`-ed |
 | `75cc8a1` | phase 21: a Kconfig that could not be fetched is not an invented symbol |
 
-**Final CI: run 47530061950 at `75cc8a1` — success**, all three jobs
-(`offline tests and static checks`, `rootfs (Alpine aarch64)`, `FIT and USB image`).
+**Final CI: run 47530813196 at `9089524`, attempt 2 — success**, all three jobs
+(`offline tests and static checks` 2m20s, `rootfs (Alpine aarch64)` 1m01s,
+`FIT and USB image` 35s). Run 47530061950 at `75cc8a1` was green too; the docs
+commit above superseded it.
+
+Attempt 1 of 47530813196 was **cancelled at the 20-minute timeout** with no step
+log and no annotation other than the timeout itself, while the identical tree
+finished in 2m20s on re-run. That is a runner fault, not a code fault, and it is
+recorded rather than re-run quietly: the two earlier timeouts in this phase
+(47524997296 and the same step) both had a real cause, and the third did not.
+`gh run rerun --failed` is the correct response to a silent 20-minute timeout;
+a fourth red is not.
 
 ### What the CI failure taught, because it is a result too
 
