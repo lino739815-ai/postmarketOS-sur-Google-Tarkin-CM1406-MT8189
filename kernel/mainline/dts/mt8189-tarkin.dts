@@ -240,6 +240,16 @@
 		power-domain-names = "core0", "core1";
 		operating-points-v2 = <&gpu_opp_table>;
 		mali-supply = <&mt6359_vproc1_buck_reg>;
+		/*
+		 * The OPP table decides the frequencies; this decides whether the GPU can
+		 * be a *thermal* cooling device. Panfrost's devfreq cooling device
+		 * registers an energy model from dynamic-power-coefficient, and without
+		 * it the cooling device has no power numbers: the thermal zone's
+		 * cooling-map still lists the GPU, and throttling it does nothing
+		 * measurable. The value is ChromeOS's for MT8189, taken from the quigon
+		 * reference port (same SoC, same GPU), not fitted here.
+		 */
+		dynamic-power-coefficient = <1427>;
 		#cooling-cells = <2>;
 	};
 
@@ -757,6 +767,36 @@
 				#address-cells = <1>;
 				#size-cells = <0>;
 
+				/*
+				 * The battery, and the reason it has no power-supply wiring.
+				 *
+				 * ChromeOS puts an SBS smart battery at 0x0f on the EC's I2C
+				 * tunnel (google,cros-ec-i2c-tunnel, remote bus 4) and deletes
+				 * the 0x0b node: mt8189-skywalker-tarkin.dts,
+				 * "/delete-node/ sbs-battery@b; battery: sbs-battery@f".
+				 * So the gauge is not on any AP I2C bus -- it is reached by
+				 * asking the EC to forward I2C traffic.
+				 *
+				 * Upstream sbs-battery.c knows this topology: it disables PEC
+				 * with the message "Disabling PEC because of broken Cros-EC
+				 * implementation" when its parent is google,cros-ec-i2c-tunnel.
+				 *
+				 * WHY THERE IS NO monitored-battery / power-supplies HERE:
+				 * power-supplies is a property of a *supply*, and the charger on
+				 * this board has no device-tree node at all (cros_ec_dev.c adds
+				 * the cros-usbpd-charger platform device at runtime from the EC
+				 * feature bits). There is no phandle to point at, and adding a
+				 * fake supply node would describe hardware that does not exist.
+				 * The battery reports capacity, voltage, current, status and
+				 * health on its own; the AC/charging side appears as the
+				 * CROS_USBPD_CHARGER<n> power supplies. See docs/POWER.md.
+				 *
+				 * sbs,disable-charger-broadcasts is deliberately NOT set: the
+				 * property exists for boards with no SBS charger, and this board
+				 * does have one (the EC's). Whether the gauge should broadcast is
+				 * a board question that only hardware can answer, so the
+				 * ChromeOS values are kept unchanged.
+				 */
 				battery: sbs-battery@f {
 					compatible = "sbs,sbs-battery";
 					reg = <0xf>;
@@ -767,6 +807,64 @@
 		};
 	};
 };
+
+/* ------------------------------------------------------------------------ */
+/* System sleep: s2idle through the SPM, because there is no SYSTEM_SUSPEND   */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * THE SHAPE OF SUSPEND ON THIS BOARD.
+ *
+ * Tarkin cannot do Suspend-to-RAM in the PSCI sense: the firmware exposes no
+ * PSCI SYSTEM_SUSPEND. ChromeOS does not use one either. The deepest state is a
+ * PSCI CPU_SUSPEND at the *system* power level, 0x020180ff, and when the last
+ * CPU enters it TF-A and the SPM put the SoC into its sleep state: DRAM into
+ * self-refresh, the wake sources armed, and the EC sees the sleep signal.
+ *
+ * The value, the name and the "this is what ChromeOS does" claim come from
+ * ChromeOS's own mt8189.dtsi, carried by the quigon reference port verbatim
+ * (kernel/mainline/dts/reference/quigon/mt8189-quigon-suspend.dtsi). It is NOT
+ * derived here, and it is not a number this project made up.
+ *
+ * min-residency-us = <0xffffffff> is the load-bearing property: it keeps the
+ * runtime idle governor away from this state forever, so it is only ever
+ * entered as the system-wide sleep. Its entry/exit latency is 10 ms each.
+ *
+ * WHY IT IS ATTACHED TO THE CPUS, NOT TO A "system-sleep" NODE:
+ * s2idle is chosen by the kernel when the platform has no deeper system state,
+ * and what makes it actually sleep the SoC is this idle state existing at all.
+ * A `system-suspend` node would be a claim about a firmware capability that the
+ * board does not have.
+ *
+ * WHAT THIS DOES AND DOES NOT PROVE: it makes /sys/power/state list "s2idle" and
+ * gives the kernel somewhere to go. It does not prove a suspend cycle completes
+ * on this board -- that needs the board. tarkin-suspend-doctor distinguishes the
+ * two, and docs/POWER.md section 5 lists what a real test has to check.
+ *
+ * NOTE ON THE LABELS: cpu_off_l and cpu_off_b are defined by mt8189.dtsi (the
+ * Genio series, patch series 10) and are the existing idle states of the little
+ * and big cores. This block appends the sleep state to them; it does not
+ * replace them.
+ */
+&{/cpus/idle-states} {
+	cpu_s2idle: cpu-s2idle {
+		compatible = "arm,idle-state";
+		arm,psci-suspend-param = <0x020180ff>;
+		local-timer-stop;
+		entry-latency-us = <10000>;
+		exit-latency-us = <10000>;
+		min-residency-us = <0xffffffff>;
+	};
+};
+
+&cpu0 { cpu-idle-states = <&cpu_off_l &cpu_s2idle>; };
+&cpu1 { cpu-idle-states = <&cpu_off_l &cpu_s2idle>; };
+&cpu2 { cpu-idle-states = <&cpu_off_l &cpu_s2idle>; };
+&cpu3 { cpu-idle-states = <&cpu_off_l &cpu_s2idle>; };
+&cpu4 { cpu-idle-states = <&cpu_off_l &cpu_s2idle>; };
+&cpu5 { cpu-idle-states = <&cpu_off_l &cpu_s2idle>; };
+&cpu6 { cpu-idle-states = <&cpu_off_b &cpu_s2idle>; };
+&cpu7 { cpu-idle-states = <&cpu_off_b &cpu_s2idle>; };
 
 /* ------------------------------------------------------------------------ */
 /* USB: the stick itself, and the A ports                                     */
