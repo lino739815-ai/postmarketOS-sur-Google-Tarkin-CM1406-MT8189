@@ -392,14 +392,23 @@ test_the_doctors_report_off_board_without_failing() {
 test_the_backlog_and_earlier_phases_survive() {
 	# Phase 24 and 23 are the neighbours whose inputs this phase touched (the
 	# fragment, the DTS, the manifest). The full suite is tests/run-all.sh.
-	bash "$ROOT/tests/test-phase24.sh" >/dev/null 2>&1 \
-		|| { echo "test-phase24.sh now fails"; return 1; }
-	bash "$ROOT/tests/test-phase23.sh" >/dev/null 2>&1 \
-		|| { echo "test-phase23.sh now fails"; return 1; }
-	bash "$ROOT/tests/test-packages.sh" >/dev/null 2>&1 \
-		|| { echo "test-packages.sh now fails"; return 1; }
-	bash "$ROOT/tests/test-install-phases.sh" >/dev/null 2>&1 \
-		|| { echo "test-install-phases.sh now fails"; return 1; }
+	# Exit 77 means "this machine could not host the test" -- no network, or a
+	# GitHub rate limit on test-phase23's upstream probe. Phase 24's wrapper got
+	# this right and this one did not: the very first run of the suite after
+	# phase 25 was committed failed here on a throttled runner, reporting that
+	# phase 23 "now fails" when it had simply skipped one test. A skip is not a
+	# regression, and pretending otherwise is the same false red this project
+	# spent four CI runs removing from the probe itself.
+	local t rc
+	for t in test-phase24.sh test-phase23.sh test-packages.sh test-install-phases.sh; do
+		bash "$ROOT/tests/$t" >/dev/null 2>&1
+		rc=$?
+		case "$rc" in
+			0) : ;;
+			77) echo "$t skipped (this machine cannot host it)" ;;
+			*) echo "$t now fails (exit $rc)"; return 1 ;;
+		esac
+	done
 }
 
 test_the_video_backlog_is_carried_forward() {
