@@ -1,0 +1,71 @@
+#!/sbin/openrc-run
+# upowerd - the power-management daemon that turns /sys/class/power_supply and
+# /sys/class/thermal into the org.freedesktop.UPower D-Bus API.
+#
+# WHY THIS FILE EXISTS AT ALL
+#   Alpine's `upower` package builds only a *systemd* unit:
+#   build() passes -Dsystemdunitdir=/usr/lib/systemd/system and its
+#   subpackages are -dev/-doc/-lang/-systemd/-udev/-zsh-completion -- there is
+#   no -openrc subpackage and no /etc/init.d/upower anywhere in the APKBUILD
+#   (checked against community/upower). On a postmarketOS/OpenRC rootfs that
+#   means the daemon is installed and never runs: `upower -d` answers nothing,
+#   desktops show no battery, and nothing in the install says so.
+#
+#   This is the same class of hole as bluez-without-bluez-openrc in phase 24,
+#   and it is closed the same way: the service is shipped by this project and
+#   the installer enables it.
+#
+# WHAT IT READS (and therefore what it can honestly report)
+#   * every /sys/class/power_supply/* with a `type` of Battery -- on this board
+#     that is the SBS gauge behind the EC's I2C tunnel (docs/POWER.md)
+#   * every /sys/class/power_supply/* with a type of Mains or USB -- on this
+#     board the CROS_USBPD_CHARGER<n> supplies the EC creates
+#   * /sys/class/thermal/thermal_zone* for the "temperature" backends
+#   A supply that is absent is simply absent; upower does not invent one.
+#
+# WHAT IT IS NOT
+#   It does not suspend anything. Suspending is `loginctl suspend`/`poweroff`
+#   through elogind, or writing /sys/power/state; upower only *reports* that
+#   the machine can do it. See /etc/init.d/tarkin-suspend-on-low-battery
+#   (opt-in, disabled by default) and tarkin-suspend-doctor.
+
+description="UPower power management daemon"
+command="/usr/libexec/upowerd"
+command_args=""
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+
+depend() {
+	need dbus
+	after dbus elogind udev-settle modules sysfs
+	before local
+}
+
+start_pre() {
+	# The binary path moved between upower releases (libexec vs lib). Take
+	# whichever exists rather than pinning one and failing on the other.
+	local c
+	for c in /usr/libexec/upowerd /usr/lib/upower/upowerd /usr/sbin/upowerd; do
+		[ -x "$c" ] && { command="$c"; break; }
+	done
+	if [ ! -x "$command" ]; then
+		eerror "upowerd is not installed (looked in /usr/libexec, /usr/lib/upower, /usr/sbin)."
+		eerror "The battery and thermal readings need it:  sudo apk add upower"
+		return 1
+	fi
+
+	# upowerd needs the system bus. Without it the daemon exits immediately
+	# and `rc-service upower start` reports a crash rather than a cause.
+	if [ ! -S /run/dbus/system_bus_socket ]; then
+		ewarn "no D-Bus system bus yet; upowerd will retry on its own."
+		ewarn "If it never starts:  sudo rc-service dbus start"
+	fi
+	return 0
+}
+
+stop_post() {
+	# upowerd writes a history database under /var/lib/upower. It is not
+	# truncated on stop on purpose: the charge history across a reboot is
+	# exactly what makes an "unknown" battery health explainable later.
+	:
+}
