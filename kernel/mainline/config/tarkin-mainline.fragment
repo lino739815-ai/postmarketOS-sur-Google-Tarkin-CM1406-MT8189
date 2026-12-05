@@ -212,16 +212,33 @@ CONFIG_RPMSG=y
 CONFIG_RPMSG_MTK_SCP=y
 CONFIG_RPMSG_VIRTIO=y
 
-# --- sound (stage 6) ---------------------------------------------------------
-# The machine driver for mt8189 + RT5650 does not exist upstream: this enables
-# the codec and the platform, the wiring is still to be written.
+# --- sound (stage 6, completed in phase 23) ----------------------------------
+# All of this is upstream as of v6.19 and the pinned base is linux-next
+# next-20261008, which is later -- so nothing here needs a patch.
+#
+#   SND_SOC_MT8189         -> sound/soc/mediatek/mt8189/ (AFE, I2S, TDM, ADDA)
+#   SND_SOC_MT8189_NAU8825 -> mt8189-nau8825.c, the machine driver. Despite the
+#                             name it carries the `mediatek,mt8189-rt5650`
+#                             compatible and the "mt8189_rt5650" card, and it
+#                             selects SND_SOC_RT5645 for us.
+#   SND_SOC_RT5645         -> sound/soc/codecs/rt5645.c, which claims
+#                             `realtek,rt5650`. There is no rt5650.c and none
+#                             is needed.
+#
+# Phase 22 and earlier said the machine driver did not exist. It did; the DTS
+# comment claiming otherwise was wrong and is corrected.
 CONFIG_SOUND=y
 CONFIG_SND=y
 CONFIG_SND_SOC=y
 CONFIG_SND_SOC_MEDIATEK=m
 CONFIG_SND_SOC_MT8189=m
+CONFIG_SND_SOC_MT8189_NAU8825=m
 CONFIG_SND_SOC_RT5645=m
 CONFIG_SND_SOC_DMIC=m
+# The AFE's DMA pool is a reserved-memory region and its power domain is the
+# SCPSYS AUDIO one; both are already enabled above, listed here because a
+# missing either is a silent probe deferral rather than a build error.
+CONFIG_SND_SOC_HDMI_CODEC=m
 
 # --- what we do not want in the image ---------------------------------------
 # CONFIG_DRM_NOUVEAU is not set
