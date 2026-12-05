@@ -81,27 +81,54 @@ jobs:
         # `local` at top level -- which nobody saw because the step could not
         # fail. Errors only: the suites are the gate, and shellcheck's opinion on
         # intentional word splitting over sysfs paths is noise.
+        # TEMPORARY INSTRUMENTATION: capture full shellcheck output + exit codes
+        # into shellcheck-report.txt / shellcheck-exit-code.txt, upload as
+        # artefact (if: always), print to logs, and keep the job failing on
+        # any non-zero shellcheck exit code.
         run: |
-          # The same three passes live in tests/test-static-lint.sh, which
-          # `tests/run-all.sh` now runs first. This step stays as the hard gate:
-          # a workflow step that fails says so in the run summary, which a
-          # suite's exit code does not. Keep the two in step by hand -- they
-          # use identical flags, and tests/test-static-lint.sh's header says why.
           if ! command -v shellcheck >/dev/null; then
             sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
           fi
+          set +e
+          : > shellcheck-report.txt
+          : > shellcheck-exit-code.txt
           # scripts/, install/ and tests/ by extension, plus every shell script in
           # rootfs/ -- which has NO .sh extension (bin/tarkin-*, init.d/*,
           # libexec/*), so the old finder skipped all 23 of them. That is exactly
           # where two bugs were found by hand this week: 'echo -n' in a POSIX sh
           # script, and a device number that kept its zero padding.
-          shellcheck -S error -e SC1091,SC2034 $(find scripts install tests -name '*.sh')
+          echo "===== pass 1: scripts install tests =====" >> shellcheck-report.txt
+          shellcheck -S error -e SC1091,SC2034 $(find scripts install tests -name '*.sh') >> shellcheck-report.txt 2>&1
+          echo $? >> shellcheck-exit-code.txt
+          cat shellcheck-report.txt
           # OpenRC service scripts are sh, but their shebang is /sbin/openrc-run,
           # which shellcheck does not recognise: they need -s sh explicitly.
+          echo "===== pass 2: rootfs openrc-run =====" >> shellcheck-report.txt
           shellcheck -s sh -S error -e SC1091,SC2034 $(find rootfs -type f \
-            -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/sbin/openrc-run"' _ {} \; -print)
+            -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/sbin/openrc-run"' _ {} \; -print) >> shellcheck-report.txt 2>&1
+          echo $? >> shellcheck-exit-code.txt
+          cat shellcheck-report.txt
+          echo "===== pass 3: rootfs sh/bash =====" >> shellcheck-report.txt
           shellcheck -S error -e SC1091,SC2034 $(find rootfs -type f \
-            -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/bin/(ba)?sh"' _ {} \; -print)
+            -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/bin/(ba)?sh"' _ {} \; -print) >> shellcheck-report.txt 2>&1
+          echo $? >> shellcheck-exit-code.txt
+          cat shellcheck-report.txt
+          # Keep the job failing if any shellcheck invocation returned non-zero.
+          if grep -qv '^0$' shellcheck-exit-code.txt; then
+            echo "::error::shellcheck returned a non-zero exit code"
+            exit 1
+          fi
+
+      - name: upload shellcheck report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shellcheck-report
+          path: |
+            shellcheck-report.txt
+            shellcheck-exit-code.txt
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: offline test suite
         # The failing suite's own output is raised as annotations: this project
