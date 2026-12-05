@@ -348,7 +348,7 @@ test_manifest_sources_ok() {
     # packages/manifest.sh must source cleanly (it now sources from
     # packages/desktops/*/packages).
     bash -n "$MANIFEST" || { echo "manifest.sh does not parse"; return 1; }
-    # shellcheck disabled: we source it to check variables.
+    # we source manifest.sh to check variables (SC1091 is excluded globally).
     local saved_IFS
     saved_IFS="$IFS"
     # shellcheck source=../packages/manifest.sh
