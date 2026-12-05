@@ -1,0 +1,34 @@
+# GNOME desktop package set for the ASUS CM1406 (google-tarkin, MT8189).
+# Sourced by packages/manifest.sh and by scripts/install-session.sh.
+# Every name below was checked against the Alpine aports tree: all exist in
+# community with arch="all !armhf", so aarch64 builds are published.
+#
+# GNOME is GL-only: mutter requires EGL_KHR_platform_gbm, which Mesa's
+# llvmpipe software rasteriser does not provide. Without a DRM render node it
+# installs but cannot present a frame. That is reported, never hidden.
+# docs/SESSIONS.md and docs/GPU-PANFROST.md.
+#
+# GDM under OpenRC is not assumed to work: its real requirements are verified
+# against the Alpine APKBUILD before it is listed.
+
+# GNOME Shell and session
+gnome-shell
+gnome-session
+gnome-control-center
+gnome-terminal
+nautilus
+gnome-tweaks
+
+# Display manager
+gdm
+
+# X11 input and drivers (fallback path; GNOME itself needs GL)
+xorg-server
+xf86-input-libinput
+font-noto
+
+# Session and policy support
+elogind
+polkit
+
+# End of list.
