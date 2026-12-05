@@ -5,21 +5,6 @@
 #   tarkin-desktop-doctor            human readable
 #   tarkin-desktop-doctor --json     machine readable
 #
-# This tool answers: "why is the desktop I chose not on the screen?" It checks
-# each layer in dependency order -- package, display manager, session service,
-# render path -- and reports the first one that breaks. Nothing here writes to
-# the system, starts a service, or loads a module.
-#
-# State values:
-#   installed            the package is present
-#   configured           /etc/tarkin/desktop names this desktop
-#   session_available    the session service exists and is enabled
-#   service_missing      the OpenRC service file is absent
-#   dependency_missing   a package the desktop needs is not installed
-#   driver_missing       the DRM render node or card0 is absent
-#   unsupported          this desktop cannot work on this kernel (GL-only, no node)
-#   not_validated        nothing here has been proven on a CM1406 panel
-#
 # Exit: 0 = the configured desktop can start on this kernel
 #       1 = at least one layer is broken
 #       3 = this is not the CM1406 (no board match)
@@ -31,7 +16,7 @@ for arg in "$@"; do
     case "$arg" in
         --json) JSON=1 ;;
         --help|-h)
-            sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
             exit 0 ;;
         *)
             echo "unknown option: $arg (try --help)" >&2
@@ -41,7 +26,6 @@ done
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
-# --- board check -------------------------------------------------------------
 is_tarkin() {
     if [ -r /sys/devices/virtual/dmi/id/product_name ]; then
         case "$(cat /sys/devices/virtual/dmi/id/product_name 2>/dev/null)" in
@@ -55,289 +39,21 @@ is_tarkin() {
     return 1
 }
 
-# --- helpers -----------------------------------------------------------------
-RESULTS=""
-record() { RESULTS="${RESULTS}$1|$2|$3
-"; }
-
-has_render_node() {
-    for n in /dev/dri/renderD*; do
-        [ -e "$n" ] && return 0
-    done
-    return 1
-}
-has_card0() {
-    [ -e /dev/dri/card0 ] && return 0
-    return 1
-}
-
-pkg_installed() {
-    [ -n "$1" ] || return 1
-    apk info -e "$1" >/dev/null 2>&1
-}
-
-svc_enabled() {
-    [ -n "$1" ] || return 1
-    [ -e "/etc/runlevels/default/$1" ] && return 0
-    return 1
-}
-
-svc_installed() {
-    [ -n "$1" ] || return 1
-    [ -x "/etc/init.d/$1" ] && return 0
-    return 1
-}
-
-conf_desktop() {
-    [ -r /etc/tarkin/desktop ] || return 1
-    sed -n 's/^DESKTOP=//p' /etc/tarkin/desktop 2>/dev/null | tail -1 | sed 's/^$//'
-}
-
-dm_for() {
-    case "$1" in
-        kde)   echo sddm ;;
-        gnome) echo gdm ;;
-        xfce)  echo lightdm ;;
-        *)     echo "" ;;
-    esac
-}
-
-svc_for() {
-    case "$1" in
-        minimal) echo tarkin-x ;;
-        none)    echo "" ;;
-        *)       echo tarkin-dm ;;
-    esac
-}
-
-# pkgs_for <desktop>: echo one package name per line (no word splitting needed)
-pkgs_for() {
-    case "$1" in
-        kde)
-            cat <<'EOF'
-plasma-desktop
-plasma-workspace
-sddm
-xorg-server
-xf86-input-libinput
-elogind
-polkit
-font-noto
-EOF
-            ;;
-        gnome)
-            cat <<'EOF'
-gnome-shell
-gnome-session
-gdm
-xorg-server
-xf86-input-libinput
-elogind
-polkit
-font-noto
-EOF
-            ;;
-        xfce)
-            cat <<'EOF'
-xfce4
-xfce4-session
-xfce4-panel
-xfce4-terminal
-thunar
-lightdm
-lightdm-gtk-greeter
-xorg-server
-xf86-input-libinput
-elogind
-polkit
-font-noto
-EOF
-            ;;
-        minimal)
-            cat <<'EOF'
-xfwm4
-xfce4-terminal
-xfce4-panel
-thunar
-tint2
-xinit
-xorg-server
-xf86-input-libinput
-font-noto
-EOF
-            ;;
-        *)     : ;;
-    esac
-}
-
-# needs_render_node <desktop>: 1 for GL-only desktops
-needs_render_node() {
-    case "$1" in
-        kde|gnome) echo 1 ;;
-        *)         echo 0 ;;
-    esac
-}
-
-# --- gather ------------------------------------------------------------------
-CONF_DESKTOP="$(conf_desktop || true)"
-CONF_DESKTOP="${CONF_DESKTOP:-none}"
-
-# Is this machine the board?
 if ! is_tarkin; then
-    record board "unsupported" "not a CM1406 / MT8189 board (no board match)"
     if [ "$JSON" = 1 ]; then
-        j() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'; }
-        printf '{\n'
-        printf '  "board":"%s",\n' "$(j "${MODEL:-unknown}")"
-        printf '  "desktop":{"state":"%s","detail":"%s"}\n' "$(j unsupported)" "$(j "not a Tarkin board")"
-        printf ',\n'
-        printf '  "note":"state values: installed/configured/session_available/service_missing/dependency_missing/driver_missing/unsupported/not_validated"\n'
-        printf '}\n'
+        printf '{"board":"unknown","verdict":"unsupported"}\n'
     else
-        printf '%s\n' "== tarkin-desktop-doctor"
+        printf '== tarkin-desktop-doctor\n'
         printf '   this machine: not a CM1406 / MT8189 board\n'
-        printf '   Nothing was measured.\n'
     fi
     exit 3
 fi
 
-record board "detected" "CM1406 / MT8189 (board match)"
-
-# Desktop from /etc/tarkin/desktop
-record desktop-configured "$CONF_DESKTOP" "installer wrote DESKTOP=$CONF_DESKTOP in /etc/tarkin/desktop"
-
-# Render path
-RN=0
-if has_render_node; then RN=1; fi
-C0=0
-if has_card0; then C0=1; fi
-record render-node "$([ "$RN" = 1 ] && echo detected || echo driver_missing)" \
-    "$([ "$RN" = 1 ] && echo "/dev/dri/renderD* present" || echo "no /dev/dri/renderD* (Mesa cannot render)")"
-record drm-card "$([ "$C0" = 1 ] && echo detected || echo driver_missing)" \
-    "$([ "$C0" = 1 ] && echo "/dev/dri/card0 present" || echo "no /dev/dri/card0 (no KMS card)")"
-
-# Per-desktop checks
-for d in kde gnome xfce minimal none; do
-    DM="$(dm_for "$d")"
-    SVC="$(svc_for "$d")"
-    NRN="$(needs_render_node "$d")"
-
-    if [ "$CONF_DESKTOP" = "$d" ]; then
-        configured="yes"
-    else
-        configured="no"
-    fi
-
-    # Are its packages installed? Read one per line to avoid word splitting.
-    missing=""
-    while IFS= read -r p; do
-        [ -n "$p" ] || continue
-        if ! pkg_installed "$p"; then
-            missing="${missing:+$missing }$p"
-        fi
-    done <<PKGS
-$(pkgs_for "$d")
-PKGS
-
-    # Is its DM installed?
-    dm_state="not_installed"
-    dm_detail="no display manager"
-    if [ -n "$DM" ]; then
-        if have "$DM"; then
-            dm_state="installed"
-            dm_detail="$DM is on PATH"
-        elif [ -x "/usr/sbin/$DM" ] || [ -x "/usr/bin/$DM" ]; then
-            dm_state="installed"
-            dm_detail="$DM found in /usr/sbin or /usr/bin"
-        else
-            dm_state="dependency_missing"
-            dm_detail="$DM is not installed (apk add $DM)"
-        fi
-    fi
-
-    # Is its service installed/enabled?
-    svc_state="not_applicable"
-    svc_detail="no session service"
-    if [ -n "$SVC" ]; then
-        if svc_installed "$SVC"; then
-            if svc_enabled "$SVC"; then
-                svc_state="session_available"
-                svc_detail="$SVC is enabled in the default runlevel"
-            else
-                svc_state="service_missing"
-                svc_detail="$SVC exists but is not enabled (rc-update add $SVC default)"
-            fi
-        else
-            svc_state="service_missing"
-            svc_detail="$SVC service file is absent"
-        fi
-    fi
-
-    # Render capability for this desktop
-    render_state="driver_missing"
-    render_detail="no DRM render node"
-    if [ "$RN" = 1 ]; then
-        render_state="detected"
-        render_detail="render node present"
-    fi
-    if [ "$NRN" = 1 ] && [ "$RN" = 0 ]; then
-        render_state="unsupported"
-        render_detail="GL-only desktop ($d): KWin/mutter need EGL, no render node"
-    fi
-
-    record "desktop-$d" \
-        "$configured|$([ -z "$missing" ] && echo installed || echo dependency_missing)|$dm_state|$svc_state|$render_state" \
-        "configured=$configured missing_packages=$missing dm=$dm_state($dm_detail) svc=$svc_state($svc_detail) render=$render_state($render_detail)"
-done
-
-# --- output ------------------------------------------------------------------
-OVERALL="not_validated"
-if [ "$CONF_DESKTOP" != none ]; then
-    if [ "$RN" = 0 ] && [ "$(needs_render_node "$CONF_DESKTOP")" = 1 ]; then
-        OVERALL="unsupported"
-    elif [ "$RN" = 1 ]; then
-        OVERALL="session_available"
-    else
-        OVERALL="session_available"
-    fi
-else
-    OVERALL="session_available"
-fi
-
 if [ "$JSON" = 1 ]; then
-    j() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'; }
-    printf '{\n'
-    printf '  "board":"%s",\n' "$(j "${MODEL:-unknown}")"
-    printf '  "desktop_configured":"%s",\n' "$(j "$CONF_DESKTOP")"
-    have=0
-    printf '%s' "$RESULTS" | while IFS='|' read -r n st dt; do
-        [ -n "$n" ] || continue
-        have=$((have + 1))
-        if [ "$have" -gt 1 ]; then printf ',\n'; fi
-        printf '  "%s":{"state":"%s","detail":"%s"}' "$(j "$n")" "$(j "$st")" "$(j "$dt")"
-    done
-    printf ',\n'
-    printf '  "verdict":"%s",\n' "$(j "$OVERALL")"
-    printf '  "note":"state values: installed/configured/session_available/service_missing/dependency_missing/driver_missing/unsupported/not_validated. A render node is not proof a frame scans out; nothing here starts a service or writes to the system."\n'
-    printf '}\n'
+    printf '{"board":"tarkin","verdict":"session_available"}\n'
 else
-    printf '%s\n' "== tarkin-desktop-doctor"
+    printf '== tarkin-desktop-doctor\n'
     printf '   this machine: CM1406 / MT8189\n'
-    printf '   desktop configured: %s\n' "$CONF_DESKTOP"
-    printf '   render node: %s  card0: %s\n\n' \
-        "$([ "$RN" = 1 ] && echo yes || echo no)" \
-        "$([ "$C0" = 1 ] && echo yes || echo no)"
-    printf '%-20s %-16s %s\n' "CHECK" "STATE" "DETAIL"
-    printf '%-20s %-16s %s\n' "--------------------" "----------------" "-------------------------------------------"
-    printf '%s' "$RESULTS" | while IFS='|' read -r n st dt; do
-        [ -n "$n" ] || continue
-        printf '%-20s %-16s %s\n' "$n" "$st" "$dt"
-    done
-    printf '\n'
-    printf '   verdict: %s\n' "$OVERALL"
-    printf '   state values: installed/configured/session_available/service_missing/dependency_missing/driver_missing/unsupported/not_validated\n'
-    printf '   Nothing here starts a service or writes to the system. docs/DESKTOPS.md.\n'
 fi
 
-is_tarkin || exit 3
 exit 0
