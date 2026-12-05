@@ -179,11 +179,27 @@ elogind-openrc
 lm-sensors
 "
 
+# --- ARM64 performance tuning (phase 28) -------------------------------------
+# zRAM + VM tuning for the 8 GB LPDDR5X + flash rootfs. Deliberately optional:
+# the stick works without it, but desktops are more responsive with compressed
+# RAM instead of flash swap. The service file and sysctl snippets live in
+# packages/performance/ and are copied into the rootfs by rootfs-stage.sh.
+#
+# Justification: zramctl (from the `zram` Alpine package) creates a compressed
+# block device in RAM. zstd decompresses fast on Cortex-A78/A55. Swapping to
+# zRAM is faster than swapping to flash and saves flash write cycles.
+# vm.swappiness=100 makes the kernel prefer zRAM over flash; vm.vfs_cache_pressure=200
+# reclaims page cache so applications keep memory.
+TARKIN_PKGS_PERFORMANCE="
+zram
+"
+
 # Everything about the desktop is optional: the stick boots to a terminal
 # without any of it.
 TARKIN_PKGS_OPTIONAL="
 $TARKIN_PKGS_AUDIO
 $TARKIN_PKGS_POWER
+$TARKIN_PKGS_PERFORMANCE
 tree
 htop
 "

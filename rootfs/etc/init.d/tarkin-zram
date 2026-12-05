@@ -1,0 +1,101 @@
+#!/sbin/openrc-run
+# zRAM compressed swap for the CM1406 (MT8189, 8 GB LPDDR5X).
+#
+# Creates a compressed block device in RAM and activates it as swap. With a
+# flash rootfs, swapping to compressed RAM is faster than swapping to flash and
+# saves flash write cycles.
+#
+# Depends on zramctl from the `zram` Alpine package (packages/performance/).
+# If the running kernel has no CONFIG_ZRAM, zramctl fails and the service
+# reports the reason instead of silently succeeding.
+
+description="zRAM compressed swap"
+supervisor=supervise-daemon
+command="/usr/sbin/zramctl"
+command_args="--find --size=${zram_size:-2048M} --algorithm=${zram_comp_algorithm:-zstd}"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/tarkin-zram.log"
+error_log="/var/log/tarkin-zram.log"
+respawn_delay=0
+respawn_max=0
+start_stop_daemon_args="--stdout /var/log/tarkin-zram.log --stderr /var/log/tarkin-zram.log"
+
+depend() {
+    need localmount
+    after swap
+}
+
+start_pre() {
+    checkpath --file --mode 0644 /var/log/tarkin-zram.log
+
+    # zramctl must exist (the `zram` package).
+    if [ ! -x /usr/sbin/zramctl ] && [ ! -x /usr/bin/zramctl ]; then
+        eerror "zramctl is not installed: install the zram package."
+        return 1
+    fi
+
+    # zram.ko must be available (CONFIG_ZRAM in the kernel).
+    if [ ! -e /sys/class/misc/zram ] && [ ! -e /sys/module/zram ]; then
+        eerror "zram kernel module is not available: CONFIG_ZRAM is not set."
+        eerror "Add CONFIG_ZRAM=y to the kernel fragment and rebuild."
+        return 1
+    fi
+
+    # Parse conf.d values positionally: device, size, algorithm, priority.
+    local devs sizes comps prios i
+    devs=${zram_devices:-zram0}
+    sizes=${zram_size:-2048M}
+    comps=${zram_comp_algorithm:-zstd}
+    prios=${zram_priority:-100}
+
+    i=0
+    for dev in $(echo "$devs" | tr ',' ' '); do
+        set -- $(echo "$sizes" | tr ',' ' ')
+        size=${!i:-2048M}
+        set -- $(echo "$comps" | tr ',' ' ')
+        comp=${!i:-zstd}
+        set -- $(echo "$prios" | tr ',' ' ')
+        prio=${!i:-100}
+
+        # Create (or reuse) the device.
+        if [ -e "/dev/block/zram${i}" ]; then
+            ewarn "zram${i} already exists; reconfiguring."
+            /usr/sbin/zramctl --reset "/dev/block/zram${i}" >/dev/null 2>&1 || true
+        fi
+        /usr/sbin/zramctl --size "$size" --algorithm "$comp" "/dev/block/zram${i}" \
+            || { eerror "failed to configure $dev"; return 1; }
+
+        # Activate as swap with the configured priority.
+        swapon -p "$prio" "/dev/block/zram${i}" \
+            || { eerror "failed to swapon $dev"; return 1; }
+
+        i=$((i + 1))
+    done
+
+    return 0
+}
+
+stop() {
+    local devs i
+    devs=${zram_devices:-zram0}
+    i=0
+    for dev in $(echo "$devs" | tr ',' ' '); do
+        if [ -e "/dev/block/zram${i}" ]; then
+            swapoff "/dev/block/zram${i}" >/dev/null 2>&1 || true
+            /usr/sbin/zramctl --reset "/dev/block/zram${i}" >/dev/null 2>&1 || true
+        fi
+        i=$((i + 1))
+    done
+    ebegin "Stopping zRAM"
+    eend 0
+}
+
+status() {
+    if [ -x /usr/sbin/zramctl ] || [ -x /usr/bin/zramctl ]; then
+        /usr/sbin/zramctl --output NAME,DISKSIZE,DATA,COMPR,ALGORITHM,STREAMS,TARGET 2>/dev/null \
+            || ewarn "zramctl reports no devices"
+    else
+        ewarn "zramctl not installed"
+    fi
+}
