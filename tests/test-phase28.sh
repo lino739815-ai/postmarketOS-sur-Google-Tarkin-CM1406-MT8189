@@ -7,7 +7,7 @@
 # taken on the board.
 #
 # Groups:
-#   1. package set: packages/performance/packages exists, zram named,
+#   1. package set: packages/performance/packages exists, zram-init named,
 #      consistent with packages/manifest.sh
 #   2. sysctl tuning: /etc/sysctl.d/99-tarkin-performance.conf present,
 #      names real sysctl keys
@@ -57,11 +57,48 @@ test_perf_package_names_are_real() {
 test_zram_in_manifest() {
     . "$MANIFEST"
     # TARKIN_PKGS_PERFORMANCE is multi-line ("\nzram\n"), so match with grep -w.
-    echo "$TARKIN_PKGS_PERFORMANCE" | grep -qw zram \
-        || { echo "zram not in TARKIN_PKGS_PERFORMANCE"; return 1; }
+    echo "$TARKIN_PKGS_PERFORMANCE" | grep -qw zram-init \
+        || { echo "zram-init not in TARKIN_PKGS_PERFORMANCE"; return 1; }
     # TARKIN_PKGS_OPTIONAL must reference TARKIN_PKGS_PERFORMANCE so the
     # installer can install it.
     grep -q 'TARKIN_PKGS_PERFORMANCE' "$MANIFEST" || { echo "TARKIN_PKGS_OPTIONAL does not reference TARKIN_PKGS_PERFORMANCE"; return 1; }
+    return 0
+}
+
+# ------------------------------------------------- 1b. package name -----------
+
+test_perf_package_is_zram_init() {
+    # Alpine has no package named "zram"; the real package is "zram-init"
+    # (community/), which depends on util-linux-misc for zramctl.
+    grep -qw zram-init "$PERF_DIR/packages"         || { echo "$PERF_DIR/packages does not name zram-init"; return 1; }
+    . "$MANIFEST"
+    echo "$TARKIN_PKGS_PERFORMANCE" | grep -qw zram-init         || { echo "zram-init not in TARKIN_PKGS_PERFORMANCE"; return 1; }
+    # Make sure "zram" (the wrong name) is NOT used as a standalone package name
+    # (skip comment lines which legitimately mention zram).
+    grep -vE '^[[:space:]]*#' "$PERF_DIR/packages" | grep -qx 'zram' 2>/dev/null \
+        && { echo "$PERF_DIR/packages still uses bare zram"; return 1; }
+    return 0
+}
+
+test_benchmark_no_bc() {
+    # bc is not in any package list; tarkin-benchmark must not depend on it.
+    grep -qw 'bc' "$BENCH" && { echo "tarkin-benchmark uses bc (not in any package list)"; return 1; }
+    return 0
+}
+
+test_benchmark_no_date_percent_n() {
+    # busybox date does not support %N (nanoseconds); must use awk systime().
+    grep -q 'date +%s.%N' "$BENCH" && { echo "tarkin-benchmark uses date +%s.%N (busybox-incompatible)"; return 1; }
+    return 0
+}
+
+test_zram_service_no_bashisms() {
+    # OpenRC runs init scripts under /bin/sh (ash on Alpine). ${!var} is
+    # bash-only indirect expansion and will fail.
+    if grep -vE '^[[:space:]]*#' "$SVC_ZRAM" | grep -q '${!'; then
+        echo "tarkin-zram uses bash indirect expansion \${!var}"
+        return 1
+    fi
     return 0
 }
 
@@ -216,6 +253,10 @@ test_desktop_configs_unchanged() {
 echo "== ARM64 performance tuning (phase 28, offline)"
 t_run "packages/performance/ exists" test_perf_dir_exists
 t_run "performance package names are real" test_perf_package_names_are_real
+t_run "zram-init package name" test_perf_package_is_zram_init
+t_run "benchmark does not use bc" test_benchmark_no_bc
+t_run "benchmark does not use date +%s.%N" test_benchmark_no_date_percent_n
+t_run "zRAM service has no bashisms" test_zram_service_no_bashisms
 t_run "zram in manifest" test_zram_in_manifest
 t_run "sysctl perf conf exists" test_sysctl_perf_exists
 t_run "sysctl keys are real" test_sysctl_keys_are_real

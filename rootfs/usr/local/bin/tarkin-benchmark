@@ -57,7 +57,7 @@ BOOT_SEC=""
 if [ -r /proc/uptime ]; then
     BOOT_SEC="$(awk '{print $1}' /proc/uptime 2>/dev/null)"
 fi
-if [ -z "$BOOT_SEC" ] || ! echo "$BOOT_SEC" | grep -qE '^[0-9]+\.[0-9]+$'; then
+if [ -z "$BOOT_SEC" ] || ! echo "$BOOT_SEC" | grep -qE '^[0-9]+(\.[0-9]+)?$'; then
     BOOT_SEC="null"
     BOOT_WHY="could not read /proc/uptime"
 else
@@ -68,10 +68,10 @@ fi
 # We cannot know when OpenRC started each service without parsing logs, so
 # we report the wall-clock elapsed since this process started as a proxy for
 # "time since userspace came up". It is an estimate, not a per-service number.
-BENCH_START="${TARKIN_BENCH_START:-$(date +%s.%N 2>/dev/null || echo 0)}"
-NOW_SEC="$(date +%s.%N 2>/dev/null || echo 0)"
-if echo "$BENCH_START" | grep -qE '^[0-9]+\.[0-9]+$' \
-   && echo "$NOW_SEC" | grep -qE '^[0-9]+\.[0-9]+$'; then
+BENCH_START="${TARKIN_BENCH_START:-$(awk 'BEGIN {printf "%.0f", systime()}' 2>/dev/null || echo 0)}"
+NOW_SEC="$(awk 'BEGIN {printf "%.0f", systime()}' 2>/dev/null || echo 0)"
+if echo "$BENCH_START" | grep -qE '^[0-9]+$' \
+   && echo "$NOW_SEC" | grep -qE '^[0-9]+$'; then
     SERVICE_ELAPSED="$(awk -v a="$BENCH_START" -v b="$NOW_SEC" 'BEGIN {printf "%.3f", b-a}')"
 else
     SERVICE_ELAPSED="null"
@@ -98,11 +98,11 @@ fi
 CPU_ITER="100000000"
 CPU_SEC="null"; CPU_WHY="could not run"
 if command -v awk >/dev/null 2>&1; then
-    start="$(date +%s.%N 2>/dev/null)"
-    if [ -n "$start" ] && echo "$start" | grep -qE '^[0-9]+\.[0-9]+$'; then
+    start="$(awk 'BEGIN {printf "%.3f", systime()}' 2>/dev/null)"
+    if [ -n "$start" ] && echo "$start" | grep -qE '^[0-9]+(\.[0-9]+)?$'; then
         awk "BEGIN { c=0; for(i=0;i<$CPU_ITER;i++) c+=i; printf \"\", c }" </dev/null 2>/dev/null
-        end="$(date +%s.%N 2>/dev/null)"
-        if [ -n "$end" ] && echo "$end" | grep -qE '^[0-9]+\.[0-9]+$'; then
+        end="$(awk 'BEGIN {printf "%.3f", systime()}' 2>/dev/null)"
+        if [ -n "$end" ] && echo "$end" | grep -qE '^[0-9]+(\.[0-9]+)?$'; then
             CPU_SEC="$(awk -v a="$start" -v b="$end" 'BEGIN {printf "%.4f", b-a}')"
             CPU_WHY="measured ($CPU_ITER iterations, awk integer loop)"
         fi
@@ -125,16 +125,16 @@ READ_SEC="null"; READ_MBPS="null"; READ_WHY="could not run"
 if [ -w "$READ_TMP_DIR" ] && command -v dd >/dev/null 2>&1; then
     if dd if=/dev/zero of="$READ_FILE" bs=1M count="$READ_SIZE_MB" \
             status=none 2>/dev/null; then
-        start="$(date +%s.%N 2>/dev/null)"
-        if [ -n "$start" ] && echo "$start" | grep -qE '^[0-9]+\.[0-9]+$'; then
+        start="$(awk 'BEGIN {printf "%.3f", systime()}' 2>/dev/null)"
+        if [ -n "$start" ] && echo "$start" | grep -qE '^[0-9]+(\.[0-9]+)?$'; then
             # Drop caches first if we can (read-only, harmless).
             [ -w /proc/sys/vm/drop_caches ] && echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
             dd if="$READ_FILE" of=/dev/null bs=1M status=none 2>/dev/null
-            end="$(date +%s.%N 2>/dev/null)"
+            end="$(awk 'BEGIN {printf "%.3f", systime()}' 2>/dev/null)"
             rm -f "$READ_FILE" 2>/dev/null || true
-            if [ -n "$end" ] && echo "$end" | grep -qE '^[0-9]+\.[0-9]+$'; then
+            if [ -n "$end" ] && echo "$end" | grep -qE '^[0-9]+(\.[0-9]+)?$'; then
                 READ_SEC="$(awk -v a="$start" -v b="$end" 'BEGIN {printf "%.4f", b-a}')"
-                if [ "$(echo "$READ_SEC > 0" | bc 2>/dev/null)" = "1" ]; then
+                if awk -v s="$READ_SEC" "BEGIN { exit !(s > 0) }"; then
                     READ_MBPS="$(awk -v s="$READ_SIZE_MB" -v t="$READ_SEC" 'BEGIN {printf "%.2f", s/t}')"
                 else
                     READ_MBPS="null"

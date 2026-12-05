@@ -29,7 +29,7 @@ scheduler choice for flash storage.
 
 ## Files
 
-- `packages/` — package names (zram).
+- `packages/` — package names (zram-init).
 - `rootfs/etc/sysctl.d/99-tarkin-performance.conf` — VM tuning.
 - `rootfs/etc/conf.d/tarkin-zram` — zRAM device parameters.
 - `rootfs/etc/init.d/tarkin-zram` — OpenRC service: create and activate zram0.
