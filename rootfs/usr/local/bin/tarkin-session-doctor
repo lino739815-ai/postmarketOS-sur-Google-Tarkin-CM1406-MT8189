@@ -5,8 +5,8 @@
 #   tarkin-session-doctor            human readable
 #   tarkin-session-doctor --json     machine readable
 #
-# This tool answers: "what sessions exist, which one is active, and why can't
-# the chosen one start?" It checks the seat, the display manager, the session
+# This tool answers: "what sessions exist, which is active, and why can't the
+# chosen one start?" It checks the seat, the display manager, the session
 # service, the render path, and the per-session configuration. Nothing here
 # writes to the system, starts a service, or loads a module.
 #
@@ -239,10 +239,8 @@ done
 # Overall verdict: can any session start?
 OVERALL="not_validated"
 if [ "$RN" = 1 ]; then
-    # With a render node, kde/gnome can start; xfce/minimal can too.
     OVERALL="session_available"
 elif [ "$CONF_DESKTOP" = none ] || [ "$CONF_DESKTOP" = minimal ] || [ "$CONF_DESKTOP" = xfce ]; then
-    # Without a render node, only X11 sessions can start.
     OVERALL="session_available"
 else
     OVERALL="unsupported"

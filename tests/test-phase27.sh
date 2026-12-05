@@ -86,8 +86,8 @@ test_desktop_sets_match_manifest() {
         actual="$(grep -vE '^[[:space:]]*#|^[[:space:]]*$' "$DESKTOP_DIR/$d/packages")"
         # Compare as sets: sort and uniq both sides.
         local exp_sorted act_sorted
-        exp_sorted="$(printf '%s\n' $expected | sort -u)"
-        act_sorted="$(printf '%s\n' "$actual" | sort -u)"
+        exp_sorted="$(printf '%s\n' "$expected" | tr ' ' '\n' | sort -u)"
+        act_sorted="$(printf '%s\n' "$actual" | tr ' ' '\n' | sort -u)"
         [[ "$exp_sorted" == "$act_sorted" ]] || { echo "$d package set differs from manifest $var"; return 1; }
     done
     return 0
@@ -158,8 +158,8 @@ test_desktop_packages_matches_manifest() {
             minimal) expected="$TARKIN_PKGS_DESKTOP_MINIMAL" ;;
         esac
         local gsorted esorted
-        gsorted="$(printf '%s\n' $got | sort -u)"
-        esorted="$(printf '%s\n' $expected | sort -u)"
+        gsorted="$(printf '%s\n' "$got" | tr ' ' '\n' | sort -u)"
+        esorted="$(printf '%s\n' "$expected" | tr ' ' '\n' | sort -u)"
         [[ "$gsorted" == "$esorted" ]] || { echo "desktop_packages $d differs from manifest"; return 1; }
     done
     return 0

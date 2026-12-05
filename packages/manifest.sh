@@ -274,9 +274,9 @@ font-noto
 
 DESKTOP_DIR="$(dirname "${BASH_SOURCE[0]}")/desktops"
 
-TARKIN_PKGS_DESKTOP_KDE="$(cat "$DESKTOP_DIR/plasma/packages" | grep -vE '^[[:space:]]*#|^[[:space:]]*$')"
-TARKIN_PKGS_DESKTOP_GNOME="$(cat "$DESKTOP_DIR/gnome/packages" | grep -vE '^[[:space:]]*#|^[[:space:]]*$')"
-TARKIN_PKGS_DESKTOP_XFCE_FULL="$(cat "$DESKTOP_DIR/xfce/packages" | grep -vE '^[[:space:]]*#|^[[:space:]]*$')"
+TARKIN_PKGS_DESKTOP_KDE="$(grep -vE '^[[:space:]]*#|^[[:space:]]*$' "$DESKTOP_DIR/plasma/packages")"
+TARKIN_PKGS_DESKTOP_GNOME="$(grep -vE '^[[:space:]]*#|^[[:space:]]*$' "$DESKTOP_DIR/gnome/packages")"
+TARKIN_PKGS_DESKTOP_XFCE_FULL="$(grep -vE '^[[:space:]]*#|^[[:space:]]*$' "$DESKTOP_DIR/xfce/packages")"
 
 # The minimal choice reuses the old TARKIN_PKGS_DESKTOP_MINIMAL list, which was
 # never exercised: it had no display manager (correct) but also no way to start
