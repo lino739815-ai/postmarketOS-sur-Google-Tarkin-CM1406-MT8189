@@ -243,15 +243,27 @@ test_the_fragment_names_only_real_symbols() {
 drivers/regulator/Kconfig drivers/regulator/mt6359-regulator.c
 drivers/pmdomain/mediatek/Kconfig drivers/clk/mediatek/Kconfig
 drivers/gpu/drm/Kconfig drivers/gpu/drm/panfrost/Kconfig"
-	local f idx="$TMP/kconfig-index"
+	local f idx="$TMP/kconfig-index" frc could_not_look=0
 	: >"$idx"
 	for f in $files; do
 		# Appended, so the body lands in the index only on a 200.
-		local frc=0
+		frc=0
 		t_fetch "$f" "$TMP/kc" ae72b9c39d28 || frc=$?
-		(( frc == 0 )) && cat "$TMP/kc" >>"$idx"
+		case "$frc" in
+			0) cat "$TMP/kc" >>"$idx" ;;
+			77) could_not_look=1 ;;   # throttled or unreachable: not a finding
+			*) echo "$f is not upstream at ae72b9c39d28"; return 1 ;;
+		esac
 		printf '\n' >>"$idx"
 	done
+	# A missing Kconfig file and a throttled runner produce the same empty
+	# index, and the second must not become "the fragment names an invented
+	# symbol". Run 47529520760 failed here on a GitHub rate limit: one of the
+	# nine files came back 403, its symbols were simply absent, and the test
+	# blamed the fragment. If any fetch could not be made, nothing was
+	# verified and the honest answer is a skip.
+	(( could_not_look == 0 )) \
+		|| { echo "could not fetch all nine Kconfig files -- nothing verified"; return 77; }
 	# pmdomain/mediatek puts its symbols in Kconfig; if the fetch produced
 	# nothing there is no index and this must not silently pass.
 	[[ "$(grep -c '^config ' "$idx")" -gt 20 ]] \
