@@ -194,7 +194,8 @@ for d in kde gnome xfce minimal none; do
 
     # Are its packages installed?
     missing=""
-    for p in $PKGS; do
+    set -- $PKGS
+    for p; do
         if ! pkg_installed "$p"; then
             missing="$missing $p"
         fi
