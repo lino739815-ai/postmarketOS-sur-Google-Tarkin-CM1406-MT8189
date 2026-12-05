@@ -51,6 +51,7 @@ SUITES=(
   "phase22:test-phase22.sh"
   "phase23:test-phase23.sh"
   "phase24:test-phase24.sh"
+  "phase25:test-phase25.sh"
   "audio:test-audio.sh"
   "network:test-network.sh"
   "kernel:test-kernel.sh"

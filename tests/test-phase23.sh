@@ -95,6 +95,11 @@ external = {
     'spi1', 'ufshci', 'mmc1', 'pcie', 'u2port0', 'u3port0', 'pmic', 'mmsys',
     'mfgcfg', 'infra_ao', 'emicfg_ao_mem', 'edp_in', 'edp_out',
     'edp_panel_in', 'disp_dvo0_out', 'backlight', 'vlpckgen_clk',
+    # phase 25: the CPU nodes and their existing idle states all live in
+    # mt8189.dtsi, exactly as topckgen and spm do. The suspend block appends
+    # &cpu_s2idle to each cpu's cpu-idle-states list; it does not define them.
+    'cpu0', 'cpu1', 'cpu2', 'cpu3', 'cpu4', 'cpu5', 'cpu6', 'cpu7',
+    'cpu_off_l', 'cpu_off_b',
 }
 external |= set(re.findall(r'(mt6359_[a-z0-9_]+)', code))
 missing = sorted(r for r in refs if r not in labels and r not in external)
