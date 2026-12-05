@@ -270,21 +270,21 @@ test_the_config_no_longer_claims_the_machine_driver_is_missing() {
 test_upstream_still_has_what_we_rely_on() {
 	# The whole phase rests on mt8189 audio being upstream and needing no
 	# patch. If that changes, this must fail rather than rot.
-	command -v curl >/dev/null 2>&1 || { echo "no curl"; return 77; }
-	# BOUND THE WHOLE PROBE, not just each request.
 	#
-	# Each curl already has --max-time 25, but six of them plus six GitHub
-	# round trips is 150 s of exposure, and a runner that resolves but does not
-	# answer burns all of it. That is enough to wedge a job whose healthy
-	# duration is under three minutes, and it did exactly that: run 47524997296
-	# sat in this step until the job's 20-minute timeout cancelled it. A probe
-	# that cannot finish is a machine that cannot check upstream, i.e. a skip,
-	# so the first cheap requests decide whether to go on at all.
-	local reachable=0
-	curl -s -o /dev/null --max-time 8 --connect-timeout 5 \
-		"$UPSTREAM/sound/soc/codecs/rt5645.c?ref=v6.19" 2>/dev/null && reachable=1
-	(( reachable )) || { echo "api.github.com did not answer within 8 s -- cannot verify upstream"; return 77; }
-	local f ok=0
+	# Everything here is about telling three situations apart:
+	#   the file is gone from v6.19   -> FAIL, that is the fact this watches
+	#   github says "rate limited"    -> SKIP, we could not look
+	#   the network is broken         -> SKIP, we could not look
+	# A false red is as damaging as a false green, and this test has produced
+	# both: run 47522354039 failed it on a rate limit, and run 47524997296
+	# spent 20 minutes in it before the job timed out.
+	command -v curl >/dev/null 2>&1 || { echo "no curl"; return 77; }
+
+	# THE BODY IS NEVER DISCARDED, so it can be read after a failure. curl -f
+	# throws the body away on a 4xx, which is exactly why the first version of
+	# this check could not tell a rate limit from a 404: it grepped an empty
+	# file. -o always keeps what the server sent; -w records the status code.
+	local f ok=0 rc code body="$TMP/probe"
 	for f in \
 		sound/soc/mediatek/mt8189/mt8189-nau8825.c \
 		sound/soc/mediatek/mt8189/mt8189-afe-pcm.c \
@@ -292,40 +292,37 @@ test_upstream_still_has_what_we_rely_on() {
 		Documentation/devicetree/bindings/sound/mediatek,mt8189-afe-pcm.yaml \
 		Documentation/devicetree/bindings/sound/mediatek,mt8189-nau8825.yaml \
 		Documentation/devicetree/bindings/sound/realtek,rt5645.yaml; do
-		# curl exit 22 is a real 404/410: the file is gone from v6.19, which is
-	# the fact this test exists to notice. 6/7/28/35/56 are transport and
-	# rate-limit failures -- GitHub answers an unauthenticated burst with 403
-	# "API rate limit exceeded", which curl reports as -f/22 too, so the code
-	# alone is not enough and the body is checked below. A CI runner that
-	# cannot reach github.com must SKIP, not claim the audio stack vanished:
-	# a false red is as damaging as a false green.
-	# NOTE on $?: it must be read from curl itself, not from the `if !` test,
-	# because `!` inverts the status and $? then reports the negation (always
-	# 0 inside the branch). Hence "rc=0; curl ... || rc=$?".
 		rc=0
-		curl -sf --max-time 15 --connect-timeout 5 -H 'Accept: application/vnd.github.raw' \
-			"$UPSTREAM/$f?ref=v6.19" -o "$TMP/probe" 2>/dev/null || rc=$?
-		if [ "$rc" -ne 0 ]; then
-			case "$rc" in
-				22)
-					# rate limited, or genuinely absent? ask the body
-					if grep -qi 'rate limit' "$TMP/probe" 2>/dev/null; then
-						echo "github API rate limit (unauthenticated) -- cannot verify upstream"; return 77
-					fi
-					echo "$f is not in v6.19: the audio stack is no longer upstream"
-					return 1 ;;
-				6|7|28|35|56)
-					echo "cannot reach api.github.com (curl $rc) -- cannot verify upstream"; return 77 ;;
-				*)
-					echo "upstream check failed (curl $rc) -- cannot verify upstream"; return 77 ;;
-			esac
+		code=$(curl -s --max-time 15 --connect-timeout 5 \
+			-H 'Accept: application/vnd.github.raw' -o "$body" -w '%{http_code}' \
+			"$UPSTREAM/$f?ref=v6.19" 2>/dev/null) || rc=$?
+		# $? must come from curl, never from an `if !` around it: `!` inverts
+		# the status, so inside such a branch $? is always 0.
+		if (( rc != 0 )); then
+			echo "cannot reach api.github.com (curl $rc) -- cannot verify upstream"
+			return 77
 		fi
+		case "$code" in
+			200) : ;;
+			401|403|429)
+				# Unauthenticated CI runners share an IP and are throttled.
+				# This says nothing about the audio stack.
+				echo "github answered $code (rate limited) -- cannot verify upstream"
+				return 77 ;;
+			404|410)
+				echo "$f is not in v6.19: the audio stack is no longer upstream"
+				return 1 ;;
+			*)
+				# 5xx and friends: github is unwell, not the file.
+				echo "github answered $code for $f -- cannot verify upstream"
+				return 77 ;;
+		esac
 		case "$f" in
-			*rt5645.c) grep -q 'realtek,rt5650' "$TMP/probe" \
+			*rt5645.c) grep -q 'realtek,rt5650' "$body" \
 				|| { echo "rt5645.c no longer claims realtek,rt5650"; return 1; } ;;
-			*nau8825.c) grep -q 'mediatek,mt8189-rt5650' "$TMP/probe" \
+			*nau8825.c) grep -q 'mediatek,mt8189-rt5650' "$body" \
 				|| { echo "the machine driver lost its rt5650 compatible"; return 1; } ;;
-			*nau8825.yaml) grep -q 'mediatek,mt8189-rt5650' "$TMP/probe" \
+			*nau8825.yaml) grep -q 'mediatek,mt8189-rt5650' "$body" \
 				|| { echo "the machine binding lost its rt5650 enum entry"; return 1; } ;;
 		esac
 		ok=$((ok + 1))
