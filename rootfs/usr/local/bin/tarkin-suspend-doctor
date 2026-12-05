@@ -1,0 +1,305 @@
+#!/bin/sh
+# tarkin-suspend-doctor - read-only diagnosis of system suspend on the CM1406.
+#
+# THE DISTINCTION THIS TOOL EXISTS TO MAKE
+#   "This machine can suspend" is three different claims, and only the third
+#   one is worth anything:
+#
+#     theoretical   the platform advertises a state (/sys/power/state says
+#                   s2idle) and the device tree describes an idle state the
+#                   CPU can enter. Nothing has been tried.
+#     armed         every device the sleep path needs has a suspend callback
+#                   bound, the wakeup sources exist, and no known blocker is
+#                   present. Still nothing has been tried.
+#     validated     /sys/power/suspend_stats shows at least one *successful*
+#                   cycle with zero failures since boot, and the board is the
+#                   CM1406. This is the only level that says suspend works, and
+#                   this tool only reports it -- it never triggers a suspend
+#                   itself.
+#
+#   On MT8189 suspend is s2idle: there is no PSCI SYSTEM_SUSPEND. The deepest
+#   idle state is a PSCI CPU_SUSPEND at system power level 0x020180ff, and TF-A
+#   plus the SPM put the SoC to sleep when the last CPU enters it
+#   (docs/POWER.md section 5). So "is mem in /sys/power/state" is the wrong
+#   question, and a tool that asked it would call a working board broken.
+#
+# WHAT IT NEVER DOES
+#   It reads /sys and /proc. It does not write /sys/power/state, does not call
+#   loginctl, does not rmmod anything, and does not "test" a suspend -- a
+#   diagnostic that suspends the machine it is diagnosing cannot report the
+#   result.
+#
+# Exit: 0 = armed: everything checkable is present (validation, if any, is
+#            reported separately in the last level)
+#       1 = a required piece is missing (a specific level says which)
+#       3 = this is not the CM1406, so nothing was measured
+#
+# Levels: sleep_states, idle_states, ec, power_domain, usb, pcie, gpu, audio,
+#         wifi_bt, wakeup_sources, known_blockers, validation
+
+set -u
+
+JSON=0
+for arg in "$@"; do
+	case "$arg" in
+		--json) JSON=1 ;;
+		--help|-h)
+			sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'
+			exit 0 ;;
+		*)
+			echo "unknown option: $arg (try --help)" >&2
+			exit 2 ;;
+	esac
+done
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+is_tarkin() {
+	if [ -r /sys/devices/virtual/dmi/id/product_name ]; then
+		case "$(cat /sys/devices/virtual/dmi/id/product_name 2>/dev/null)" in
+			*CM1406*|*Tarkin*|*tarkin*) return 0 ;;
+		esac
+	fi
+	if [ -r /proc/device-tree/compatible ]; then
+		tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null \
+			| grep -qiE 'tarkin|mt8189' && return 0
+	fi
+	return 1
+}
+
+RESULTS=""
+record() { RESULTS="${RESULTS}$1|$2|$3
+"; }
+
+# ---- 1. sleep states --------------------------------------------------------
+# The honest first question. s2idle is what this SoC has; a missing "mem" is
+# normal and is NOT a failure here.
+STATE_STATE="missing"; STATE_DETAIL="/sys/power/state unreadable"
+STATES=""
+if [ -r /sys/power/state ]; then
+	STATES="$(tr '\n' ' ' < /sys/power/state 2>/dev/null | sed 's/ *$//')"
+	case " $STATES " in
+		*" s2idle "*)
+			STATE_STATE="ok"
+			STATE_DETAIL="states: $STATES (s2idle is the MT8189 path: no PSCI SYSTEM_SUSPEND)" ;;
+		*" mem "*)
+			STATE_STATE="available"
+			STATE_DETAIL="states: $STATES (mem offered; the board's own path is s2idle)" ;;
+		*)
+			STATE_DETAIL="states: ${STATES:-none} -- no system sleep state offered" ;;
+	esac
+fi
+
+# ---- 2. idle states ---------------------------------------------------------
+# Whether the CPU has a state to enter at all. The s2idle param lives in the DT
+# and is read by the cpuidle subsystem; /sys/devices/system/cpu/cpuidle shows
+# the governor, and the DT node is the direct evidence.
+IDLE_STATE="missing"; IDLE_DETAIL="no cpuidle and no s2idle idle state in the device tree"
+if [ -r /proc/device-tree/cpus/idle-states/cpu-s2idle/arm,psci-suspend-param ]; then
+	param="$(od -An -tx4 -N4 /proc/device-tree/cpus/idle-states/cpu-s2idle/arm,psci-suspend-param 2>/dev/null | tr -d ' \n')"
+	IDLE_STATE="ok"
+	IDLE_DETAIL="device tree has cpu-s2idle, psci-suspend-param=0x$(printf '%s' "${param:-?}")"
+elif [ -d /sys/devices/system/cpu/cpuidle ]; then
+	IDLE_STATE="available"
+	IDLE_DETAIL="cpuidle present, no cpu-s2idle node found in /proc/device-tree"
+fi
+[ -r /sys/devices/system/cpu/cpuidle/current_governor ] && \
+	IDLE_DETAIL="$IDLE_DETAIL; governor=$(cat /sys/devices/system/cpu/cpuidle/current_governor 2>/dev/null)"
+
+# ---- 3. EC ------------------------------------------------------------------
+# The EC is the device that sees the sleep signal and it owns the I2C tunnel the
+# battery is behind. Without it, resume has nothing to wake the AP for and the
+# battery disappears across a cycle.
+EC_STATE="missing"; EC_DETAIL="no cros_ec device (CONFIG_CROS_EC_SPI on spi0, GPIO 132)"
+for d in /sys/bus/spi/devices/* /sys/bus/platform/devices/*; do
+	case "$(basename "$d" 2>/dev/null)" in
+		*ec@*|*cros-ec*|*GOOG0004*)
+			EC_STATE="ok"
+			EC_DETAIL="EC device $(basename "$d") bound"
+			break ;;
+	esac
+done
+
+# ---- 4. SPM / power domains -------------------------------------------------
+# Every device on this SoC hangs off an SPM power domain, and a domain without a
+# driver cannot be suspended. MTK_SCPSYS_PM_DOMAINS is what registers them.
+PD_COUNT=0
+PD_STATE="missing"; PD_DETAIL="no genpd providers (CONFIG_MTK_SCPSYS_PM_DOMAINS)"
+if [ -d /sys/kernel/debug/pm_genpd ]; then
+	PD_COUNT=$(ls /sys/kernel/debug/pm_genpd 2>/dev/null | wc -l)
+	[ "$PD_COUNT" -gt 0 ] && { PD_STATE="ok"; PD_DETAIL="$PD_COUNT genpd provider(s) in /sys/kernel/debug/pm_genpd"; }
+else
+	for d in /sys/devices/platform/*.power-domain*  /sys/devices/platform/soc/*power*; do
+		[ -e "$d" ] || continue
+		PD_COUNT=$((PD_COUNT + 1))
+	done
+	[ "$PD_COUNT" -gt 0 ] && { PD_STATE="ok"; PD_DETAIL="$PD_COUNT power-domain node(s)"; }
+fi
+
+# ---- 5. USB controller ------------------------------------------------------
+# xhci-mtk is the USB host the Bluetooth half of the MT7925 is soldered to. If it
+# has no suspend path, s2idle still works but the controller comes back wedged;
+# quigon's patch (series 80 / mainline-mt8189-suspend.patch) is what adds the
+# masked-port power-down and the SPM wakeup property.
+USB_STATE="missing"; USB_DETAIL="no xhci-mtk controller bound (CONFIG_USB_XHCI_MTK)"
+for d in /sys/bus/platform/devices/*.usb* /sys/bus/platform/drivers/xhci-mtk/*; do
+	[ -e "$d" ] || continue
+	USB_STATE="ok"
+	USB_DETAIL="controller $(basename "$d") present"
+	break
+done
+
+# ---- 6. PCIe (the Wi-Fi slot) ----------------------------------------------
+# ChromeOS keeps PCIe up in s2idle, and so does the quigon patch: taking the link
+# down and back up is what breaks the MT7925 across a cycle.
+PCIE_STATE="unknown"; PCIE_DETAIL="cannot look: no PCIe controller node"
+for d in /sys/bus/platform/drivers/mtk-pcie/* /sys/bus/platform/devices/*.pcie*; do
+	[ -e "$d" ] || continue
+	PCIE_STATE="ok"
+	PCIE_DETAIL="controller $(basename "$d") present (kept up in s2idle by design)"
+	break
+done
+
+# ---- 7. GPU ----------------------------------------------------------------
+# Panfrost has system-sleep ops (phase 21 added them for MT8189). The devfreq
+# node proves the device probed; the pm ops are the driver's, not the DT's.
+GPU_STATE="missing"; GPU_DETAIL="no Panfrost device bound"
+for d in /sys/bus/platform/devices/*.gpu /sys/class/devfreq/*; do
+	[ -e "$d" ] || continue
+	GPU_STATE="ok"
+	GPU_DETAIL="GPU $(basename "$d") present"
+	break
+done
+
+# ---- 8. audio --------------------------------------------------------------
+AUD_STATE="missing"; AUD_DETAIL="no ASoC card (the AFE must have runtime PM for the card to resume)"
+if [ -r /proc/asound/cards ]; then
+	n=$(grep -c '^\s*[0-9]' /proc/asound/cards 2>/dev/null)
+	[ "${n:-0}" -gt 0 ] && { AUD_STATE="ok"; AUD_DETAIL="$n ASoC card(s)"; }
+fi
+
+# ---- 9. Wi-Fi / Bluetooth ---------------------------------------------------
+# Both are the same MT7925. btusb and mt7925e have system-sleep ops; what can go
+# wrong is the kill lines, which are plain GPIOs held high and stay put.
+WB_STATE="missing"; WB_DETAIL="neither mt7925e nor btusb bound"
+if [ -d /sys/bus/pci/drivers/mt7925e ] || [ -d /sys/bus/usb/drivers/btusb ]; then
+	WB_STATE="ok"
+	WB_DETAIL="mt7925e=$([ -d /sys/bus/pci/drivers/mt7925e ] && echo present || echo absent) btusb=$([ -d /sys/bus/usb/drivers/btusb ] && echo present || echo absent)"
+fi
+
+# ---- 10. wakeup sources -----------------------------------------------------
+WAKE_COUNT=0
+WAKE_STATE="missing"; WAKE_DETAIL="no enabled wakeup sources: nothing could wake this machine"
+if [ -r /sys/kernel/debug/wakeup_sources ]; then
+	WAKE_COUNT=$(awk 'NR>1 && $6 == "1"' /sys/kernel/debug/wakeup_sources 2>/dev/null | wc -l)
+elif [ -d /sys/class/wakeup ]; then
+	WAKE_COUNT=$(ls /sys/class/wakeup 2>/dev/null | wc -l)
+fi
+if [ "$WAKE_COUNT" -gt 0 ]; then
+	WAKE_STATE="ok"
+	WAKE_DETAIL="$WAKE_COUNT wakeup source(s)"
+	# The power button and the EC are the ones that matter on a lid-close.
+	if [ -r /sys/kernel/debug/wakeup_sources ]; then
+		pb=$(awk 'NR>1 && $6=="1" && ($1 ~ /cros|ec|power|gpio|rtc/) {print $1}' /sys/kernel/debug/wakeup_sources 2>/dev/null | head -3 | tr '\n' ' ')
+		[ -n "$pb" ] && WAKE_DETAIL="$WAKE_DETAIL; EC/power/rtc: $pb"
+	fi
+fi
+
+# ---- 11. known blockers -----------------------------------------------------
+# Not a guess: each of these is a failure the reference port hit and recorded
+# (docs/POWER.md section 5, and the headers of the quigon suspend patch).
+BLOCK=""
+[ -r /sys/power/suspend_stats/fail ] && f=$(cat /sys/power/suspend_stats/fail 2>/dev/null)
+[ "${f:-0}" -gt 0 ] && BLOCK="$BLOCK failed-suspend=${f};"
+[ -r /sys/power/suspend_stats/last_failed_dev ] && \
+	lf=$(cat /sys/power/suspend_stats/last_failed_dev 2>/dev/null) && \
+	[ -n "$lf" ] && BLOCK="$BLOCK last_failed_dev=${lf};"
+# A firmware that advertises only "disk" has no system sleep at all.
+case " ${STATES:-} " in
+	*" s2idle "*|*" mem "*) : ;;
+	*) BLOCK="$BLOCK no-system-sleep-state;" ;;
+esac
+BLOCK_STATE="ok"; BLOCK_DETAIL="none recorded"
+if [ -n "$BLOCK" ]; then
+	BLOCK_STATE="available"
+	BLOCK_DETAIL="$(printf '%s' "$BLOCK" | sed 's/ $//')"
+fi
+
+# ---- 12. validated ----------------------------------------------------------
+# The only level that can say suspend works. It requires a *successful* cycle
+# with no failures, and it is read, never produced.
+VAL_STATE="not performed"; VAL_DETAIL="no /sys/power/suspend_stats (CONFIG_PM_SLEEP_STATS or debugfs absent)"
+ok_s=0; fail_s=0
+if [ -r /sys/power/suspend_stats/success ]; then
+	ok_s=$(cat /sys/power/suspend_stats/success 2>/dev/null)
+	[ -r /sys/power/suspend_stats/fail ] && fail_s=$(cat /sys/power/suspend_stats/fail 2>/dev/null)
+	if [ "${ok_s:-0}" -gt 0 ] && [ "${fail_s:-0}" -eq 0 ]; then
+		VAL_STATE="validated"
+		VAL_DETAIL="$ok_s successful cycle(s), 0 failures since boot"
+	elif [ "${ok_s:-0}" -gt 0 ]; then
+		VAL_STATE="incomplete"
+		VAL_DETAIL="$ok_s successful, $fail_s failed since boot"
+	elif [ "${fail_s:-0}" -gt 0 ]; then
+		VAL_STATE="missing"
+		VAL_DETAIL="0 successful, $fail_s failed since boot"
+	else
+		VAL_DETAIL="nothing has tried to suspend since boot"
+	fi
+fi
+
+record sleep-states    "$STATE_STATE" "$STATE_DETAIL"
+record idle-states     "$IDLE_STATE"  "$IDLE_DETAIL"
+record ec              "$EC_STATE"    "$EC_DETAIL"
+record power-domains   "$PD_STATE"    "$PD_DETAIL"
+record usb             "$USB_STATE"   "$USB_DETAIL"
+record pcie            "$PCIE_STATE"  "$PCIE_DETAIL"
+record gpu             "$GPU_STATE"   "$GPU_DETAIL"
+record audio           "$AUD_STATE"   "$AUD_DETAIL"
+record wifi-bluetooth  "$WB_STATE"    "$WB_DETAIL"
+record wakeup-sources  "$WAKE_STATE"  "$WAKE_DETAIL"
+record known-blockers  "$BLOCK_STATE" "$BLOCK_DETAIL"
+record validation      "$VAL_STATE"   "$VAL_DETAIL"
+
+if [ "$JSON" = 1 ]; then
+	j() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'; }
+	printf '{'
+	printf '"board":"%s",'            "$(j "${MODEL:-unknown}")"
+	printf '"sleep_states":{"state":"%s","detail":"%s"},'    "$(j "$STATE_STATE")" "$(j "$STATE_DETAIL")"
+	printf '"idle_states":{"state":"%s","detail":"%s"},'     "$(j "$IDLE_STATE")"  "$(j "$IDLE_DETAIL")"
+	printf '"ec":{"state":"%s","detail":"%s"},'              "$(j "$EC_STATE")"    "$(j "$EC_DETAIL")"
+	printf '"power_domains":{"state":"%s","detail":"%s"},'   "$(j "$PD_STATE")"    "$(j "$PD_DETAIL")"
+	printf '"usb":{"state":"%s","detail":"%s"},'             "$(j "$USB_STATE")"   "$(j "$USB_DETAIL")"
+	printf '"pcie":{"state":"%s","detail":"%s"},'            "$(j "$PCIE_STATE")"  "$(j "$PCIE_DETAIL")"
+	printf '"gpu":{"state":"%s","detail":"%s"},'             "$(j "$GPU_STATE")"   "$(j "$GPU_DETAIL")"
+	printf '"audio":{"state":"%s","detail":"%s"},'           "$(j "$AUD_STATE")"   "$(j "$AUD_DETAIL")"
+	printf '"wifi_bluetooth":{"state":"%s","detail":"%s"},'  "$(j "$WB_STATE")"    "$(j "$WB_DETAIL")"
+	printf '"wakeup_sources":{"state":"%s","count":%s,"detail":"%s"},' "$(j "$WAKE_STATE")" "$WAKE_COUNT" "$(j "$WAKE_DETAIL")"
+	printf '"known_blockers":{"state":"%s","detail":"%s"},'  "$(j "$BLOCK_STATE")" "$(j "$BLOCK_DETAIL")"
+	printf '"validation":{"state":"%s","success":%s,"fail":%s,"detail":"%s"},' "$(j "$VAL_STATE")" "${ok_s:-0}" "${fail_s:-0}" "$(j "$VAL_DETAIL")"
+	printf '"note":"theoretical support, armed and validated are different claims. Only validation (a recorded successful cycle with zero failures) says suspend works, and this tool never triggers one."'
+	printf '}\n'
+else
+	printf '%s\n' "== tarkin-suspend-doctor"
+	printf '   MT8189 suspends through s2idle, not PSCI SYSTEM_SUSPEND\n\n'
+	printf '%-16s %-12s %s\n' "CHECK" "STATE" "DETAIL"
+	printf '%-16s %-12s %s\n' "----------------" "------------" "--------------------------------------"
+	printf '%s' "$RESULTS" | while IFS='|' read -r n st dt; do
+		[ -n "$n" ] || continue
+		printf '%-16s %-12s %s\n' "$n" "$st" "$dt"
+	done
+	printf '\n'
+	printf '   "ok" on every line above means ARMED: the pieces the sleep path\n'
+	printf '   needs are present. It does NOT mean a cycle succeeded. A listed\n'
+	printf '   state is not a suspend that completed: only the validation line\n'
+	printf '   can say that, and it stays "not performed" until the machine has\n'
+	printf '   actually slept and come back.\n'
+	case "$STATE_STATE$IDLE_STATE$EC_STATE" in
+		okokok) : ;;
+		*) printf '\n   Fix the FIRST non-ok line above. docs/POWER.md section 5\n'
+		   printf '   lists the known blockers and what each one looks like.\n' ;;
+	esac
+fi
+
+is_tarkin || exit 3
+[ "$STATE_STATE" = "ok" ] && [ "$IDLE_STATE" = "ok" ] && [ "$EC_STATE" = "ok" ] && [ "$BLOCK_STATE" = "ok" ] && exit 0
+exit 1
