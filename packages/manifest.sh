@@ -125,10 +125,58 @@ pipewire-tools
 wireplumber
 "
 
+# Power management and thermal reporting (phase 25) -- docs/POWER.md.
+#
+# These are MANDATORY in spirit (a laptop with no battery reading is a laptop
+# that shuts down without warning) but they are kept in their own set so
+# `tarkin-power-doctor` can tell "the daemon is missing" from "the battery is
+# missing", which are different failures with different fixes.
+#
+#   upower    the org.freedesktop.UPower daemon. Alpine ships it with a
+#             *systemd* unit only -- no -openrc subpackage and no
+#             /etc/init.d/upower anywhere in community/upower -- so this project
+#             ships rootfs/etc/init.d/upower and the installer enables it.
+#             Without the daemon `upower -d` answers nothing and desktops show
+#             no battery at all.
+#   dbus-openrc
+#             the system bus, which upowerd needs. dbus-openrc is a real
+#             subpackage of main/dbus (verified: subpackages= includes
+#             $pkgname-openrc) and provides /etc/init.d/dbus.
+#   elogind   + elogind-openrc: logind-compatible seat/session management. It is
+#             also the thing a desktop calls to suspend, so "can this machine
+#             suspend" is answerable through it. Already pulled in by the
+#             desktop sets; declared here so a --minimal install still has a
+#             way to suspend.
+#   lm-sensors
+#             `sensors`, for reading thermal zones by hand. The board has no
+#             LM78-style chip; this is only the hwmon/thermal sysfs front end.
+#
+# DELIBERATELY NOT INSTALLED:
+#   power-profiles-daemon, tlp, tuned, thermald. All four are real Alpine
+#   packages, and all four are wrong here:
+#     - power-profiles-daemon owns cpufreq and sets its own governor/policy; on
+#       MT8189 cpufreq is a *hardware* DVFS engine whose frequency table is read
+#       out of the SoC's LUT registers. A userspace daemon writing perf states
+#       on top of it is at best redundant and at worst fights the hardware.
+#     - tlp and tuned are the same conflict with more knobs, and both assume an
+#       x86-style ACPI platform.
+#     - thermald is Intel-only by construction.
+#   The thermal policy that matters is in the kernel: LVTS zones with step_wise
+#   passive trips at 85 C and critical at 115 C (docs/POWER.md section 4). A
+#   userspace thermal daemon next to it would be a second, disagreeing policy.
+TARKIN_PKGS_POWER="
+upower
+dbus-openrc
+elogind
+elogind-openrc
+lm-sensors
+"
+
 # Everything about the desktop is optional: the stick boots to a terminal
 # without any of it.
 TARKIN_PKGS_OPTIONAL="
 $TARKIN_PKGS_AUDIO
+$TARKIN_PKGS_POWER
 tree
 htop
 "
@@ -390,6 +438,8 @@ networkmanager-cli
 # tests/check-packages.sh): name parent-apkbuild-path
 TARKIN_SUBPACKAGE_PARENTS="
 bluez-openrc:main/bluez
+dbus-openrc:main/dbus
+elogind-openrc:community/elogind
 bluez-deprecated:main/bluez
 ca-certificates-bundle:main/ca-certificates
 foot-extra-terminfo:community/foot

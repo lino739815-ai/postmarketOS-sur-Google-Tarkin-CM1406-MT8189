@@ -95,6 +95,11 @@ external = {
     'spi1', 'ufshci', 'mmc1', 'pcie', 'u2port0', 'u3port0', 'pmic', 'mmsys',
     'mfgcfg', 'infra_ao', 'emicfg_ao_mem', 'edp_in', 'edp_out',
     'edp_panel_in', 'disp_dvo0_out', 'backlight', 'vlpckgen_clk',
+    # phase 25: the CPU nodes and their existing idle states all live in
+    # mt8189.dtsi, exactly as topckgen and spm do. The suspend block appends
+    # &cpu_s2idle to each cpu's cpu-idle-states list; it does not define them.
+    'cpu0', 'cpu1', 'cpu2', 'cpu3', 'cpu4', 'cpu5', 'cpu6', 'cpu7',
+    'cpu_off_l', 'cpu_off_b',
 }
 external |= set(re.findall(r'(mt6359_[a-z0-9_]+)', code))
 missing = sorted(r for r in refs if r not in labels and r not in external)
@@ -264,9 +269,13 @@ test_the_config_no_longer_claims_the_machine_driver_is_missing() {
 
 test_upstream_still_has_what_we_rely_on() {
 	# The whole phase rests on mt8189 audio being upstream and needing no
-	# patch. If that changes, this must fail rather than rot.
+	# patch. If that changes, this must fail rather than rot -- and this test
+	# has already produced two false reds in CI (runs 47522354039 and
+	# 47527617052) by confusing a GitHub rate limit with a deleted file. The
+	# fetching rules now live in t_fetch (tests/lib-test.sh) so they are
+	# written once: 0 = verified, 1 = really gone (fail), 77 = could not look.
 	command -v curl >/dev/null 2>&1 || { echo "no curl"; return 77; }
-	local f ok=0
+	local f ok=0 rc body="$TMP/probe"
 	for f in \
 		sound/soc/mediatek/mt8189/mt8189-nau8825.c \
 		sound/soc/mediatek/mt8189/mt8189-afe-pcm.c \
@@ -274,15 +283,19 @@ test_upstream_still_has_what_we_rely_on() {
 		Documentation/devicetree/bindings/sound/mediatek,mt8189-afe-pcm.yaml \
 		Documentation/devicetree/bindings/sound/mediatek,mt8189-nau8825.yaml \
 		Documentation/devicetree/bindings/sound/realtek,rt5645.yaml; do
-		curl -sf --max-time 25 -H 'Accept: application/vnd.github.raw' \
-			"$UPSTREAM/$f?ref=v6.19" -o "$TMP/probe" 2>/dev/null || {
-			echo "$f is not in v6.19: the audio stack is no longer upstream"; return 1; }
+		rc=0
+		t_fetch "$f" "$body" v6.19 || rc=$?
+		case "$rc" in
+			0) : ;;
+			77) echo "cannot verify upstream: skipping the audio probe"; return 77 ;;
+			*) echo "$f is not in v6.19: the audio stack is no longer upstream"; return 1 ;;
+		esac
 		case "$f" in
-			*rt5645.c) grep -q 'realtek,rt5650' "$TMP/probe" \
+			*rt5645.c) grep -q 'realtek,rt5650' "$body" \
 				|| { echo "rt5645.c no longer claims realtek,rt5650"; return 1; } ;;
-			*nau8825.c) grep -q 'mediatek,mt8189-rt5650' "$TMP/probe" \
+			*nau8825.c) grep -q 'mediatek,mt8189-rt5650' "$body" \
 				|| { echo "the machine driver lost its rt5650 compatible"; return 1; } ;;
-			*nau8825.yaml) grep -q 'mediatek,mt8189-rt5650' "$TMP/probe" \
+			*nau8825.yaml) grep -q 'mediatek,mt8189-rt5650' "$body" \
 				|| { echo "the machine binding lost its rt5650 enum entry"; return 1; } ;;
 		esac
 		ok=$((ok + 1))

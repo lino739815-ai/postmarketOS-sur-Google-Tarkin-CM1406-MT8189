@@ -1,0 +1,350 @@
+#!/bin/sh
+# tarkin-power-doctor - read-only diagnosis of battery, charging, cpufreq,
+# thermal zones, GPU power management and suspend capability.
+#
+# WHAT THIS TOOL IS FOR
+#   "The battery does not show up" on this board has five different causes that
+#   all look the same from a desktop: the SBS gauge behind the EC's I2C tunnel
+#   did not bind, the EC itself did not probe, the charger driver was never
+#   built (a `depends on` chain, not a missing node), upowerd is not running, or
+#   the battery is simply empty. Each level below is one of those, in dependency
+#   order, so the FIRST non-ok line is the one to fix.
+#
+# WHAT IT NEVER DOES
+#   It reads /sys, /proc and `--help` output. It does not write anything, it
+#   does not start a service, it does not unload a module, it does not change a
+#   governor, and it does not suspend. `--json` exists for a bug report.
+#
+# WHAT IT CANNOT KNOW
+#   A present power_supply node is not a working battery: capacity can read 0
+#   because the gauge is not calibrated, and `status` can read "Unknown" on a
+#   machine that is charging. Those are reported as they read, never smoothed
+#   over. Nothing here proves the machine runs on the battery.
+#
+# Exit: 0 = every level that can be checked is ok
+#       1 = at least one level failed
+#       3 = this is not the CM1406 (no board match), so nothing was measured
+#
+# Levels: battery, charger, ac_online, capacity, cpufreq, cpu_freqs,
+#         thermal_zones, cooling_devices, gpu_pm, suspend, wakeup_sources,
+#         upower
+
+set -u
+
+JSON=0
+for arg in "$@"; do
+	case "$arg" in
+		--json) JSON=1 ;;
+		--help|-h)
+			sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+			exit 0 ;;
+		*)
+			echo "unknown option: $arg (try --help)" >&2
+			exit 2 ;;
+	esac
+done
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# The board check. DMI product name is the CM1406; the SoC compatible is the
+# fallback for a device tree that has no DMI. Both absent means "not here".
+is_tarkin() {
+	if [ -r /sys/devices/virtual/dmi/id/product_name ]; then
+		case "$(cat /sys/devices/virtual/dmi/id/product_name 2>/dev/null)" in
+			*CM1406*|*Tarkin*|*tarkin*) return 0 ;;
+		esac
+	fi
+	if [ -r /proc/device-tree/compatible ]; then
+		tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null \
+			| grep -qiE 'tarkin|mt8189' && return 0
+	fi
+	return 1
+}
+
+RESULTS=""
+record() { RESULTS="${RESULTS}$1|$2|$3
+"; }
+
+# ---- 1. battery -------------------------------------------------------------
+# Every power_supply whose type is Battery. On this board there should be
+# exactly one: the SBS gauge reached through the EC's I2C tunnel.
+BAT=""
+BAT_STATE="missing"; BAT_DETAIL="no power_supply of type Battery"
+for ps in /sys/class/power_supply/*; do
+	[ -d "$ps" ] || continue
+	[ -r "$ps/type" ] || continue
+	case "$(cat "$ps/type" 2>/dev/null)" in
+		Battery)
+			BAT="$(basename "$ps")"
+			BAT_STATE="ok"
+			BAT_DETAIL="battery '$BAT' present"
+			break ;;
+	esac
+done
+if [ -n "$BAT" ]; then
+	# A battery node with no readable capacity is NOT a working battery.
+	if [ ! -r "/sys/class/power_supply/$BAT/capacity" ]; then
+		BAT_STATE="available"
+		BAT_DETAIL="battery '$BAT' present but capacity is unreadable (gauge not bound or EC returned an error)"
+	else
+		for f in status voltage_now current_now; do
+			[ -r "/sys/class/power_supply/$BAT/$f" ] || {
+				BAT_DETAIL="$BAT_DETAIL; $f unreadable"
+			}
+		done
+	fi
+fi
+
+# ---- 2. charger -------------------------------------------------------------
+# The EC's USB-PD charger appears as CROS_USBPD_CHARGER<n> (per port) and/or
+# CROS_DEDICATED_CHARGER. Those names come from cros_usbpd-charger.c; looking
+# for "charger" alone would match nothing on this board.
+CHG=""
+CHG_STATE="missing"; CHG_DETAIL="no CROS_USBPD_CHARGER*/CROS_DEDICATED_CHARGER (CONFIG_CHARGER_CROS_USBPD, or the EC reported no USB_PD)"
+for ps in /sys/class/power_supply/*; do
+	[ -d "$ps" ] || continue
+	case "$(basename "$ps")" in
+		CROS_USBPD_CHARGER*|CROS_DEDICATED_CHARGER)
+			CHG="$(basename "$ps")"
+			CHG_STATE="ok"
+			CHG_DETAIL="charger '$CHG' present"
+			break ;;
+	esac
+done
+
+# ---- 3. AC / USB power source ----------------------------------------------
+# `online` on the charger supply is the only honest answer to "is the cable
+# in". A Mains supply also counts. Without a charger node this is unknown, not
+# "no" -- the cable may well be connected and the driver absent.
+AC_STATE="unknown"; AC_DETAIL="cannot look: no charger power_supply"
+if [ -n "$CHG" ] && [ -r "/sys/class/power_supply/$CHG/online" ]; then
+	case "$(cat "/sys/class/power_supply/$CHG/online" 2>/dev/null)" in
+		1) AC_STATE="ok";      AC_DETAIL="$CHG online=1 (external power connected)" ;;
+		0) AC_STATE="available"; AC_DETAIL="$CHG online=0 (running on battery)" ;;
+		*) AC_DETAIL="$CHG online is unreadable" ;;
+	esac
+else
+	for ps in /sys/class/power_supply/*; do
+		[ -r "$ps/type" ] || continue
+		case "$(cat "$ps/type" 2>/dev/null)" in
+			Mains|USB)
+				[ -r "$ps/online" ] || continue
+				AC_STATE="ok"
+				AC_DETAIL="$(basename "$ps") online=$(cat "$ps/online" 2>/dev/null)"
+				break ;;
+		esac
+	done
+fi
+
+# ---- 4. capacity and status -------------------------------------------------
+CAP_STATE="unknown"; CAP_DETAIL="cannot look: no battery"
+if [ -n "$BAT" ]; then
+	cap="$(cat "/sys/class/power_supply/$BAT/capacity" 2>/dev/null)"
+	st="$(cat "/sys/class/power_supply/$BAT/status" 2>/dev/null)"
+	v="$(cat "/sys/class/power_supply/$BAT/voltage_now" 2>/dev/null)"
+	i="$(cat "/sys/class/power_supply/$BAT/current_now" 2>/dev/null)"
+	if [ -n "$cap" ]; then
+		CAP_STATE="ok"
+		CAP_DETAIL="capacity=${cap}% status=${st:-unknown}"
+		[ -n "$v" ] && CAP_DETAIL="$CAP_DETAIL voltage=$((v / 1000))mV"
+		[ -n "$i" ] && CAP_DETAIL="$CAP_DETAIL current=$((i / 1000))mA"
+	else
+		CAP_STATE="missing"
+		CAP_DETAIL="battery '$BAT' reports no capacity"
+	fi
+	# Health, when the gauge supports it. "Unknown" is a real answer from SBS
+	# gauges and is reported as such rather than guessed from capacity.
+	if [ -r "/sys/class/power_supply/$BAT/health" ]; then
+		CAP_DETAIL="$CAP_DETAIL health=$(cat "/sys/class/power_supply/$BAT/health" 2>/dev/null)"
+	fi
+fi
+
+# ---- 5. cpufreq -------------------------------------------------------------
+# Two separate questions: is there a cpufreq policy at all, and which
+# frequencies does it offer. On MT8189 the table is read out of the SoC's LUT
+# registers by mediatek-cpufreq-hw, so a non-empty table is evidence the
+# hardware DVFS engine answered -- not that a DT OPP table was parsed.
+CPU_STATE="missing"; CPU_DETAIL="no /sys/devices/system/cpu/cpufreq/policy*"
+CPU_GOV=""
+CPU_DRV=""
+if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
+	CPU_STATE="ok"
+	CPU_GOV="$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null)"
+	CPU_DRV="$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_driver 2>/dev/null)"
+	CPU_DETAIL="driver=${CPU_DRV:-unknown} governor=${CPU_GOV:-unknown} policies=$(ls -d /sys/devices/system/cpu/cpufreq/policy* 2>/dev/null | wc -l)"
+fi
+
+FREQ_STATE="unknown"; FREQ_DETAIL="cannot look: no cpufreq policy"
+FREQ_COUNT=0
+if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
+	if [ -r /sys/devices/system/cpu/cpufreq/policy0/scaling_available_frequencies ]; then
+		# shellcheck disable=SC2046
+		FREQ_COUNT=$(wc -w < /sys/devices/system/cpu/cpufreq/policy0/scaling_available_frequencies)
+		if [ "$FREQ_COUNT" -gt 0 ]; then
+			FREQ_STATE="ok"
+			FREQ_DETAIL="$FREQ_COUNT frequencies, $(cut -d' ' -f1 /sys/devices/system/cpu/cpufreq/policy0/scaling_available_frequencies) .. $(tr ' ' '\n' < /sys/devices/system/cpu/cpufreq/policy0/scaling_available_frequencies | tail -2 | head -1) kHz"
+		else
+			FREQ_STATE="missing"
+			FREQ_DETAIL="scaling_available_frequencies is empty"
+		fi
+	else
+		FREQ_STATE="missing"
+		FREQ_DETAIL="no scaling_available_frequencies (the LUT was not read)"
+	fi
+fi
+
+# ---- 6. thermal zones -------------------------------------------------------
+# The zones only exist if the LVTS nodes bound. MT8189 LVTS has no upstream
+# of_match entry (docs/POWER.md section 4), so on a stock kernel this level is
+# expected to be red -- and that is the honest result, not a bug in this tool.
+TZ_COUNT=0
+TZ_STATE="missing"; TZ_DETAIL="no /sys/class/thermal/thermal_zone*"
+HOTTEST=""; HOTTEST_C=""
+for tz in /sys/class/thermal/thermal_zone*; do
+	[ -e "$tz" ] || continue
+	TZ_COUNT=$((TZ_COUNT + 1))
+	t="$(cat "$tz/temp" 2>/dev/null)"
+	case "$t" in ''|*[!0-9-]*) continue ;; esac
+	c=$((t / 1000))
+	if [ -z "$HOTTEST_C" ] || [ "$c" -gt "$HOTTEST_C" ]; then
+		HOTTEST_C="$c"
+		HOTTEST="$(basename "$tz") $(cat "$tz/type" 2>/dev/null) ${c}C"
+	fi
+done
+if [ "$TZ_COUNT" -gt 0 ]; then
+	TZ_STATE="ok"
+	TZ_DETAIL="$TZ_COUNT zone(s); hottest: ${HOTTEST:-unreadable}"
+fi
+
+# ---- 7. cooling devices -----------------------------------------------------
+COOL_COUNT=0
+COOL_STATE="missing"; COOL_DETAIL="no /sys/class/thermal/cooling_device*"
+for cd in /sys/class/thermal/cooling_device*; do
+	[ -e "$cd" ] || continue
+	COOL_COUNT=$((COOL_COUNT + 1))
+done
+if [ "$COOL_COUNT" -gt 0 ]; then
+	COOL_STATE="ok"
+	COOL_DETAIL="$COOL_COUNT cooling device(s): $(for c in /sys/class/thermal/cooling_device*; do [ -r "$c/type" ] && printf '%s ' "$(cat "$c/type" 2>/dev/null)"; done | sed 's/ *$//')"
+fi
+
+# ---- 8. GPU power management ----------------------------------------------
+# devfreq on the GPU is what makes Panfrost both power-scalable and a thermal
+# cooling device. The node is /sys/class/devfreq/*/name == "13000000.gpu".
+GPU_STATE="missing"; GPU_DETAIL="no devfreq device for the GPU (Panfrost devfreq not registered)"
+for d in /sys/class/devfreq/*; do
+	[ -e "$d" ] || continue
+	nm="$(cat "$d/name" 2>/dev/null)"
+	case "$nm" in
+		*gpu*)
+			GPU_STATE="ok"
+			GPU_DETAIL="devfreq '$nm' governor=$(cat "$d/governor" 2>/dev/null)"
+			break ;;
+	esac
+done
+
+# ---- 9. suspend capability --------------------------------------------------
+# What the kernel *offers*, not what has been proven to work. "s2idle" in
+# /sys/power/state means the platform registered the s2idle path; it does not
+# mean a cycle completes. tarkin-suspend-doctor is the tool that separates the
+# two, including the failed-suspend counter.
+SUSP_STATE="missing"; SUSP_DETAIL="no mem/s2idle in /sys/power/state"
+if [ -r /sys/power/state ]; then
+	states="$(cat /sys/power/state 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')"
+	case " $states " in
+		*" s2idle "*) SUSP_STATE="available"; SUSP_DETAIL="states: $states (s2idle offered; a completed cycle is NOT proven here)" ;;
+		*" mem "*)    SUSP_STATE="available"; SUSP_DETAIL="states: $states (mem offered; a completed cycle is NOT proven here)" ;;
+		*)            SUSP_DETAIL="states: ${states:-none} (no suspend state offered)" ;;
+	esac
+fi
+FAILED_SUSP="$(cat /sys/power/suspend_stats/fail 2>/dev/null)"
+[ -n "$FAILED_SUSP" ] && SUSP_DETAIL="$SUSP_DETAIL; failed suspend attempts=${FAILED_SUSP}"
+
+# ---- 10. wakeup sources -----------------------------------------------------
+WAKE_COUNT=0
+WAKE_STATE="missing"; WAKE_DETAIL="no enabled wakeup sources"
+if [ -r /sys/kernel/debug/wakeup_sources ]; then
+	WAKE_COUNT=$(awk 'NR>1 && $6 == "1"' /sys/kernel/debug/wakeup_sources 2>/dev/null | wc -l)
+elif [ -d /sys/class/wakeup ]; then
+	WAKE_COUNT=$(ls /sys/class/wakeup 2>/dev/null | wc -l)
+fi
+if [ "$WAKE_COUNT" -gt 0 ]; then
+	WAKE_STATE="ok"
+	WAKE_DETAIL="$WAKE_COUNT wakeup source(s) (debugfs / /sys/class/wakeup)"
+fi
+
+# ---- 11. upower -------------------------------------------------------------
+UP_STATE="unknown"; UP_DETAIL="cannot look: upower not installed (apk add upower; the OpenRC service ships with this project)"
+if have upower; then
+	UP_STATE="missing"
+	UP_DETAIL="upower installed but the daemon is not answering on D-Bus"
+	if upower --dump >/dev/null 2>&1; then
+		UP_STATE="ok"
+		UP_DETAIL="upowerd answering ($(upower --version 2>/dev/null | head -1))"
+	fi
+fi
+
+record battery        "$BAT_STATE"  "$BAT_DETAIL"
+record charger        "$CHG_STATE"  "$CHG_DETAIL"
+record ac-online      "$AC_STATE"   "$AC_DETAIL"
+record capacity       "$CAP_STATE"  "$CAP_DETAIL"
+record cpufreq        "$CPU_STATE"  "$CPU_DETAIL"
+record cpu-frequencies "$FREQ_STATE" "$FREQ_DETAIL"
+record thermal-zones  "$TZ_STATE"   "$TZ_DETAIL"
+record cooling-devices "$COOL_STATE" "$COOL_DETAIL"
+record gpu-pm         "$GPU_STATE"  "$GPU_DETAIL"
+record suspend        "$SUSP_STATE" "$SUSP_DETAIL"
+record wakeup-sources "$WAKE_STATE" "$WAKE_DETAIL"
+record upower         "$UP_STATE"   "$UP_DETAIL"
+
+if [ "$JSON" = 1 ]; then
+	j() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'; }
+	printf '{'
+	printf '"board":"%s",'        "$(j "${MODEL:-unknown}")"
+	printf '"battery":{"name":"%s","state":"%s","detail":"%s"},'      "$(j "$BAT")"  "$(j "$BAT_STATE")"  "$(j "$BAT_DETAIL")"
+	printf '"charger":{"name":"%s","state":"%s","detail":"%s"},'      "$(j "$CHG")"  "$(j "$CHG_STATE")"  "$(j "$CHG_DETAIL")"
+	printf '"ac_online":{"state":"%s","detail":"%s"},'               "$(j "$AC_STATE")"  "$(j "$AC_DETAIL")"
+	printf '"capacity":{"state":"%s","detail":"%s"},'                "$(j "$CAP_STATE")" "$(j "$CAP_DETAIL")"
+	printf '"cpufreq":{"state":"%s","detail":"%s","governor":"%s","driver":"%s"},' "$(j "$CPU_STATE")" "$(j "$CPU_DETAIL")" "$(j "$CPU_GOV")" "$(j "$CPU_DRV")"
+	printf '"cpu_frequencies":{"state":"%s","count":%s,"detail":"%s"},' "$(j "$FREQ_STATE")" "${FREQ_COUNT:-0}" "$(j "$FREQ_DETAIL")"
+	printf '"thermal_zones":{"state":"%s","count":%s,"detail":"%s"},'   "$(j "$TZ_STATE")" "$TZ_COUNT" "$(j "$TZ_DETAIL")"
+	printf '"cooling_devices":{"state":"%s","count":%s,"detail":"%s"},' "$(j "$COOL_STATE")" "$COOL_COUNT" "$(j "$COOL_DETAIL")"
+	printf '"gpu_pm":{"state":"%s","detail":"%s"},'                  "$(j "$GPU_STATE")" "$(j "$GPU_DETAIL")"
+	printf '"suspend":{"state":"%s","detail":"%s"},'                 "$(j "$SUSP_STATE")" "$(j "$SUSP_DETAIL")"
+	printf '"wakeup_sources":{"state":"%s","count":%s,"detail":"%s"},' "$(j "$WAKE_STATE")" "$WAKE_COUNT" "$(j "$WAKE_DETAIL")"
+	printf '"upower":{"state":"%s","detail":"%s"},'                  "$(j "$UP_STATE")"  "$(j "$UP_DETAIL")"
+	printf '"note":"state values are ok/available/missing/unknown/n-a. A present power_supply node is NOT a working battery, a listed s2idle state is NOT a completed suspend, and nothing here writes to the system."'
+	printf '}\n'
+else
+	printf '%s\n' "== tarkin-power-doctor"
+	printf '   this machine: MT8189 CM1406, SBS battery behind the EC I2C tunnel\n\n'
+	printf '%-18s %-10s %s\n' "CHECK" "STATE" "DETAIL"
+	printf '%-18s %-10s %s\n' "------------------" "----------" "--------------------------------------"
+	printf '%s' "$RESULTS" | while IFS='|' read -r n st dt; do
+		[ -n "$n" ] || continue
+		printf '%-18s %-10s %s\n' "$n" "$st" "$dt"
+	done
+	printf '\n'
+	printf '   A battery node is not a working battery. The SBS gauge sits\n'
+	printf '   behind the EC I2C tunnel, so "battery missing" usually means\n'
+	printf '   the EC did not probe, not that the pack is absent.\n'
+	printf '   A listed s2idle state is not a suspend that completed;\n'
+	printf '   tarkin-suspend-doctor separates the two.\n'
+	case "$BAT_STATE$CHG_STATE$CPU_STATE" in
+		okokok) : ;;
+		*) printf '\n   Fix the FIRST non-ok line above: each level depends on the\n'
+		   printf '   one before it. docs/POWER.md has the order and the evidence.\n' ;;
+	esac
+fi
+
+is_tarkin || exit 3
+# Exit 0 needs the two levels that describe the *machine as a laptop*: a battery
+# that reports capacity, and a cpufreq policy with a frequency table. Thermal
+# zones are NOT required: MT8189 LVTS has no upstream of_match entry (see
+# docs/POWER.md section 4), so a correct installation can legitimately have none,
+# and a tool that failed for that would be blaming the user for a missing driver.
+if [ "$BAT_STATE" = "ok" ] && [ "$CAP_STATE" = "ok" ] \
+   && [ "$CPU_STATE" = "ok" ] && [ "$FREQ_STATE" = "ok" ]; then
+	exit 0
+fi
+exit 1

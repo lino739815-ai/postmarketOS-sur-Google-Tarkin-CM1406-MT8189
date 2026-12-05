@@ -1617,6 +1617,14 @@ fi
 # Bluetooth: the hardware is present (MT7925 combo); whether the firmware loads
 # is only knowable on the board, so the service is enabled and tolerated.
 enable_svc bluetooth default
+# Power management. upowerd has no OpenRC unit in Alpine's upower package (it
+# builds a systemd unit only), so this project ships /etc/init.d/upower and that
+# is what is enabled here. dbus must be up first: upowerd exits immediately
+# without the system bus, and a service that "is enabled" but cannot start reads
+# as a missing battery in every desktop.
+for svc in dbus elogind upower; do
+  enable_svc "$svc" default
+done
 for svc in seatd tarkin-touchpad tarkin-audio tarkin-audio-jack tarkin-bootcheck tarkin-firstboot; do
   enable_svc "$svc" default
 done

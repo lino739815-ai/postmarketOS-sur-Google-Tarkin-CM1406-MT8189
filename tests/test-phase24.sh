@@ -409,11 +409,23 @@ test_the_phase22_backlog_is_carried_forward() {
 
 test_the_earlier_phases_still_pass() {
 	# A Phase 24 change that breaks the audio card or the panel is not a
-	# feature. This runs the two neighbours whose inputs Phase 24 touched
-	# (the fragment and the DTS) and nothing else: the full suite is
+	# feature. This runs the neighbours whose inputs Phase 24 touched (the
+	# fragment and the DTS) and nothing else: the full suite is
 	# tests/run-all.sh.
-	bash "$ROOT/tests/test-phase23.sh" >/dev/null 2>&1 \
-		|| { echo "test-phase23.sh now fails"; return 1; }
+	#
+	# test-phase23.sh has one test that reaches api.github.com. Exit 77 means
+	# "this machine cannot host the test" (no network, or a rate limit), and
+	# t_summary still returns 0 for a run whose only non-pass is a skip -- but
+	# that is not something to assume, so the exit code is checked explicitly:
+	# 0 passes, 77 is a skip that says so, anything else fails.
+	local rc
+	bash "$ROOT/tests/test-phase23.sh" >/dev/null 2>&1
+	rc=$?
+	if (( rc != 0 && rc != 77 )); then
+		echo "test-phase23.sh now fails (exit $rc)"
+		return 1
+	fi
+	(( rc == 77 )) && echo "phase23 skipped its upstream probe (no network or rate limited)"
 	bash "$ROOT/tests/test-network.sh" >/dev/null 2>&1 \
 		|| { echo "test-network.sh now fails"; return 1; }
 	bash "$ROOT/tests/test-packages.sh" >/dev/null 2>&1 \
