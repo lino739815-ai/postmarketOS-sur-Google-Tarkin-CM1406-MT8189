@@ -234,12 +234,19 @@ tarkin_stock_kernel_partition() {
       *)       pdisk="${part%[0-9]}" ;;                        # sda2      -> sda
     esac
     guid_raw="$(cgpt show -i "$pnum" -t "$pdisk" 2>/dev/null || true)"
-    # Normalise the cgpt output: strip all whitespace (spaces, tabs, CR, LF)
-    # and convert to lowercase. cgpt prints GUIDs in uppercase; the constant
+    # Normalise the cgpt output: strip leading/trailing whitespace and CR/LF,
+    # then convert to lowercase. cgpt prints GUIDs in uppercase; the constant
     # is lowercase. Bash case matching is literal and case-sensitive, so both
     # normalisations are required for the comparison to succeed on real
     # hardware regardless of the cgpt build's output formatting.
-    guid="$(printf '%s' "$guid_raw" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+    # Only leading/trailing whitespace is stripped: internal whitespace is
+    # preserved so that a corrupted GUID is refused rather than silently
+    # normalised into acceptance.
+    guid="${guid_raw#"${guid_raw%%[![:space:]]*}"}"
+    guid_trim_suffix="${guid##*[![:space:]]}"
+    guid="${guid%$guid_trim_suffix}"
+    guid="${guid%$'\r'}"
+    guid="$(printf '%s' "$guid" | tr '[:upper:]' '[:lower:]')"
     if [[ -z "$guid" ]]; then
       rc_fail "cgpt cannot show the type of $part; refusing to read an unidentified partition (raw cgpt output: ${guid_raw:-<empty>})"
       return 1

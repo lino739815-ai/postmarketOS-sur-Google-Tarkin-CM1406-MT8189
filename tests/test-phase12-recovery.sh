@@ -872,6 +872,30 @@ CGPT
   return 0
 }
 
+test_kernel_detection_internal_space_guid_refused() {
+  # cgpt returns a GUID with an internal space (corrupted output).
+  # Expected: refused because internal whitespace is preserved and does not
+  # match the KERNEL_TYPE_GUID constant.
+  local fx="$TMP/kd-internal-space"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p2"
+  cat > "$fx/cgpt" <<'CGPT'
+#!/bin/bash
+case "$*" in
+  *) printf 'FE3A2A5D-4F32-41A7-B725-ACC C3285A309\n'; exit 0 ;;
+esac
+CGPT
+  chmod +x "$fx/cgpt"
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition 2>/dev/null; rc=$?; rc_last; exit $rc' 2>&1)"; rc=$?
+  (( rc != 0 )) || { fail "GUID with internal space was accepted"; return 1; }
+  case "$out" in
+    *fe3a2a5d-4f32-41a7-b725-acc\ c3285a309*) : ;;
+    *) fail "error message does not show the corrupted GUID: $out"; return 1 ;;
+  esac
+  return 0
+}
+
 test_kernel_detection_empty_cgpt_output_refused() {
   # cgpt prints nothing (empty output). Expected: refusal.
   local fx="$TMP/kd-empty"
@@ -978,6 +1002,7 @@ t_run "rootdev p5 selects kernel p4 (KERN-B)"             test_kernel_detection_
 t_run "uppercase GUID with trailing whitespace"           test_kernel_detection_uppercase_guid_with_trailing_whitespace
 t_run "uppercase GUID with CRLF"                          test_kernel_detection_uppercase_guid_with_crlf
 t_run "uppercase GUID surrounded by tabs"                 test_kernel_detection_uppercase_guid_with_tabs
+t_run "GUID with internal space is refused"               test_kernel_detection_internal_space_guid_refused
 t_run "empty cgpt output is refused"                      test_kernel_detection_empty_cgpt_output_refused
 t_run "a wrong cgpt type GUID is rejected"                test_kernel_detection_wrong_guid_rejected
 t_run "an unknown root partition is refused"              test_kernel_detection_unknown_partition_refused
