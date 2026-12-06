@@ -1171,7 +1171,6 @@ wipe_old_signatures() {
     [[ "$start" =~ ^[0-9]+$ ]] || continue
     dd if=/dev/zero of="$DEV" bs=512 seek="$start" count=8192 conv=notrunc,fsync status=none 2>/dev/null || true
   done
-
   # Last 1 MiB: backup GPT header and partition table.
   total="$(blockdev --getsz "$DEV" 2>/dev/null || true)"
   if [[ "$total" =~ ^[0-9]+$ ]] && (( total > 4096 )); then
