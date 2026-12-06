@@ -185,13 +185,19 @@ lm-sensors
 # RAM instead of flash swap. The service file and sysctl snippets live in
 # packages/performance/ and are copied into the rootfs by rootfs-stage.sh.
 #
-# Justification: zramctl (from the `zram` Alpine package) creates a compressed
-# block device in RAM. zstd decompresses fast on Cortex-A78/A55. Swapping to
-# zRAM is faster than swapping to flash and saves flash write cycles.
-# vm.swappiness=100 makes the kernel prefer zRAM over flash; vm.vfs_cache_pressure=200
-# reclaims page cache so applications keep memory.
+# Justification: zramctl (from `util-linux-misc`, pulled in by `util-linux`
+# which is already mandatory) creates a compressed block device in RAM. The
+# `zram-init` Alpine package (community/) provides the reference init script and
+# conf.d; we ship our own `tarkin-zram` service instead, so `zram-init` is
+# listed here only to guarantee `zramctl` is available on the stick.
+# zramctl (from util-linux-misc, pulled in by util-linux which is mandatory)
+# creates a compressed block device in RAM. zstd decompresses fast on
+# Cortex-A78/A55. Swapping to zRAM is faster than swapping to flash and saves
+# flash write cycles. vm.swappiness=100 makes the kernel prefer zRAM over
+# flash; vm.vfs_cache_pressure=200 reclaims page cache so applications keep
+# memory.
 TARKIN_PKGS_PERFORMANCE="
-zram
+zram-init
 "
 
 # Everything about the desktop is optional: the stick boots to a terminal

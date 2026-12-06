@@ -5,15 +5,18 @@
 # flash rootfs, swapping to compressed RAM is faster than swapping to flash and
 # saves flash write cycles.
 #
-# Depends on zramctl from the `zram` Alpine package (packages/performance/).
-# If the running kernel has no CONFIG_ZRAM, zramctl fails and the service
-# reports the reason instead of silently succeeding.
+# Depends on zramctl from `util-linux` (pulled in via util-linux-misc, already
+# mandatory in TARKIN_PKGS_BASE) and on the zram kernel module (CONFIG_ZRAM).
+# If the running kernel has no CONFIG_ZRAM, the service reports the reason
+# instead of silently succeeding. The service is optional: the stick boots
+# perfectly well without it.
+#
+# NOTE: this script runs under /bin/sh (busybox ash on Alpine). No bashisms
+# (no ${!var} indirect expansion, no [[ ]], no local arrays).
 
 description="zRAM compressed swap"
-supervisor=supervise-daemon
-command="/usr/sbin/zramctl"
-command_args="--find --size=${zram_size:-2048M} --algorithm=${zram_comp_algorithm:-zstd}"
-command_background="yes"
+command="/bin/true"
+command_background="no"
 pidfile="/run/${RC_SVCNAME}.pid"
 output_log="/var/log/tarkin-zram.log"
 error_log="/var/log/tarkin-zram.log"
@@ -29,21 +32,22 @@ depend() {
 start_pre() {
     checkpath --file --mode 0644 /var/log/tarkin-zram.log
 
-    # zramctl must exist (the `zram` package).
+    # zramctl must exist (from util-linux / util-linux-misc).
     if [ ! -x /usr/sbin/zramctl ] && [ ! -x /usr/bin/zramctl ]; then
-        eerror "zramctl is not installed: install the zram package."
+        eerror "zramctl is not installed: install util-linux (already mandatory)."
         return 1
     fi
 
     # zram.ko must be available (CONFIG_ZRAM in the kernel).
     if [ ! -e /sys/class/misc/zram ] && [ ! -e /sys/module/zram ]; then
-        eerror "zram kernel module is not available: CONFIG_ZRAM is not set."
-        eerror "Add CONFIG_ZRAM=y to the kernel fragment and rebuild."
+        ewarn "zram kernel module is not available: CONFIG_ZRAM is not set."
+        ewarn "zRAM is optional; the stick boots without it."
         return 1
     fi
 
     # Parse conf.d values positionally: device, size, algorithm, priority.
-    local devs sizes comps prios i
+    # Use cut to pick the i-th element from each comma-separated list
+    # (POSIX-compliant, no bash indirect expansion).
     devs=${zram_devices:-zram0}
     sizes=${zram_size:-2048M}
     comps=${zram_comp_algorithm:-zstd}
@@ -51,24 +55,26 @@ start_pre() {
 
     i=0
     for dev in $(echo "$devs" | tr ',' ' '); do
-        set -- $(echo "$sizes" | tr ',' ' ')
-        size=${!i:-2048M}
-        set -- $(echo "$comps" | tr ',' ' ')
-        comp=${!i:-zstd}
-        set -- $(echo "$prios" | tr ',' ' ')
-        prio=${!i:-100}
+        # i-th element (1-based for cut): device i+1
+        size=$(echo "$sizes" | cut -d',' -f$((i + 1)))
+        [ -z "$size" ] && size=2048M
+        comp=$(echo "$comps" | cut -d',' -f$((i + 1)))
+        [ -z "$comp" ] && comp=zstd
+        prio=$(echo "$prios" | cut -d',' -f$((i + 1)))
+        [ -z "$prio" ] && prio=100
 
-        # Create (or reuse) the device.
-        if [ -e "/dev/block/zram${i}" ]; then
-            ewarn "zram${i} already exists; reconfiguring."
-            /usr/sbin/zramctl --reset "/dev/block/zram${i}" >/dev/null 2>&1 || true
+        # Create (or reuse) the device node. zramctl creates /dev/zram<N>.
+        devnode="/dev/zram${i}"
+        if [ -e "$devnode" ]; then
+            ewarn "$devnode already exists; reconfiguring."
+            /usr/sbin/zramctl --reset "$devnode" >/dev/null 2>&1 || true
         fi
-        /usr/sbin/zramctl --size "$size" --algorithm "$comp" "/dev/block/zram${i}" \
-            || { eerror "failed to configure $dev"; return 1; }
+        /usr/sbin/zramctl --size "$size" --algorithm "$comp" "$devnode" \
+            || { eerror "failed to configure $devnode"; return 1; }
 
         # Activate as swap with the configured priority.
-        swapon -p "$prio" "/dev/block/zram${i}" \
-            || { eerror "failed to swapon $dev"; return 1; }
+        swapon -p "$prio" "$devnode" \
+            || { eerror "failed to swapon $devnode"; return 1; }
 
         i=$((i + 1))
     done
@@ -81,9 +87,10 @@ stop() {
     devs=${zram_devices:-zram0}
     i=0
     for dev in $(echo "$devs" | tr ',' ' '); do
-        if [ -e "/dev/block/zram${i}" ]; then
-            swapoff "/dev/block/zram${i}" >/dev/null 2>&1 || true
-            /usr/sbin/zramctl --reset "/dev/block/zram${i}" >/dev/null 2>&1 || true
+        devnode="/dev/zram${i}"
+        if [ -e "$devnode" ]; then
+            swapoff "$devnode" >/dev/null 2>&1 || true
+            /usr/sbin/zramctl --reset "$devnode" >/dev/null 2>&1 || true
         fi
         i=$((i + 1))
     done
