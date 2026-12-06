@@ -872,6 +872,59 @@ CGPT
   return 0
 }
 
+test_kernel_detection_cgpt_arguments_root_a() {
+  # Verify cgpt is called with the exact arguments the reference project uses:
+  #   cgpt show -i 2 -t /dev/mmcblk0
+  # for root on p3, disk /dev/mmcblk0.
+  local fx="$TMP/kd-cgpt-args-a"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p2"
+  cat > "$fx/cgpt" <<'CGPT'
+#!/bin/bash
+# Record the exact arguments cgpt receives, then return the kernel GUID.
+printf '%s\n' "$*" >> "$FX_CGPT_ARGS"
+printf 'FE3A2A5D-4F32-41A7-B725-ACCC3285A309\n'; exit 0
+CGPT
+  chmod +x "$fx/cgpt"
+  FX_CGPT_ARGS="$fx/cgpt.args"
+  : > "$FX_CGPT_ARGS"
+  export FX_CGPT_ARGS
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
+  (( rc == 0 )) || { fail "root A failed: $out"; return 1; }
+  [[ "$out" == *mmcblk0p2 ]] || { fail "expected .../mmcblk0p2, got: $out"; return 1; }
+  # Verify cgpt was called with "show -i 2 -t <disk>" (partition number, not path)
+  local args
+  args="$(cat "$FX_CGPT_ARGS")"
+  [[ "$args" == "show -i 2 -t $fx/mmcblk0" ]] || { fail "unexpected cgpt args: $args"; return 1; }
+  return 0
+}
+
+test_kernel_detection_cgpt_arguments_root_b() {
+  # Verify cgpt is called with the exact arguments for root on p5:
+  #   cgpt show -i 4 -t /dev/mmcblk0
+  local fx="$TMP/kd-cgpt-args-b"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p4"
+  cat > "$fx/cgpt" <<'CGPT'
+#!/bin/bash
+printf '%s\n' "$*" >> "$FX_CGPT_ARGS"
+printf 'FE3A2A5D-4F32-41A7-B725-ACCC3285A309\n'; exit 0
+CGPT
+  chmod +x "$fx/cgpt"
+  FX_CGPT_ARGS="$fx/cgpt.args"
+  : > "$FX_CGPT_ARGS"
+  export FX_CGPT_ARGS
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p5" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
+  (( rc == 0 )) || { fail "root B failed: $out"; return 1; }
+  [[ "$out" == *mmcblk0p4 ]] || { fail "expected .../mmcblk0p4, got: $out"; return 1; }
+  local args
+  args="$(cat "$FX_CGPT_ARGS")"
+  [[ "$args" == "show -i 4 -t $fx/mmcblk0" ]] || { fail "unexpected cgpt args: $args"; return 1; }
+  return 0
+}
+
 test_kernel_detection_internal_space_guid_refused() {
   # cgpt returns a GUID with an internal space (corrupted output).
   # Expected: refused because internal whitespace is preserved and does not
@@ -1002,6 +1055,8 @@ t_run "rootdev p5 selects kernel p4 (KERN-B)"             test_kernel_detection_
 t_run "uppercase GUID with trailing whitespace"           test_kernel_detection_uppercase_guid_with_trailing_whitespace
 t_run "uppercase GUID with CRLF"                          test_kernel_detection_uppercase_guid_with_crlf
 t_run "uppercase GUID surrounded by tabs"                 test_kernel_detection_uppercase_guid_with_tabs
+t_run "cgpt args for root p3: -i 2 -t disk"               test_kernel_detection_cgpt_arguments_root_a
+t_run "cgpt args for root p5: -i 4 -t disk"               test_kernel_detection_cgpt_arguments_root_b
 t_run "GUID with internal space is refused"               test_kernel_detection_internal_space_guid_refused
 t_run "empty cgpt output is refused"                      test_kernel_detection_empty_cgpt_output_refused
 t_run "a wrong cgpt type GUID is rejected"                test_kernel_detection_wrong_guid_rejected
