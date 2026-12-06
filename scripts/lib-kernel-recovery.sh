@@ -233,23 +233,23 @@ tarkin_stock_kernel_partition() {
       *[0-9]) pdisk="${part%[0-9]}"; pdisk="${pdisk%p}" ;;   # mmcblk0p2 -> mmcblk0
       *)       pdisk="${part%[0-9]}" ;;                        # sda2      -> sda
     esac
-    guid="$(cgpt show -i "$pnum" -t "$pdisk" 2>/dev/null || true)"
+    guid_raw="$(cgpt show -i "$pnum" -t "$pdisk" 2>/dev/null || true)"
     # Trim surrounding whitespace: cgpt output may carry leading/trailing
     # spaces depending on the build, and bash pattern matching is literal.
-    guid="${guid#"${guid%%[![:space:]]*}"}"
-    guid="${guid%"${guid##*[![:space:]]}"}"
+    guid="${guid_raw#"${guid_raw%%[![:space:]]*}"}"
+    guid_trim_suffix="${guid##*[![:space:]]}"
+    guid="${guid%$guid_trim_suffix}"
     guid="${guid%$'\r'}"
-    # ChromeOS cgpt prints GUIDs in uppercase; the constant is lowercase.
     # Normalise to lowercase before comparing so the check passes on real
     # hardware regardless of case.
     guid="$(printf '%s' "$guid" | tr '[:upper:]' '[:lower:]')"
     if [[ -z "$guid" ]]; then
-      rc_fail "cgpt cannot show the type of $part; refusing to read an unidentified partition"
+      rc_fail "cgpt cannot show the type of $part; refusing to read an unidentified partition (raw cgpt output: ${guid_raw:-<empty>})"
       return 1
     fi
     case "$guid" in
       *"${KERNEL_TYPE_GUID:-fe3a2a5d-4f32-41a7-b725-accc3285a309}"*) : ;;
-      *) rc_fail "$part is not a ChromeOS kernel partition (expected type ${KERNEL_TYPE_GUID:-fe3a2a5d-4f32-41a7-b725-accc3285a309}, cgpt returned ${guid:-<empty>})"
+      *) rc_fail "$part is not a ChromeOS kernel partition (expected type ${KERNEL_TYPE_GUID:-fe3a2a5d-4f32-41a7-b725-accc3285a309}, cgpt returned ${guid:-<empty>}, raw output: ${guid_raw:-<empty>})"
          return 1 ;;
     esac
   fi
