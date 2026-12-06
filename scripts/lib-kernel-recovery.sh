@@ -253,7 +253,7 @@ tarkin_stock_kernel_partition() {
     fi
     case "$guid" in
       *"${KERNEL_TYPE_GUID:-fe3a2a5d-4f32-41a7-b725-accc3285a309}"*) : ;;
-      *) rc_fail "$part is not a ChromeOS kernel partition (expected type ${KERNEL_TYPE_GUID:-fe3a2a5d-4f32-41a7-b725-accc3285a309}, cgpt returned ${guid:-<empty>}, raw output: ${guid_raw:-<empty>})"
+      *) rc_fail "$part is not a ChromeOS kernel partition (root=$root, part=$part, pnum=$pnum, pdisk=$pdisk, expected type ${KERNEL_TYPE_GUID:-fe3a2a5d-4f32-41a7-b725-accc3285a309}, cgpt returned ${guid:-<empty>}, raw output: ${guid_raw:-<empty>})"
          return 1 ;;
     esac
   fi

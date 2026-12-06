@@ -925,6 +925,73 @@ CGPT
   return 0
 }
 
+test_kernel_detection_regression_cm1406_root_a() {
+  # Regression test reproducing the exact real CM1406 scenario:
+  #   rootdev -s -> /dev/mmcblk0p3 (ROOT-A)
+  #   rootdev -s -d -> /dev/mmcblk0
+  #   cgpt show -i 2 -t /dev/mmcblk0 -> FE3A2A5D-4F32-41A7-B725-ACCC3285A309
+  #   cgpt show -i 2 -l /dev/mmcblk0 -> KERN-A
+  #   Expected: /dev/mmcblk0p2 is accepted as the kernel partition.
+  local fx="$TMP/kd-reg-a"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p2"
+  cat > "$fx/cgpt" <<'CGPT'
+#!/bin/bash
+# Record exact cgpt arguments, then return the kernel GUID.
+printf '%s\n' "$*" >> "$FX_CGPT_ARGS"
+case "$1" in
+  show) printf 'FE3A2A5D-4F32-41A7-B725-ACCC3285A309\n'; exit 0 ;;
+  *) exit 1 ;;
+esac
+CGPT
+  chmod +x "$fx/cgpt"
+  FX_CGPT_ARGS="$fx/cgpt.args"
+  : > "$FX_CGPT_ARGS"
+  export FX_CGPT_ARGS
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
+  (( rc == 0 )) || { fail "CM1406 ROOT-A regression failed: $out"; return 1; }
+  [[ "$out" == *mmcblk0p2 ]] || { fail "expected .../mmcblk0p2, got: $out"; return 1; }
+  # Verify cgpt was called with partition number and disk, not partition path
+  local args
+  args="$(cat "$FX_CGPT_ARGS")"
+  [[ "$args" == "show -i 2 -t $fx/mmcblk0" ]] || { fail "unexpected cgpt args: $args"; return 1; }
+  return 0
+}
+
+test_kernel_detection_regression_cm1406_root_b() {
+  # Regression test reproducing the exact real CM1406 scenario:
+  #   rootdev -s -> /dev/mmcblk0p5 (ROOT-B)
+  #   rootdev -s -d -> /dev/mmcblk0
+  #   cgpt show -i 4 -t /dev/mmcblk0 -> FE3A2A5D-4F32-41A7-B725-ACCC3285A309
+  #   cgpt show -i 4 -l /dev/mmcblk0 -> KERN-B
+  #   Expected: /dev/mmcblk0p4 is accepted as the kernel partition.
+  local fx="$TMP/kd-reg-b"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p4"
+  cat > "$fx/cgpt" <<'CGPT'
+#!/bin/bash
+# Record exact cgpt arguments, then return the kernel GUID.
+printf '%s\n' "$*" >> "$FX_CGPT_ARGS"
+case "$1" in
+  show) printf 'FE3A2A5D-4F32-41A7-B725-ACCC3285A309\n'; exit 0 ;;
+  *) exit 1 ;;
+esac
+CGPT
+  chmod +x "$fx/cgpt"
+  FX_CGPT_ARGS="$fx/cgpt.args"
+  : > "$FX_CGPT_ARGS"
+  export FX_CGPT_ARGS
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p5" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
+  (( rc == 0 )) || { fail "CM1406 ROOT-B regression failed: $out"; return 1; }
+  [[ "$out" == *mmcblk0p4 ]] || { fail "expected .../mmcblk0p4, got: $out"; return 1; }
+  local args
+  args="$(cat "$FX_CGPT_ARGS")"
+  [[ "$args" == "show -i 4 -t $fx/mmcblk0" ]] || { fail "unexpected cgpt args: $args"; return 1; }
+  return 0
+}
+
 test_kernel_detection_internal_space_guid_refused() {
   # cgpt returns a GUID with an internal space (corrupted output).
   # Expected: refused because internal whitespace is preserved and does not
@@ -1057,6 +1124,8 @@ t_run "uppercase GUID with CRLF"                          test_kernel_detection_
 t_run "uppercase GUID surrounded by tabs"                 test_kernel_detection_uppercase_guid_with_tabs
 t_run "cgpt args for root p3: -i 2 -t disk"               test_kernel_detection_cgpt_arguments_root_a
 t_run "cgpt args for root p5: -i 4 -t disk"               test_kernel_detection_cgpt_arguments_root_b
+t_run "CM1406 regression ROOT-A p3->p2"                   test_kernel_detection_regression_cm1406_root_a
+t_run "CM1406 regression ROOT-B p5->p4"                   test_kernel_detection_regression_cm1406_root_b
 t_run "GUID with internal space is refused"               test_kernel_detection_internal_space_guid_refused
 t_run "empty cgpt output is refused"                      test_kernel_detection_empty_cgpt_output_refused
 t_run "a wrong cgpt type GUID is rejected"                test_kernel_detection_wrong_guid_rejected
