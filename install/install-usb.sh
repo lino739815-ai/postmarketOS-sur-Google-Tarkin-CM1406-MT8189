@@ -216,15 +216,20 @@ failure_report() {
     echo
     echo "The unmodified ChromeOS kernel was saved as:"
     echo "   $KERNEL_TMP_DIR/stock.bin"
-    echo "   sha256 $(sha256sum "$KERNEL_TMP_DIR/stock.bin" 2>/dev/null | awk '{ print $1 }')"
+    echo "   sha256 $(sha256sum "${KERNEL_TMP_DIR:-}/stock.bin" 2>/dev/null | awk '{ print $1 }')"
     echo "   (copy it somewhere safe before rebooting: /var/tmp does not survive)"
   fi
-  [[ -f "$LOG" ]] && echo && echo "Full log: $LOG"
   echo "====================================================================="
 }
 
 cleanup() {
-  local rc=$?
+  # set -e is active, but cleanup must run to completion even if a cleanup
+    # sub-command fails: the failure report must always be printed.
+  set +e
+  # TARKIN_EXIT_CODE is set by tarkin_error/tarkin_err_handler before exit.
+  # $? inside the EXIT trap reflects the last command before exit, not the
+  # argument passed to exit, so we must use the saved code.
+  local rc="${TARKIN_EXIT_CODE:-$?}"
   restore_sysctl
   for d in tmp dev sys proc; do
     mountpoint -q "$MNT/$d" 2>/dev/null && umount "$MNT/$d" 2>/dev/null || true
@@ -1263,18 +1268,22 @@ else
   total_sectors="$(blockdev --getsz "$DEV")"
   (( total_sectors > 139264 + 4 * 2097152 )) || die "USB device is too small (the system needs about 4 GiB on the stick; 8 GiB or more is recommended, 16 GiB comfortable)."
   wipe_old_signatures
-  cgpt create "$DEV"
-  cgpt boot -p "$DEV"
-  cgpt add -i 1 -t kernel -b 8192 -s 131072 -l KERN-A -S 1 -T 1 -P 15 "$DEV"
+  cgpt create "$DEV" || die "cgpt create $DEV failed: could not write the partition table"
+  cgpt boot -p "$DEV" || die "cgpt boot -p $DEV failed: could not set boot priority"
+  cgpt add -i 1 -t kernel -b 8192 -s 131072 -l KERN-A -S 1 -T 1 -P 15 "$DEV" \
+    || die "cgpt add kernel partition (p1) failed"
   if (( KERNEL_SLOT )); then
     # p3 sits at the end, so p2 keeps a simple geometry; the experimental kernel
     # never lands before the filesystem.
     slot3_start=$((total_sectors - 131072 - 2048))
-    cgpt add -i 2 -t data -b 139264 -s $((slot3_start - 139264)) -l PMOS "$DEV"
-    cgpt add -i 3 -t kernel -b "$slot3_start" -s 131072 -l KERN-EXP -S 1 -T 1 -P 4 "$DEV"
+    cgpt add -i 2 -t data -b 139264 -s $((slot3_start - 139264)) -l PMOS "$DEV" \
+      || die "cgpt add root partition (p2) failed"
+    cgpt add -i 3 -t kernel -b "$slot3_start" -s 131072 -l KERN-EXP -S 1 -T 1 -P 4 "$DEV" \
+      || die "cgpt add experimental kernel partition (p3) failed"
     echo "   Experimental kernel slot reserved: p3 KERN-EXP (64 MiB, priority 4, never tried)"
   else
-    cgpt add -i 2 -t data -b 139264 -s $((total_sectors - 139264 - 2048)) -l PMOS "$DEV"
+    cgpt add -i 2 -t data -b 139264 -s $((total_sectors - 139264 - 2048)) -l PMOS "$DEV" \
+      || die "cgpt add root partition (p2) failed"
   fi
   expected2=$(( $(cgpt show -i 2 -s "$DEV" 2>/dev/null || echo $((total_sectors - 139264 - 2048)) ) ))
   size2=0
@@ -1323,7 +1332,8 @@ else
   avail_kb="$(df -Pk "$MNT" | awk 'NR==2 {print $4}')"
   (( avail_kb >= 3 * 1048576 )) || die "Only $((avail_kb / 1024)) MiB free on the new root filesystem (need 3 GiB). Unplug and replug the stick, then run the installer again."
   echo "== Extracting the root filesystem..."
-  bsdtar -xpf "$ARCHIVE" -C "$MNT"
+  bsdtar -xpf "$ARCHIVE" -C "$MNT" \
+    || die "bsdtar extraction of $ARCHIVE into $MNT failed: the root filesystem could not be installed"
   sync
   mkdir -p "$STICK_MARK_DIR"
   date -u +%FT%TZ > "$STICK_MARK"
@@ -1566,14 +1576,16 @@ else
   fi
   if (( PKG_OK )); then
     # Optional set: a failure here degrades a feature but leaves a usable stick.
+    # Errors are shown on stderr so the operator sees what failed.
     # shellcheck disable=SC2086
     for pkg in $TARKIN_PKGS_OPTIONAL; do
-      in_chroot apk add --no-cache "$pkg" >/dev/null 2>&1 \
-        || echo "   [!] optional package not installed: $pkg (feature degraded)" >&2
+      if ! in_chroot apk add --no-cache "$pkg"; then
+        echo "   [!] optional package not installed: $pkg (feature degraded)" >&2
+      fi
     done
     # postmarketOS layer, one by one: a failure must not lose the Alpine base.
     for pkg in $TARKIN_PKGS_PMOS; do
-      if in_chroot apk add --no-cache "$pkg" >/dev/null 2>&1; then
+      if in_chroot apk add --no-cache "$pkg"; then
         echo "   postmarketOS package installed: $pkg"
       else
         echo "[!] Could not install $pkg (not in the repository yet?). The stick keeps the Alpine base; it boots, but is not a full postmarketOS userland." >&2

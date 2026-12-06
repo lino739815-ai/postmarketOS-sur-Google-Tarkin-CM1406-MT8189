@@ -41,6 +41,11 @@ TARKIN_PHASE_TOTAL=0
 # Last command that was about to run, captured by the ERR trap.
 TARKIN_LAST_COMMAND=""
 
+# Exit code to report, set by tarkin_error/tarkin_err_handler before exit.
+# Needed because $? inside the EXIT trap reflects the last command before
+# exit, not the argument passed to exit.
+TARKIN_EXIT_CODE=0
+
 # ---------------------------------------------------------------------------
 # Progression display
 # ---------------------------------------------------------------------------
@@ -97,6 +102,7 @@ tarkin_error() {
   echo "Action : $action" >&2
   echo "Installation interrompue." >&2
   echo "========================================================================" >&2
+  TARKIN_EXIT_CODE=1
   exit 1
 }
 
@@ -107,6 +113,7 @@ tarkin_fatal() {
   [[ $rc -eq 0 ]] && rc=1
   echo "[ERREUR] $*" >&2
   echo "Installation arretee (code $rc)." >&2
+  TARKIN_EXIT_CODE="$rc"
   exit "$rc"
 }
 
@@ -139,6 +146,10 @@ tarkin_err_handler() {
   echo "Action : verifier l'etat du systeme et relancer l'installation." >&2
   echo "Installation interrompue." >&2
   echo "========================================================================" >&2
+  # Reset so that cleanup/failure_report (triggered by the EXIT trap) can
+  # run its own error reporting if needed.
+  TARKIN_IN_ERROR=0
+  TARKIN_EXIT_CODE="$rc"
   exit "$rc"
 }
 
