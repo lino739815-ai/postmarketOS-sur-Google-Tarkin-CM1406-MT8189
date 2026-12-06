@@ -1067,7 +1067,7 @@ if (( ! RESUMING )) || ! step_done kernel; then
     A repack cannot add a device tree that is not there, so this stick could
     never boot with a display, a keyboard or eMMC. Nothing was written to $DEV."
   fi
-  grep -E 'kind|images |board DTB|\[' "$KERNEL_TMP_DIR/fit-report.txt" | sed 's/^/     /'
+  grep -E 'kind|images |board DTB|\[' "$KERNEL_TMP_DIR/fit-report.txt" | sed 's/^/     /' || true
   echo "   [ok] the payload carries the Tarkin DTB and all five overlays"
   echo "   [ok] signature verified against the developer keys on this machine"
   echo "        (this proves the format and the key use; whether this board's"
@@ -1201,8 +1201,9 @@ wipe_old_signatures() {
   name="$(basename "$DEV")"
 
   # The target must be a block device. A regular file or a symlink to one is
-  # refused here: dd would write to it silently otherwise.
-  [[ -b "$DEV" ]] || die "wipe_old_signatures: $DEV is not a block device; refusing to write"
+  # refused here: dd would write to it silently otherwise. Use tarkin_is_block
+  # so that TARKIN_TEST_ALLOW_REGULAR=1 (test fixtures) is honoured.
+  tarkin_is_block "$DEV" || die "wipe_old_signatures: $DEV is not a block device; refusing to write"
 
   # No partition of this disk may be mounted. A mounted filesystem's superblock
   # would be corrupted by the zeroing below.
