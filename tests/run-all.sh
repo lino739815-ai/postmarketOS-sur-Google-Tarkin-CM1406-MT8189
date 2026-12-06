@@ -59,6 +59,7 @@ SUITES=(
   "collect-report:test-collect-report.sh"
   "usb-install-clean:test-usb-install-clean.sh"
   "usb-wipe-security:test-usb-wipe-security.sh"
+  "error-display:test-error-display.sh"
   "audio:test-audio.sh"
   "network:test-network.sh"
   "kernel:test-kernel.sh"

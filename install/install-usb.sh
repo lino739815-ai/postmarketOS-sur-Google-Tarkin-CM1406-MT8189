@@ -14,14 +14,13 @@ USER_PASS=""
 WIFI_SSID="${WIFI_SSID:-}"
 WIFI_PASS="${WIFI_PASS:-}"
 MNT="/usr/local/tarkin_pmos_root"
-# Where the log and the prepared kernel live. /var/tmp survives a reboot, which
-# is the point: the log is the only record of an install that killed the
+# Where the prepared kernel lives. /var/tmp survives a reboot, which is the
+# point: the recovery copy is the only record of an install that killed the
 # machine. Overridable so a test does not write to the machine's /var/tmp.
 WORK="${TARKIN_WORK_DIR:-/var/tmp}"
 STATE_DIR="${TARKIN_STATE_DIR:-/var/tmp/tarkin-install}"
 STATE="$STATE_DIR/state"
 DL_DIR="$STATE_DIR/download"
-LOG="$WORK/tarkin-install.log"
 KERNEL_TMP_DIR=""
 RESUME=0
 RESUMING=0
@@ -75,6 +74,8 @@ TARKIN_TEST_ALLOW_REGULAR="${TARKIN_TEST_ALLOW_REGULAR:-0}"   # tests: allow a p
 . "$REPO_ROOT/scripts/lib-tarkin.sh"
 # shellcheck source=../scripts/lib-modules.sh
 . "$REPO_ROOT/scripts/lib-modules.sh"
+# shellcheck source=../scripts/lib-error.sh
+. "$REPO_ROOT/scripts/lib-error.sh"
 # shellcheck source=../packages/manifest.sh
 . "$REPO_ROOT/packages/manifest.sh"
 # The desktop question and what each answer means. In its own file so that the
@@ -82,6 +83,10 @@ TARKIN_TEST_ALLOW_REGULAR="${TARKIN_TEST_ALLOW_REGULAR:-0}"   # tests: allow a p
 # desktop as unable to render.
 # shellcheck source=../scripts/lib-desktop.sh
 . "$REPO_ROOT/scripts/lib-desktop.sh"
+
+# Eight phases: preflight, target selection, rootfs preparation, kernel
+# recovery, confirmation, partitioning, package install, final verification.
+tarkin_steps 8
 
 CMDLINE="$TARKIN_DEFAULT_CMDLINE"
 
@@ -249,7 +254,7 @@ EOF
   fi
 }
 trap cleanup EXIT
-trap 'echo "[-] Error on line $LINENO (exit $?): $BASH_COMMAND" >&2' ERR
+trap tarkin_err_handler ERR
 # Ctrl+C, SIGHUP (connection lost) and SIGTERM (shutdown) all take the same path
 # as a normal failure: report, keep the recovery copy, tell the user how to
 # restart. ChromeOS closing the VT on a lid close is SIGHUP, and it used to kill
@@ -266,8 +271,9 @@ die() {
     DEFERRED_DIE="$(printf '%s' "$*")"
     exit 1
   fi
-  echo "[-] $*" >&2
-  exit 1
+  tarkin_error "$TARKIN_PHASE_DESC" "${BASH_COMMAND:-inconnu}" 1 \
+    "$*" \
+    "verifier l'etat du systeme et relancer l'installation"
 }
 
 # ===========================================================================
@@ -415,6 +421,7 @@ fi
 # Stage 1 - preflight. Nothing below this line writes to a device until every
 # check has passed, so every failure here can honestly say "nothing changed".
 # ---------------------------------------------------------------------------
+tarkin_step "Verification pre-installation (preflight)"
 tarkin_preflight || die "Preflight failed. Nothing was written and nothing was changed."
 
 part_kern="$TARKIN_PF_KERNEL_PART"
@@ -423,6 +430,7 @@ KVER="$(tarkin_running_kernel_version)"
 # ---------------------------------------------------------------------------
 # Stage 2 - choose the target
 # ---------------------------------------------------------------------------
+tarkin_step "Selection de la cle USB"
 HAVE_TTY=0
 [[ -t 0 ]] && HAVE_TTY=1
 
@@ -854,6 +862,7 @@ read_password() {
   die "No valid password after $tries tries. Nothing was written to the stick."
 }
 
+tarkin_step "Preparation du rootfs postmarketOS"
 get_rootfs
 
 (( ROOTFS_READY || DRY_RUN )) || die "Root filesystem archive missing: $ARCHIVE"
@@ -1023,6 +1032,7 @@ else
 fi
 echo
 
+tarkin_step "Recuperation du noyau ChromeOS"
 if (( ! RESUMING )) || ! step_done kernel; then
   echo "== Preparing the kernel from this Chromebook (read-only on ChromeOS)"
   KERNEL_TMP_DIR="$(mktemp -d "$WORK/tarkin-kernel.XXXXXX")"
@@ -1078,12 +1088,12 @@ echo
 echo "Target USB device : $DEV"
 echo "Stock kernel      : $part_kern ($KVER)"
 echo "Everything on $DEV will be ERASED. ChromeOS on the internal eMMC is not touched."
+tarkin_step "Confirmation avant effacement"
 # The one destructive question. Everything above this line is read-only on the
 # stick, and everything that can be checked has been checked.
 confirm_target
 
-exec > >(tee -a "$LOG") 2>&1
-echo "[i] $(date -u +%FT%TZ) v$TARKIN_VERSION $( (( RESUMING )) && echo resume || echo fresh) install on $DEV. Full log: $LOG (survives a reboot; send it if the machine restarts again)"
+echo "[i] $(date -u +%FT%TZ) v$TARKIN_VERSION $( (( RESUMING )) && echo resume || echo fresh) install on $DEV."
 STAGES_RUN=1
 RESUMABLE=1
 if (( ! RESUMING )); then
@@ -1242,6 +1252,7 @@ echo "== Unmounting existing partitions on $DEV..."
 stage "old partitions released"
 release_stick "partitioned or formatted" "Nothing was written to it."
 
+tarkin_step "Partitionnement de la cle USB"
 if (( RESUMING )) && step_done partition; then
   echo "== [resume] Partition table of $DEV already written; kept."
   cgpt show "$DEV"
@@ -1461,6 +1472,7 @@ if (( ! SKIP_WIFI )) && [[ -n "$WIFI_SSID" ]]; then
   chmod 600 "$WPA_CONF"
 fi
 
+tarkin_step "Installation des paquets postmarketOS"
 # Packages come from packages/manifest.sh (verified against the aports tree by
 # tests/check-packages.sh). Mandatory: without them the stick has no terminal.
 # Optional: installed after, a failure is reported as a degraded feature.
@@ -1827,6 +1839,7 @@ if [[ -x "$MNT/etc/local.d/tarkin-startup.start" ]]; then
   chmod 755 "$MNT/etc/local.d/tarkin-startup.start"
 fi
 
+tarkin_step "Verification finale"
 echo "== Writing the signed kernel to $part1..."
 # The stage is recorded AFTER the write, not before: a stage entry means "this
 # finished", and the failure report prints the entries as such. Recording it
