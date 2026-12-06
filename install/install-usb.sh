@@ -1158,25 +1158,85 @@ reread_table() {
 #
 # After this, cgpt create writes a clean ChromeOS GPT and nothing from the
 # previous layout remains.
+# wipe_old_signatures: erase every trace of whatever lived on the stick before,
+# so an old Arch Linux install, an EFI+GRUB layout, an old postmarketOS, or any
+# other content cannot survive into the new postmarketOS stick.
+#
+# It wipes:
+#   * the first 1 MiB (MBR, GPT primary header, partition table,
+#     and the gap where GRUB stage1.5 may live);
+#   * the first 4 MiB of each existing partition (filesystem superblocks,
+#     boot sectors, old signatures);
+#   * the last 1 MiB of the disk (backup GPT header and partition table).
+#
+# After this, cgpt create writes a clean ChromeOS GPT and nothing from the
+# previous layout remains.
+#
+# Safety contract (every check runs before the first byte is written):
+#   * $DEV must be a whole block device (-b test);
+#   * no partition of $DEV may be mounted;
+#   * every dd error aborts the function (no || true);
+#   * partition start sectors are validated against the device size;
+#   * blockdev --getsz failure aborts instead of silently skipping the
+#     backup-GPT zone;
+#   * a final sync guarantees all zeroes are on the media before cgpt create.
 wipe_old_signatures() {
-  local name start p total end_sectors
+  local name start p total end_sectors dev_size
+  TARKIN_SYS="${TARKIN_SYS:-/sys}"
   name="$(basename "$DEV")"
 
-  # First 1 MiB: MBR, GPT primary header, partition entries, pre-first-partition gap.
-  dd if=/dev/zero of="$DEV" bs=512 count=2048 conv=notrunc,fsync status=none 2>/dev/null || true
+  # The target must be a block device. A regular file or a symlink to one is
+  # refused here: dd would write to it silently otherwise.
+  [[ -b "$DEV" ]] || die "wipe_old_signatures: $DEV is not a block device; refusing to write"
 
-  # Start of each existing partition: superblocks, boot sectors, signatures.
+  # No partition of this disk may be mounted. A mounted filesystem's superblock
+  # would be corrupted by the zeroing below.
   for p in "$TARKIN_SYS/block/$name/$name"*; do
-    start="$(cat "$p/start" 2>/dev/null || true)"
-    [[ "$start" =~ ^[0-9]+$ ]] || continue
-    dd if=/dev/zero of="$DEV" bs=512 seek="$start" count=8192 conv=notrunc,fsync status=none 2>/dev/null || true
+    [[ -d "$p" ]] || continue
+    local pname
+    pname="$(basename "$p")"
+    if findmnt -rn -S "/dev/$pname" >/dev/null 2>&1; then
+      die "wipe_old_signatures: /dev/$pname is mounted; refusing to wipe $DEV"
+    fi
   done
+
+  # First 1 MiB: MBR, GPT primary header, partition entries,
+  # pre-first-partition gap (where GRUB stage1.5 may live).
+  dd if=/dev/zero of="$DEV" bs=512 count=2048 conv=notrunc,fsync status=none \
+    || die "wipe_old_signatures: failed to zero the first 1 MiB of $DEV"
+
+  # Size of the device, in 512-byte sectors, for bounds checks below.
+  dev_size="$(blockdev --getsz "$DEV" 2>/dev/null)" \
+    || die "wipe_old_signatures: cannot read the size of $DEV (blockdev failed)"
+  [[ "$dev_size" =~ ^[0-9]+$ ]] \
+    || die "wipe_old_signatures: invalid device size for $DEV: '$dev_size'"
+
+  # Start of each existing partition: superblocks, boot sectors, old signatures.
+  for p in "$TARKIN_SYS/block/$name/$name"*; do
+    [[ -e "$p/start" ]] || continue
+    start="$(cat "$p/start" 2>/dev/null)" || continue
+    [[ "$start" =~ ^[0-9]+$ ]] || continue
+    # The start sector must be inside the device, and the 4 MiB wipe must not
+    # run past the end of the disk.
+    (( start < dev_size )) \
+      || die "wipe_old_signatures: partition start $start exceeds device size $dev_size on $DEV"
+    local wipe_end=$(( start + 8192 ))
+    (( wipe_end <= dev_size )) \
+      || die "wipe_old_signatures: partition wipe would exceed device size on $DEV"
+    dd if=/dev/zero of="$DEV" bs=512 seek="$start" count=8192 conv=notrunc,fsync status=none \
+      || die "wipe_old_signatures: failed to zero partition starting at sector $start on $DEV"
+  done
+
   # Last 1 MiB: backup GPT header and partition table.
-  total="$(blockdev --getsz "$DEV" 2>/dev/null || true)"
-  if [[ "$total" =~ ^[0-9]+$ ]] && (( total > 4096 )); then
-    end_sectors=$(( total - 2048 ))
-    dd if=/dev/zero of="$DEV" bs=512 seek="$end_sectors" count=2048 conv=notrunc,fsync status=none 2>/dev/null || true
+  if (( dev_size > 4096 )); then
+    end_sectors=$(( dev_size - 2048 ))
+    dd if=/dev/zero of="$DEV" bs=512 seek="$end_sectors" count=2048 conv=notrunc,fsync status=none \
+      || die "wipe_old_signatures: failed to zero the last 1 MiB of $DEV"
   fi
+
+  # Guarantee every zeroed byte is on the physical media before cgpt create
+  # rewrites the partition table.
+  sync
 }
 echo "== Unmounting existing partitions on $DEV..."
 stage "old partitions released"

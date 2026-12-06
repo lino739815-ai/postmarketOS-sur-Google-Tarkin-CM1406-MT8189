@@ -58,6 +58,7 @@ SUITES=(
   "phase29:test-phase29.sh"
   "collect-report:test-collect-report.sh"
   "usb-install-clean:test-usb-install-clean.sh"
+  "usb-wipe-security:test-usb-wipe-security.sh"
   "audio:test-audio.sh"
   "network:test-network.sh"
   "kernel:test-kernel.sh"
