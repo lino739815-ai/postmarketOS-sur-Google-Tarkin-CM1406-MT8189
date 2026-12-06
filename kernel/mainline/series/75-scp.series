@@ -1,0 +1,76 @@
+# MT8189 SCP: the co-processor the decoder cannot run without.
+#
+# WHY THIS IS A SEPARATE SERIES FROM 50-vcodec
+#   They come from different authors, different subsystems and different
+#   maintainers, and one can land without the other. The decoder series adds a
+#   compatible to media:mediatek:vcodec; this one adds `mediatek,mt8189-scp`
+#   platform data to drivers/remoteproc/mtk_scp.c.
+#
+#   Both are required. The decoder node in the MT8189 device tree carries
+#   `mediatek,scp = <&scp>`, and the kernel's vcodec probe fails with
+#   -EPROBE_DEFER ("could not get vdec scp handle") if nothing binds that phandle.
+#   That is not a configuration mistake that a config option fixes: it is a
+#   missing driver binding.
+#
+# STATE AS OF 2026-12-04: posted, NOT merged.
+#   Last revision seen is v3 (Huayu Zong, 2025-11-10, "[PATCH v3 2/3]
+#   remoteproc: mediatek: Add MT8189 SCP platform data"). It is not in
+#   torvalds/master: mtk_scp.c there has of_data for mt8183, mt8186, mt8188,
+#   mt8192 and mt8195 only, and never mentions 8189.
+#
+#   There is a maintainer objection to clear. Mathieu Poirier replied on
+#   2025-11-17 that this is the last patchset he will take where the of_data
+#   entries call functions named after a different SoC:
+#     "This is the last patchset I accept for this driver where the name of the
+#      functions don't match the mt****_of_data. [...] Functions that are re-used
+#      need to be given generic names."
+#   So the rework is: rename the shared mt8192_*/mt8195_* helpers to generic
+#   names (scp_irq_handler, scp_before_load, ...) before this can land. That is
+#   mechanical but it touches every SoC's of_data, which is why it has not
+#   happened yet. Expect the v1-7 of this series to look different from v3, and
+#   rebase rather than assume.
+#
+# WHAT THE PLATFORM DATA PROVIDES, and therefore what breaks without it:
+#   - host_to_scp_reg / host_to_scp_int_bit  (the IPI doorbell: MT8192_GIPC_IN_SET,
+#     MT8192_HOST_IPC_INT_BIT -- reused, see the objection above)
+#   - scp_to_host_ipc_clr_reg  (MT8189_SCP2APMCU_IPC_CLR = 0x30010)
+#   - scp_to_spm_ipc_clr_reg   (MT8189_SCP2SPM_IPC_CLR   = 0x30018)
+#   - scp_secure_domain_reg (MT8189_SCP_SECURE_DOMAIN = 0xA080) and
+#     scp_domain_value (MT8189_SCP_DOMAIN_VAL = 0x3303003) -- the "set the
+#     domain of master in SCP" write, which only MT8189 needs
+#   - the MT8189 SCP runs RISC-V, not the Cortex-M4 of MT8183
+#   - default_scp_sizes (the DRAM window handed to the firmware)
+#
+# CLOCK DEPENDENCY, and this one is already upstream
+#   The SCP node needs a clock consumer: CONFIG_COMMON_CLK_MT8189_SCP, provided
+#   by drivers/clk/mediatek/clk-mt8189-scp.c (Louis-Alexis Eyraud, Collabora,
+#   compatible "mediatek,mt8189-scp-clk"), which is in linux-next. Our
+#   tarkin-mainline.fragment sets CONFIG_COMMON_CLK_MT8189_SCP=y. Without that
+#   clock driver the SCP never gets its clock and the firmware load fails even
+#   with this series applied -- a second silent failure mode.
+#
+# FIRMWARE: this is NOT a blocker any more. See docs/SCP-FIRMWARE.md.
+#   mediatek/mt8189/scp.img is in linux-firmware, added by Huayu Zong
+#   <huayu.zong@mediatek.com> in "[PATCH] mediatek: Add MT8189 SCP firmware"
+#   (2025-08-12, merged by Josh Boyer 2025-08-13), and WHENCE marks it
+#   "Licence: Redistributable. See LICENCE.mediatek for details."
+#   Alpine ships it in the linux-firmware-mediatek package, which this project
+#   installs as a package rather than republishing. The licence grants
+#   redistribution "for use with devices containing MediaTek chipsets", which
+#   is exactly this use, but it also forbids shipping it as part of the kernel
+#   itself -- so it stays a userspace package and never enters this repository.
+#
+# ATTRIBUTION
+#   Author: Huayu Zong <huayu.zong@mediatek.com> (platform data, v1-v3)
+#   License: GPL-2.0 (posted to linux-mediatek; the same terms as the tree).
+#   Maintainer notes in the v3 thread: AngeloGioacchino Del Regno asked for the
+#   commit split and for the domain write to be documented (both done in v3);
+#   Mathieu Poirier asked for the helper renames (not done -- see above).
+#
+# HOW TO FILL THIS IN
+#   As with 50: no URLs are committed, because the revision changes.
+#     1. patchwork.kernel.org/project/linux-mediatek/list/?q=mt8189+scp
+#     2. lore.kernel.org/all/?q=%22mtk_scp%22+AND+mt8189
+#   Paste the mbox URL(s) below, then: fetch-series.sh 75
+#   Apply this BEFORE 50-vcodec, or the decoder's probe defers on a phandle that
+#   has no driver. mainline-patch.sh enforces that order (steps 8 then 9).

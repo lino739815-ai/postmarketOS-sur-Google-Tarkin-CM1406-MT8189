@@ -1,0 +1,1707 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Google Tarkin board (ASUS Chromebook CM1406) - EXPERIMENTAL mainline tree.
+ *
+ * This file is NOT the ChromeOS device tree, and it is not a copy of quigon's.
+ * It is a translation of the Tarkin wiring onto the *mainline* bindings, built
+ * from three sources, in this order of authority:
+ *
+ *   1. the board itself,
+ *      kernel/mainline/dts/reference/chromeos-6.6/mt8189-skywalker-tarkin.dts
+ *      (ChromeOS 6.6, blob 0b249f94...): every GPIO number, I2C address,
+ *      interrupt, rail and peripheral that follows was read there;
+ *   2. the SoC description, mt8189.dtsi from the Genio 520/720 EVK series
+ *      (patch series 10), which this file #includes. Without it nothing here
+ *      compiles, by design: see docs/TARKIN-DT-VALIDATION.md;
+ *   3. quigon's board port (the same SoC on the same baseboard), used only as
+ *      evidence that a given node *works on this silicon* - never as a source of
+ *      values, because the peripherals are wired differently. Every place where
+ *      quigon was followed or deliberately not followed is marked "QUIGON:".
+ *
+ * What this file deliberately does NOT do:
+ *   - no eMMC (mmc0) node: the project never touches the internal storage, and
+ *     describing it would invite exactly that;
+ *   - no UFS: the CM1406 has none (ufshci is disabled on the board);
+ *   - no audio machine driver: Tarkin has an RT5650, quigon has an NAU8825 and
+ *     an IT61620; there is no mt8189-rt5650 machine driver upstream.
+ *
+ * Display IS described here: an eDP panel (compatible "edp-panel", timings
+ * read from the panel's own EDID over the DP aux bus) hangs off &edp_tx, with
+ * a pwm-backlight and the disp_pwm0/disp_dvo0 endpoints. The DRM/KMS config
+ * lives in kernel/mainline/config/tarkin-mainline.fragment. Nothing in this
+ * file has been validated against a panel (no board here) -- see
+ * docs/DISPLAY.md and docs/TARKIN-DT-VALIDATION.md for the evidence and the
+ * honest status. HDMI is deliberately NOT enabled (see the "&disp_dvo0 / HDMI"
+ * block and docs/DISPLAY.md): the ITE IT61620 bridge has no upstream driver.
+ *
+ * Status of every block is recorded in docs/TARKIN-DT-VALIDATION.md. Nothing in
+ * this file has ever been compiled (no dtc here) or booted (no board here).
+ */
+
+/dts-v1/;
+
+#include "mt8189.dtsi"
+#include "mt6359.dtsi"
+#include "mt8189-pinfunc.h"
+
+#include <dt-bindings/clock/mediatek,mt8189-clk.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+/*
+ * MediaTek SMI port numbers, for the decoder's iommus/larbs. Provided by
+ * series 70-smi (mt8189 memory port bindings); without that series the tree
+ * does not compile, by design -- see ORDER.md row 16.
+ */
+#include <dt-bindings/memory/mediatek,mt8189-memory-port.h>
+#include <dt-bindings/power/mediatek,mt8189-power.h>
+#include <dt-bindings/reset/mediatek,mt8189-resets.h>
+
+/ {
+	model = "Google Tarkin board";
+	/* Same compatible order as the ChromeOS tree: board first, SoC second. */
+	compatible = "google,tarkin", "mediatek,mt8189";
+	chassis-type = "laptop";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	/*
+	 * No UART is reachable on a stock CM1406 without a SuzyQ cable, so the
+	 * console a bring-up kernel actually gives you is the last-resort one:
+	 * ramoops, read from the running ChromeOS kernel afterwards.
+	 */
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* SCP firmware memory and the audio DMA pool, as ChromeOS lays them out. */
+		scp_mem_reserved: memory@50000000 {
+			compatible = "shared-dma-pool";
+			reg = <0 0x50000000 0 0x2900000>;
+			no-map;
+		};
+
+		afe_dma_mem_reserved: memory@60000000 {
+			compatible = "shared-dma-pool";
+			reg = <0 0x60000000 0 0x300000>;
+			no-map;
+		};
+	};
+
+	/*
+	 * ChromeOS's GPU OPP table for this SoC (390 MHz - 1100 MHz), copied from
+	 * the firmware's own tree through quigon's port. It is the board's table,
+	 * not an invention: the voltages are what ChromeOS programs on skywalker.
+	 * QUIGON: vsram_proc1 is pinned at 900 mV instead of being coupled to the
+	 * core rail, because mtk-regulator-coupler refuses a regulator named
+	 * "vproc1" and takes the whole MT6359 probe down with it. See the
+	 * regulator overrides at the bottom of this file.
+	 */
+	gpu_opp_table: opp-table-gpu {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-390000000 { opp-hz = /bits/ 64 <390000000>;  opp-microvolt = <675000>; };
+		opp-424000000 { opp-hz = /bits/ 64 <424000000>;  opp-microvolt = <681250>; };
+		opp-458000000 { opp-hz = /bits/ 64 <458000000>;  opp-microvolt = <681250>; };
+		opp-492000000 { opp-hz = /bits/ 64 <492000000>;  opp-microvolt = <687500>; };
+		opp-526000000 { opp-hz = /bits/ 64 <526000000>;  opp-microvolt = <687500>; };
+		opp-560000000 { opp-hz = /bits/ 64 <560000000>;  opp-microvolt = <693750>; };
+		opp-595000000 { opp-hz = /bits/ 64 <595000000>;  opp-microvolt = <693750>; };
+		opp-630000000 { opp-hz = /bits/ 64 <630000000>;  opp-microvolt = <700000>; };
+		opp-665000000 { opp-hz = /bits/ 64 <665000000>;  opp-microvolt = <700000>; };
+		opp-700000000 { opp-hz = /bits/ 64 <700000000>;  opp-microvolt = <700000>; };
+		opp-736000000 { opp-hz = /bits/ 64 <736000000>;  opp-microvolt = <718750>; };
+		opp-772000000 { opp-hz = /bits/ 64 <772000000>;  opp-microvolt = <737500>; };
+		opp-808000000 { opp-hz = /bits/ 64 <808000000>;  opp-microvolt = <756250>; };
+		opp-844000000 { opp-hz = /bits/ 64 <844000000>;  opp-microvolt = <775000>; };
+		opp-880000000 { opp-hz = /bits/ 64 <880000000>;  opp-microvolt = <793750>; };
+		opp-935000000 { opp-hz = /bits/ 64 <935000000>;  opp-microvolt = <818750>; };
+		opp-990000000 { opp-hz = /bits/ 64 <990000000>;  opp-microvolt = <850000>; };
+		opp-1045000000 { opp-hz = /bits/ 64 <1045000000>; opp-microvolt = <875000>; };
+		opp-1100000000 { opp-hz = /bits/ 64 <1100000000>; opp-microvolt = <900000>; };
+	};
+
+	/*
+	 * Semi-regulated system rail. Everything that ChromeOS hangs off
+	 * ppvar_sys / pp3300_z1 is fed from it; the EC decides whether the rail
+	 * is actually up, so it is modelled always-on rather than switched.
+	 */
+	ppvar_sys: regulator-ppvar-sys {
+		compatible = "regulator-fixed";
+		regulator-name = "ppvar_sys";
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	pp3300_z1: regulator-pp3300-z1 {
+		compatible = "regulator-fixed";
+		regulator-name = "pp3300_z1";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		vin-supply = <&ppvar_sys>;
+	};
+
+	/* 3.3 V switched by the PMIC; powers the trackpad (Tarkin: pp3300_s3). */
+	pp3300_s3: regulator-pp3300-s3 {
+		compatible = "regulator-fixed";
+		regulator-name = "pp3300_s3";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		vin-supply = <&pp3300_z1>;
+	};
+
+	/*
+	 * eDP panel power. Tarkin switches it with GPIO 25 (EN_PP3300_EDP_X in the
+	 * board's GPIO map) and the ChromeOS tree explicitly *removes*
+	 * regulator-boot-on from its pp3300_edp_x, i.e. the panel rail is off until
+	 * something enables it. Reproduced here, including the off-delay.
+	 */
+	pp3300_edp_x: regulator-pp3300-edp-x {
+		compatible = "regulator-fixed";
+		regulator-name = "pp3300_edp_x";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		off-on-delay-us = <500000>;
+		enable-active-high;
+		gpio = <&pio 25 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&edp_pwr_pins>;
+	};
+
+	/*
+	 * USB-A VBUS. ChromeOS calls the pin AP_XHCI_INIT_DONE (GPIO 131); without
+	 * it nothing enumerates on the A ports. QUIGON: same pin, same reason,
+	 * validated there - this is one of the few board facts that is identical.
+	 */
+	pp5000_usb: regulator-pp5000-usb {
+		compatible = "regulator-fixed";
+		regulator-name = "pp5000_usb";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		enable-active-high;
+		gpio = <&pio 131 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&usb_init_done_pins>;
+		vin-supply = <&ppvar_sys>;
+	};
+
+	/*
+	 * Backlight: PWM on GPIO 29 (BL_PWM_1V8), enable on GPIO 13
+	 * (EDP_BL_EN_1V8). QUIGON: identical wiring on this baseboard.
+	 */
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pinctrl-names = "default";
+		pinctrl-0 = <&backlight_en_pins>;
+		pwms = <&disp_pwm0 0 500000>;
+		power-supply = <&ppvar_sys>;
+		enable-gpios = <&pio 13 GPIO_ACTIVE_HIGH>;
+		brightness-levels = <0 1023>;
+		num-interpolated-steps = <1023>;
+		default-brightness-level = <576>;
+		post-pwm-on-delay-ms = <1>;
+	};
+};
+
+/* ------------------------------------------------------------------------ */
+/* SoC blocks this board needs and the Genio dtsi does not describe           */
+/* ------------------------------------------------------------------------ */
+
+&soc {
+	/*
+	 * Mali-G57 MC2 (Valhall JM). Registers, interrupts and the interrupt order
+	 * are the firmware's own, from the ChromeOS tree; QUIGON: same node, and
+	 * the only mainline change is the "mediatek,mt8189-mali" compatible, which
+	 * kernel/mainline/patches/quigon/mainline-mt8189-gpu.patch maps to
+	 * mediatek_mt8370_data in panfrost_drv.c (2 power domains, AArch64-only
+	 * page tables). Whether that mapping is *correct* is a separate question,
+	 * answered in docs/GPU-COMPATIBILITY.md, not by this file.
+	 *
+	 * The clock lives in mfgcfg, whose registers sit inside the MFG power
+	 * domain: reading a gate with the domain off is a bus error, hence
+	 * "power-domains" on the clock controller and runtime PM in its driver
+	 * (clk-mt8189-mfg.c sets .need_runtime_pm).
+	 */
+	gpu: gpu@13000000 {
+		compatible = "mediatek,mt8189-mali", "arm,mali-valhall-jm";
+		reg = <0 0x13000000 0 0x4000>;
+		interrupts = <GIC_SPI 271 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 270 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 269 IRQ_TYPE_LEVEL_HIGH 0>;
+		interrupt-names = "job", "mmu", "gpu";
+		clocks = <&mfgcfg CLK_MFG_BG3D>;
+		power-domains = <&spm MT8189_POWER_DOMAIN_MFG2>,
+				<&spm MT8189_POWER_DOMAIN_MFG3>;
+		power-domain-names = "core0", "core1";
+		operating-points-v2 = <&gpu_opp_table>;
+		mali-supply = <&mt6359_vproc1_buck_reg>;
+		/*
+		 * The OPP table decides the frequencies; this decides whether the GPU can
+		 * be a *thermal* cooling device. Panfrost's devfreq cooling device
+		 * registers an energy model from dynamic-power-coefficient, and without
+		 * it the cooling device has no power numbers: the thermal zone's
+		 * cooling-map still lists the GPU, and throttling it does nothing
+		 * measurable. The value is ChromeOS's for MT8189, taken from the quigon
+		 * reference port (same SoC, same GPU), not fitted here.
+		 */
+		dynamic-power-coefficient = <1427>;
+		#cooling-cells = <2>;
+	};
+
+	mfgcfg: clock-controller@13fbf000 {
+		compatible = "mediatek,mt8189-mfgcfg";
+		reg = <0 0x13fbf000 0 0x1000>;
+		power-domains = <&spm MT8189_POWER_DOMAIN_MFG1>;
+		#clock-cells = <1>;
+	};
+
+	/*
+	 * MFG1's bus protection has a step in the EMI config (GALS sleep protect).
+	 * QUIGON: without this syscon the power-controller driver falls back to
+	 * index 0 and writes the step into INFRACFG_AO; after a suspend MFG1 comes
+	 * back unprotected and the display faults with an SError.
+	 */
+	emicfg_ao_mem: syscon@10270000 {
+		compatible = "mediatek,mt8189-emicfg-ao-mem", "syscon";
+		reg = <0 0x10270000 0 0x1000>;
+	};
+
+	/*
+	 * Display: WHAT THIS FILE DOES NOT DEFINE, AND WHY THAT IS THE FIX.
+	 *
+	 * Earlier phases re-declared the whole MediaTek display pipeline here --
+	 * disp_pwm0, mmsys, disp_mutex0, disp_ovl0, disp_rdma0, disp_dvo0, edp_tx
+	 * with its aux-bus panel, and mminfra -- copied from the ChromeOS 6.6 dtsi
+	 * because that was the only description of them in the repository.
+	 *
+	 * That was wrong, and it is wrong in the quietest possible way. Every one
+	 * of those blocks belongs to the SoC, not to this board, and mt8189.dtsi
+	 * already describes all of them. A board DTS that declares the same node
+	 * twice does not "extend" it: dtc keeps one and discards the other, or
+	 * warns, depending on version and ordering. Either way nothing that reads
+	 * the result can tell which survived.
+	 *
+	 * The evidence that this is a live conflict and not a style objection:
+	 * mt8189.dtsi declares `disp_pwm0: pwm@1100e000` with THREE clocks
+	 * (main/mm/pwm_src) and a dispsys_config_clk provider; this file declared
+	 * its own with two clocks and a `mmsys` provider. Two of the three things
+	 * a disp-pwm node needs (its third clock and its clock provider) could
+	 * therefore differ depending on which declaration won. The same applied to
+	 * the mmsys node, which the SoC calls dispsys_config and gives a
+	 * #clock-cells of 1 and a separate 0x14000100 clock register block.
+	 *
+	 * So the display definition is now entirely the SoC dtsi's job, and this
+	 * board file only *configures* display: see the &disp_dvo0, &edp_tx,
+	 * &disp_pwm0 and panel blocks further down, which set pinctrl, supplies,
+	 * endpoints and status on nodes that already exist.
+	 *
+	 * Two of those overrides are still written against labels this file used
+	 * to own (backlight's pwms = <&disp_pwm0 ...> and the aux-bus panel under
+	 * &edp_tx). Both disp_pwm0 and edp_tx do exist in mt8189.dtsi, so they are
+	 * valid there; see docs/DISPLAY.md for the one-line change needed if the
+	 * pinned dtsi revision on the build host uses different label names.
+	 */
+};
+
+/* ------------------------------------------------------------------------ */
+/* Power domains: GPU and display                                             */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * MFG0 > MFG1 > MFG2, MFG3, with ChromeOS's supplies: MFG0 is the GPU core
+ * rail (vproc1), MFG1 the GPU SRAM rail (vsram_proc1).
+ * QUIGON: identical hierarchy, and the reason is physical - the two cores are
+ * separate children, so panfrost's "core0"/"core1" match them.
+ */
+&spm {
+	mfg0: power-domain@MT8189_POWER_DOMAIN_MFG0 {
+		reg = <MT8189_POWER_DOMAIN_MFG0>;
+		domain-supply = <&mt6359_vproc1_buck_reg>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		#power-domain-cells = <1>;
+
+		mfg1: power-domain@MT8189_POWER_DOMAIN_MFG1 {
+			reg = <MT8189_POWER_DOMAIN_MFG1>;
+			clocks = <&apmixedsys CLK_APMIXED_MFGPLL>,
+				 <&topckgen CLK_TOP_MFG_REF_SEL>;
+			clock-names = "mfg", "alt";
+			domain-supply = <&mt6359_vsram_proc1_ldo_reg>;
+			mediatek,infracfg = <&infra_ao>;
+			mediatek,smi = <&emicfg_ao_mem>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			#power-domain-cells = <1>;
+
+			power-domain@MT8189_POWER_DOMAIN_MFG2 {
+				reg = <MT8189_POWER_DOMAIN_MFG2>;
+				#power-domain-cells = <0>;
+			};
+
+			power-domain@MT8189_POWER_DOMAIN_MFG3 {
+				reg = <MT8189_POWER_DOMAIN_MFG3>;
+				#power-domain-cells = <0>;
+			};
+		};
+	};
+
+	power-domain@MT8189_POWER_DOMAIN_MM_INFRA {
+		reg = <MT8189_POWER_DOMAIN_MM_INFRA>;
+		clocks = <&topckgen CLK_TOP_MMINFRA_SEL>;
+		clock-names = "mm_infra";
+		mediatek,infracfg = <&infra_ao>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		#power-domain-cells = <1>;
+
+		power-domain@MT8189_POWER_DOMAIN_DISP {
+			reg = <MT8189_POWER_DOMAIN_DISP>;
+			clocks = <&topckgen CLK_TOP_DISP0_SEL>;
+			clock-names = "disp";
+			mediatek,infracfg = <&infra_ao>;
+			#power-domain-cells = <0>;
+		};
+	};
+
+	power-domain@MT8189_POWER_DOMAIN_EDP_TX_DORMANT {
+		reg = <MT8189_POWER_DOMAIN_EDP_TX_DORMANT>;
+		#power-domain-cells = <0>;
+	};
+};
+
+/* ------------------------------------------------------------------------ */
+/* PINCTRL: exactly the functions this board uses                             */
+/* ------------------------------------------------------------------------ */
+
+&pio {
+	/* GPIO 13: EDP_BL_EN_1V8 (backlight enable) */
+	backlight_en_pins: backlight-en-pins {
+		pins-en {
+			pinmux = <PINMUX_GPIO13__FUNC_GPIO13>;
+			output-low;
+		};
+	};
+
+	/* GPIO 29: BL_PWM_1V8 */
+	disp_pwm0_pins: disp-pwm0-pins {
+		pins-disp-pwm0 {
+			pinmux = <PINMUX_GPIO29__FUNC_DISP_PWM0>;
+		};
+	};
+
+	/* GPIO 28: EDP_HPD_1V8 */
+	edp_hpd_pins: edp-hpd-pins {
+		pins-hpd {
+			pinmux = <PINMUX_GPIO28__FUNC_EDP_TX_HPD>;
+			input-enable;
+			bias-disable;
+		};
+	};
+
+	/* GPIO 25: EN_PP3300_EDP_X */
+	edp_pwr_pins: edp-pwr-pins {
+		pins-pwr {
+			pinmux = <PINMUX_GPIO25__FUNC_GPIO25>;
+		};
+	};
+
+	/* GPIO 131: AP_XHCI_INIT_DONE, USB-A VBUS */
+	usb_init_done_pins: usb-init-done-pins {
+		pins-init-done {
+			pinmux = <PINMUX_GPIO131__FUNC_GPIO131>;
+			output-low;
+		};
+	};
+
+	/* GPIO 132: EC_AP_INT_ODL, the EC interrupt */
+	ec_int_pins: ec-int-pins {
+		pins-int {
+			pinmux = <PINMUX_GPIO132__FUNC_GPIO132>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	/* GPIOs 69-72: SPI_AP_*_EC, the EC's SPI bus */
+	spi0_pins: spi0-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO69__FUNC_SPIM0_CSB>,
+				 <PINMUX_GPIO70__FUNC_SPIM0_CLK>,
+				 <PINMUX_GPIO71__FUNC_SPIM0_MO>,
+				 <PINMUX_GPIO72__FUNC_SPIM0_MI>;
+		};
+	};
+
+	/*
+	 * The AP I2C bus map, from coreboot's own skywalker board file
+	 * (src/mainboard/google/skywalker/gpio.h, GPIO_AP_I2C_*):
+	 *
+	 *   SCL2/SDA2  AP_I2C_AUD     -> GPIOs 55/56
+	 *   SCL3/SDA3  AP_I2C_TPM     -> GPIOs 57/58
+	 *   SCL4/SDA4  AP_I2C_TCHSCR  -> GPIOs 59/60
+	 *   SCL5/SDA5  AP_I2C_SAR     -> GPIOs 61/62
+	 *   SCL6/SDA6  AP_I2C_HDMI    -> GPIOs 63/64
+	 *   SCL7/SDA7  AP_I2C_TCHPAD  -> GPIOs 65/66
+	 *
+	 * Phase 23 corrected the two below against that map. They had been
+	 * wrong since phase 4, in a way that could not compile: the pinmux
+	 * symbols they named (GPIO64__FUNC_SDA4, GPIO54__FUNC_SCL6, ...) do not
+	 * exist in mt8189-pinfunc.h, because on this SoC the GPIO number and the
+	 * I2C controller number are offset by one pair. The bus *assignments*
+	 * were wrong too -- the audio codec was on the HDMI bus and the
+	 * trackpad on the touchscreen bus. Both faults are the same one: the
+	 * ChromeOS names (ap_i2c_aud, ap_i2c_tchpad) were read as "i2cN" with N
+	 * taken from the name's position in a list rather than from the pad.
+	 */
+	i2c_aud_pins: i2c-aud-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO55__FUNC_SCL2>,
+				 <PINMUX_GPIO56__FUNC_SDA2>;
+			/* 1.8 V bus: no internal pull, the board has them */
+			bias-disable;
+		};
+	};
+
+	i2c_tchpad_pins: i2c-tchpad-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO65__FUNC_SCL7>,
+				 <PINMUX_GPIO66__FUNC_SDA7>;
+			bias-disable;
+		};
+	};
+
+	/* GPIO 125: TCHPAD_INT_ODL */
+	trackpad_pins: trackpad-pins {
+		pins-int {
+			pinmux = <PINMUX_GPIO125__FUNC_GPIO125>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	/* GPIO 30: CODEC_PWR_SOC_EN, shared with the jack detect sleeve */
+	audio_codec_pins: audio-codec-pins {
+		pins-en-codec-pwr-soc {
+			pinmux = <PINMUX_GPIO30__FUNC_GPIO30>;
+			output-low;
+		};
+	};
+
+	/* GPIO 4: HP_INT_ODL, headphone jack interrupt */
+	hp_int_pins: hp-int-pins {
+		pins-int {
+			pinmux = <PINMUX_GPIO4__FUNC_GPIO4>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	/* GPIOs 48/49/50: PCIE_WLAN_WAKE / RST / CLKREQ */
+	pcie_pins: pcie-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO48__FUNC_WAKEN>,
+				 <PINMUX_GPIO49__FUNC_PERSTN>,
+				 <PINMUX_GPIO50__FUNC_CLKREQN>;
+			bias-pull-up;
+		};
+	};
+
+	/*
+	 * The two module kill lines, from ChromeOS's skywalker-tarkin gpio map
+	 * (BT_KILL_1V8_L = index 145, WIFI_KILL_1V8_L = index 146). Both are
+	 * active-low enables held by the EC at boot: coreboot drives them with
+	 * gpio_output(..., 0) in its early_gpio_setup(), i.e. asserted high on
+	 * the pin means the chip is held in reset.
+	 *
+	 * Driving them here as output-high UNasserts them (1.8 V on an active-
+	 * low kill line = chip powered). Leaving them unclaimed leaves the
+	 * module dead with no error anywhere, which is the failure mode this
+	 * whole phase exists to stop.
+	 */
+	wifi_pins: wifi-pins {
+		pins-wifi-kill {
+			pinmux = <PINMUX_GPIO146__FUNC_GPIO146>;
+			output-high;
+		};
+	};
+
+	bt_pins: bt-pins {
+		pins-bt-kill {
+			pinmux = <PINMUX_GPIO145__FUNC_GPIO145>;
+			output-high;
+		};
+	};
+
+	/* GPIO 1: PCIE_WLAN_PMU_EN_L, the module's own enable (active low) */
+	wifi_pmu_pins: wifi-pmu-pins {
+		pins-pmu-en {
+			pinmux = <PINMUX_GPIO1__FUNC_GPIO1>;
+			output-low;
+		};
+	};
+};
+
+/* ------------------------------------------------------------------------ */
+/* I2C: audio codec and trackpad                                              */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * TOUCHPAD: the wrong part was described here, and the bus was mislabelled.
+ *
+ * Two separate errors, both corrected from source:
+ *
+ * 1. THE ADDRESS. ChromeOS puts two candidates on AP_I2C_TCHPAD and marks both
+ *    "fail-needs-probe": an Elan at 0x2c (`elan,ekth3000`) and a Pixart at
+ *    0x15. Earlier phases described only the Elan, on the reasoning that
+ *    "one device, one node". But the board's own *mainline* device tree --
+ *    mt8189-skywalker.dtsi, which is what this port is derived from -- describes
+ *    0x15 as the populated part and uses `hid-over-i2c` for it:
+ *
+ *        trackpad: trackpad@15 {
+ *                compatible = "hid-over-i2c";
+ *                reg = <0x15>;
+ *                interrupts-extended = <&pio 125 IRQ_TYPE_LEVEL_LOW>;
+ *                post-power-on-delay-ms = <10>;
+ *                hid-descr-addr = <0x0001>;
+ *        };
+ *
+ *    and Tarkin's own dts then *overrides* 0x2c with a supply and leaves both
+ *    at fail-needs-probe, i.e. the ChromeOS firmware decides at runtime which
+ *    one is fitted. This is a single-node board: the CM1406 ships one trackpad.
+ *    Describing the Elan alone meant a machine whose trackpad is the 0x15 part
+ *    would probe nothing, and report "no touchpad" for hardware that is present.
+ *
+ * 2. THE BUS. AP_I2C_TCHPAD is SCL/SDA on GPIO 65/66 (board gpio-line-names:
+ *    index 65 = AP_I2C_TCHPAD_SCL_1V8, 66 = AP_I2C_TCHPAD_SDA_1V8), which is
+ *    i2c7 -- the pinmux below was already right. What was wrong was this
+ *    block's own comment claiming "GPIOs 64/65": 64 is AP_I2C_HDMI_SDA. A
+ *    comment is not compiled, but it is how the next person re-derives the
+ *    pinctrl, so it is corrected rather than deleted.
+ *
+ * WHY hid-over-i2c AND NOT elan_i2c. hid-over-i2c is the generic I2C-HID
+ * binding: the device reports its own HID descriptor, so multitouch, clickpad
+ * pressure and the standard gestures arrive through hid-multitouch with no
+ * per-vendor knowledge. elan_i2c only binds `elan,ekth3000` and only when the
+ * Elan part is the one fitted. The generic path covers both parts on this bus,
+ * which is exactly what a board with a runtime-decided trackpad needs.
+ *
+ * The two nodes are therefore both described, each with its own address, and
+ * neither is force-enabled beyond the bus: a HID device that is absent fails
+ * its first report read and unbinds, which is a clean "not fitted" rather than
+ * a probe failure that blocks the bus.
+ */
+&i2c7 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	/* GPIO 65/66: AP_I2C_TCHPAD_SCL_1V8 / AP_I2C_TCHPAD_SDA_1V8 */
+	pinctrl-0 = <&i2c_tchpad_pins>;
+	status = "okay";
+
+	/*
+	 * The part the mainline board description expects: a HID-over-I2C
+	 * trackpad at 0x15. It reports its own descriptor at 0x0001.
+	 */
+	trackpad: trackpad@15 {
+		compatible = "hid-over-i2c";
+		reg = <0x15>;
+		interrupts-extended = <&pio 125 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&trackpad_pins>;
+		wakeup-source;
+		vcc-supply = <&pp3300_s3>;
+		post-power-on-delay-ms = <10>;
+		hid-descr-addr = <0x0001>;
+		status = "okay";
+	};
+
+	/*
+	 * The Elan variant, same bus, same interrupt. Only one of the two is
+	 * fitted; the other simply never answers. Both are described because the
+	 * choice is made by the EC at power-on and is not visible to the AP.
+	 * elan_i2c is a self-contained driver, so the wrong-part case costs one
+	 * failed probe on an address nothing answers on.
+	 */
+	trackpad_elan: trackpad@2c {
+		compatible = "elan,ekth3000";
+		reg = <0x2c>;
+		interrupts-extended = <&pio 125 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&trackpad_pins>;
+		wakeup-source;
+		vcc-supply = <&pp3300_s3>;
+		status = "okay";
+	};
+};
+
+/*
+ * Audio codec: Tarkin has a Realtek RT5650 at 0x1a on AP_I2C_AUD (GPIOs 54/55).
+ *
+ * The codec driver is sound/soc/codecs/rt5645.c. There is no rt5650.c and none
+ * is needed: that driver's of_match table carries both `realtek,rt5645` and
+ * `realtek,rt5650`, and its dai name is "rt5645-aif1", which is exactly the
+ * string the machine driver looks for (RT5650_CODEC_DAI in mt8189-nau8825.c).
+ *
+ * Corrected in phase 23 against Documentation/devicetree/bindings/sound/
+ * realtek,rt5645.yaml. ChromeOS's node (and ours, until now) used
+ * `interrupts-extended` and the pre-rename `cbj-sleeve-gpio`; the binding
+ * requires `interrupts` + `avdd-supply` + `cpvdd-supply`, and every property
+ * here is `additionalProperties: false`-checked. As written before, dtbs_check
+ * rejected this node, and a strict `interrupts-extended` parse can leave the
+ * codec's jack IRQ unclaimed -- i.e. no jack detection, silently.
+ *
+ * jd-mode = 2 is ChromeOS's value and it is meaningful: "Mode-1 (VDD=3.3V), one
+ * port jack detection". dmic1-data-pin = 2 is "using GPIO6 pin as dmic1 data
+ * pin" -- the codec's own DMIC input for a headset mic, distinct from the SoC's
+ * DMIC0/DMIC1 pins used for the internal microphone.
+ */
+&i2c2 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c_aud_pins>;
+	status = "okay";
+
+	rt5650: audio-codec@1a {
+		compatible = "realtek,rt5650";
+		reg = <0x1a>;
+		pinctrl-names = "default";
+		/* GPIO 4: HP_INT_ODL */
+		pinctrl-0 = <&hp_int_pins>;
+		interrupt-parent = <&pio>;
+		interrupts = <4 IRQ_TYPE_EDGE_BOTH>;
+		/* GPIO 30: CODEC_PWR_SOC_EN, drives the combo-jack sleeve */
+		cbj-sleeve-gpios = <&pio 30 GPIO_ACTIVE_HIGH>;
+		avdd-supply = <&mt6359_vaud18_ldo_reg>;
+		cpvdd-supply = <&mt6359_vaud18_ldo_reg>;
+		#sound-dai-cells = <0>;
+		realtek,dmic1-data-pin = <2>;
+		realtek,jd-mode = <2>;
+		status = "okay";
+	};
+};
+
+/* ------------------------------------------------------------------------ */
+/* EC on SPI0: keyboard matrix, power button, lid, I2C tunnel to the battery  */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * QUIGON: the EC node itself (SPI0 at 0x11010800, interrupt on GPIO 132, the
+ * i2c tunnel to bus 4) is the same on this baseboard and is reused as a shape.
+ * What is NOT reused is the keymap: quigon's linux,keymap is the obiwan v3.0
+ * top row, and Tarkin's keyboard is a different matrix. A wrong keymap gives a
+ * machine whose keyboard "works" but types nonsense - worse than no keyboard
+ * in a bring-up log. It is therefore omitted until it can be extracted from the
+ * board's own firmware tree (see docs/TARKIN-DT-VALIDATION.md, step 0).
+ *
+ * Tarkin's battery is at 0x0f on the EC's I2C tunnel (ChromeOS: sbs-battery@f,
+ * with the @b node deleted); quigon's is at 0x0b.
+ */
+&spi0 {
+	/*
+	 * The SPI controller belongs to mt8189.dtsi. This file enables it,
+	 * claims its pins, and hangs the EC off it as a child -- it does not
+	 * restate the controller. The old form re-declared the whole node with a
+	 * different clock provider (peri_ao instead of the SoC's pericfg_ao),
+	 * which is the same silent-conflict class the display block had: two
+	 * descriptions of one controller, and no way to tell which dtc kept.
+	 */
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi0_pins>;
+	status = "okay";
+
+	cros_ec: ec@0 {
+		compatible = "google,cros-ec-spi";
+		reg = <0>;
+		interrupts-extended = <&pio 132 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ec_int_pins>;
+		spi-max-frequency = <3000000>;
+		#gpio-cells = <2>;
+		gpio-controller;
+
+		/*
+		 * THE KEYBOARD: the real CM1406 keymap, and where it came from.
+		 *
+		 * The EC owns the keyboard matrix; the AP only receives scanned events
+		 * over SPI, so there is no keyboard driver in this node beyond
+		 * google,cros-ec-keyb. What makes the keyboard type the right
+		 * characters is the keymap: a matrix position to keycode table.
+		 *
+		 * Earlier phases left this node out on purpose, because quigon's
+		 * keymap belongs to obiwan and a wrong keymap silently types the
+		 * wrong keys. That judgement was right and is now superseded by
+		 * better evidence: the board's own mainline tree ships a per-model
+		 * overlay, mt8189-skywalker-tarkin-kb-cm1406.dtso, which is exactly
+		 * this machine -- 8 rows, 18 columns, the v3.0 top row, plus the
+		 * TARKIN-specific trailing keys (BACKSLASH, FN, 102ND, YEN).
+		 *
+		 * Three things that would be wrong if copied from elsewhere:
+		 *
+		 *  - 18 columns, not skywalker's 15 and not the 13 of the generic
+		 *    arch/arm/boot/dts/cros-ec-keyboard.dtsi. cros_ec_keyb halves the
+		 *    row count internally for the FN layer; a wrong width shifts every
+		 *    key one column to the right, which looks like a broken keyboard.
+		 *  - the top row is the v3.0 map, not v1/v2.
+		 *  - MATRIX_KEY() (include/dt-bindings/input/input.h) encodes
+		 *    (row << 24 | col << 16 | code); it is expanded below rather than
+		 *    #included so this file needs no local copy of a 207-line upstream
+		 *    header. tests/test-phase26.sh checks the expansion against the
+		 *    header it claims to encode.
+		 */
+		keyboard_controller: keyboard-controller {
+			compatible = "google,cros-ec-keyb";
+			keypad,num-rows = <8>;
+			keypad,num-columns = <18>;
+			google,needs-ghost-filter;
+
+			/* The physical order of the top row, T1..T13 and the 76 key. */
+			function-row-physmap = <
+				MATRIX_KEY(0x00, 0x02, 0)	/* T1 */
+				MATRIX_KEY(0x03, 0x02, 0)	/* T2 */
+				MATRIX_KEY(0x02, 0x02, 0)	/* T3 */
+				MATRIX_KEY(0x01, 0x02, 0)	/* T4 */
+				MATRIX_KEY(0x04, 0x04, 0)	/* T5 */
+				MATRIX_KEY(0x02, 0x04, 0)	/* T6 */
+				MATRIX_KEY(0x01, 0x04, 0)	/* T7 */
+				MATRIX_KEY(0x02, 0x0b, 0)	/* T8 */
+				MATRIX_KEY(0x01, 0x09, 0)	/* T9 */
+				MATRIX_KEY(0x00, 0x04, 0)	/* T10 */
+				MATRIX_KEY(0x00, 0x01, 0)	/* T11 */
+				MATRIX_KEY(0x01, 0x05, 0)	/* T12 */
+				MATRIX_KEY(0x03, 0x05, 0)	/* T13 */
+				MATRIX_KEY(0x02, 0x09, 0)	/* 76 */
+			>;
+
+			/*
+			 * The keymap: CROS_TOP_ROW_KEYMAP_V30, then CROS_MAIN_KEYMAP_V30,
+			 * then the CM1406 overlay's own keys. Order matters only for
+			 * readability (matrix_keypad_map_key indexes by row/col), but keeping
+			 * the upstream macro order makes it diffable against the header.
+			 */
+			linux,keymap = <
+				/* CROS_TOP_ROW_KEYMAP_V30 -- T1..T15 as F1..F15 */
+				MATRIX_KEY(0x00, 0x01, KEY_F11)
+				MATRIX_KEY(0x00, 0x02, KEY_F1)
+				MATRIX_KEY(0x00, 0x04, KEY_F10)
+				MATRIX_KEY(0x00, 0x0b, KEY_F14)
+				MATRIX_KEY(0x00, 0x0c, KEY_F15)
+				MATRIX_KEY(0x01, 0x02, KEY_F4)
+				MATRIX_KEY(0x01, 0x04, KEY_F7)
+				MATRIX_KEY(0x01, 0x05, KEY_F12)
+				MATRIX_KEY(0x01, 0x09, KEY_F9)
+				MATRIX_KEY(0x02, 0x02, KEY_F3)
+				MATRIX_KEY(0x02, 0x04, KEY_F6)
+				MATRIX_KEY(0x02, 0x0b, KEY_F8)
+				MATRIX_KEY(0x03, 0x02, KEY_F2)
+				MATRIX_KEY(0x03, 0x05, KEY_F13)
+				MATRIX_KEY(0x04, 0x04, KEY_F5)
+				/* CROS_MAIN_KEYMAP_V30 -- the alphanumeric block */
+				MATRIX_KEY(0x00, 0x03, KEY_B)
+				MATRIX_KEY(0x00, 0x05, KEY_N)
+				MATRIX_KEY(0x00, 0x06, KEY_RO)
+				MATRIX_KEY(0x00, 0x08, KEY_EQUAL)
+				MATRIX_KEY(0x00, 0x09, KEY_HOME)
+				MATRIX_KEY(0x00, 0x0a, KEY_RIGHTALT)
+				MATRIX_KEY(0x00, 0x10, KEY_FN)
+				MATRIX_KEY(0x01, 0x01, KEY_ESC)
+				MATRIX_KEY(0x01, 0x03, KEY_G)
+				MATRIX_KEY(0x01, 0x06, KEY_H)
+				MATRIX_KEY(0x01, 0x08, KEY_APOSTROPHE)
+				MATRIX_KEY(0x01, 0x0b, KEY_BACKSPACE)
+				MATRIX_KEY(0x01, 0x0c, KEY_HENKAN)
+				MATRIX_KEY(0x01, 0x0e, KEY_LEFTCTRL)
+				MATRIX_KEY(0x02, 0x01, KEY_TAB)
+				MATRIX_KEY(0x02, 0x03, KEY_T)
+				MATRIX_KEY(0x02, 0x05, KEY_RIGHTBRACE)
+				MATRIX_KEY(0x02, 0x06, KEY_Y)
+				MATRIX_KEY(0x02, 0x08, KEY_LEFTBRACE)
+				MATRIX_KEY(0x02, 0x09, KEY_DELETE)
+				MATRIX_KEY(0x02, 0x0c, KEY_PAGEUP)
+				MATRIX_KEY(0x02, 0x011, KEY_YEN)
+				MATRIX_KEY(0x03, 0x00, KEY_LEFTMETA)
+				MATRIX_KEY(0x03, 0x01, KEY_GRAVE)
+				MATRIX_KEY(0x03, 0x03, KEY_5)
+				MATRIX_KEY(0x03, 0x04, KEY_S)
+				MATRIX_KEY(0x03, 0x06, KEY_MINUS)
+				MATRIX_KEY(0x03, 0x08, KEY_6)
+				MATRIX_KEY(0x03, 0x09, KEY_SLEEP)
+				MATRIX_KEY(0x03, 0x0b, KEY_BACKSLASH)
+				MATRIX_KEY(0x03, 0x0c, KEY_MUHENKAN)
+				MATRIX_KEY(0x03, 0x0e, KEY_RIGHTCTRL)
+				MATRIX_KEY(0x04, 0x01, KEY_A)
+				MATRIX_KEY(0x04, 0x02, KEY_D)
+				MATRIX_KEY(0x04, 0x03, KEY_F)
+				MATRIX_KEY(0x04, 0x05, KEY_K)
+				MATRIX_KEY(0x04, 0x06, KEY_J)
+				MATRIX_KEY(0x04, 0x08, KEY_SEMICOLON)
+				MATRIX_KEY(0x04, 0x09, KEY_L)
+				MATRIX_KEY(0x04, 0x0b, KEY_ENTER)
+				MATRIX_KEY(0x04, 0x0c, KEY_END)
+				MATRIX_KEY(0x05, 0x01, KEY_1)
+				MATRIX_KEY(0x05, 0x02, KEY_COMMA)
+				MATRIX_KEY(0x05, 0x03, KEY_DOT)
+				MATRIX_KEY(0x05, 0x04, KEY_SLASH)
+				MATRIX_KEY(0x05, 0x05, KEY_C)
+				MATRIX_KEY(0x05, 0x06, KEY_SPACE)
+				MATRIX_KEY(0x05, 0x07, KEY_LEFTSHIFT)
+				MATRIX_KEY(0x05, 0x08, KEY_X)
+				MATRIX_KEY(0x05, 0x09, KEY_V)
+				MATRIX_KEY(0x05, 0x0b, KEY_M)
+				MATRIX_KEY(0x05, 0x0c, KEY_PAGEDOWN)
+				MATRIX_KEY(0x06, 0x01, KEY_Z)
+				MATRIX_KEY(0x06, 0x02, KEY_3)
+				MATRIX_KEY(0x06, 0x03, KEY_4)
+				MATRIX_KEY(0x06, 0x04, KEY_2)
+				MATRIX_KEY(0x06, 0x05, KEY_8)
+				MATRIX_KEY(0x06, 0x06, KEY_0)
+				MATRIX_KEY(0x06, 0x08, KEY_7)
+				MATRIX_KEY(0x06, 0x09, KEY_9)
+				MATRIX_KEY(0x06, 0x0b, KEY_DOWN)
+				MATRIX_KEY(0x06, 0x0c, KEY_RIGHT)
+				MATRIX_KEY(0x06, 0x0d, KEY_LEFTALT)
+				MATRIX_KEY(0x06, 0x0f, KEY_ASSISTANT)
+				MATRIX_KEY(0x06, 0x11, KEY_BACKSLASH)
+				MATRIX_KEY(0x07, 0x01, KEY_U)
+				MATRIX_KEY(0x07, 0x02, KEY_I)
+				MATRIX_KEY(0x07, 0x03, KEY_O)
+				MATRIX_KEY(0x07, 0x04, KEY_P)
+				MATRIX_KEY(0x07, 0x05, KEY_Q)
+				MATRIX_KEY(0x07, 0x06, KEY_W)
+				MATRIX_KEY(0x07, 0x07, KEY_RIGHTSHIFT)
+				MATRIX_KEY(0x07, 0x08, KEY_E)
+				MATRIX_KEY(0x07, 0x09, KEY_R)
+				MATRIX_KEY(0x07, 0x0b, KEY_UP)
+				MATRIX_KEY(0x07, 0x0c, KEY_LEFT)
+				MATRIX_KEY(0x07, 0x11, KEY_102ND)
+				/* CM1406 overlay: the model-specific top row, FN and ISO/JIS keys */
+				MATRIX_KEY(0x00, 0x02, KEY_BACK)
+				MATRIX_KEY(0x03, 0x02, KEY_REFRESH)
+				MATRIX_KEY(0x02, 0x02, KEY_ZOOM)
+				MATRIX_KEY(0x01, 0x02, KEY_SCALE)
+				MATRIX_KEY(0x04, 0x04, KEY_SYSRQ)
+				MATRIX_KEY(0x02, 0x04, KEY_BRIGHTNESSDOWN)
+				MATRIX_KEY(0x01, 0x04, KEY_BRIGHTNESSUP)
+				MATRIX_KEY(0x02, 0x0b, KEY_DICTATE)
+				MATRIX_KEY(0x01, 0x09, KEY_ACCESSIBILITY)
+				MATRIX_KEY(0x00, 0x04, KEY_PLAYPAUSE)
+				MATRIX_KEY(0x00, 0x01, KEY_MICMUTE)
+				MATRIX_KEY(0x01, 0x05, KEY_MUTE)
+				MATRIX_KEY(0x03, 0x05, KEY_VOLUMEDOWN)
+				MATRIX_KEY(0x02, 0x09, KEY_VOLUMEUP)
+				MATRIX_KEY(0x06, 0x0a, KEY_BACKSLASH)
+				MATRIX_KEY(0x04, 0x0a, KEY_FN)
+				MATRIX_KEY(0x02, 0x07, KEY_102ND)
+				MATRIX_KEY(0x02, 0x0a, KEY_YEN)
+			>;
+		};
+
+		/* The EC's I2C tunnel, to the smart battery on remote bus 4. */
+		i2c_tunnel: i2c-tunnel {
+			compatible = "google,cros-ec-i2c-tunnel";
+			google,remote-bus = <4>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/*
+			 * The battery, and the reason it has no power-supply wiring.
+			 *
+			 * ChromeOS puts an SBS smart battery at 0x0f on the EC's I2C
+			 * tunnel (google,cros-ec-i2c-tunnel, remote bus 4) and deletes
+			 * the 0x0b node: mt8189-skywalker-tarkin.dts,
+			 * "/delete-node/ sbs-battery@b; battery: sbs-battery@f".
+			 * So the gauge is not on any AP I2C bus -- it is reached by
+			 * asking the EC to forward I2C traffic.
+			 *
+			 * Upstream sbs-battery.c knows this topology: it disables PEC
+			 * with the message "Disabling PEC because of broken Cros-EC
+			 * implementation" when its parent is google,cros-ec-i2c-tunnel.
+			 *
+			 * WHY THERE IS NO monitored-battery / power-supplies HERE:
+			 * power-supplies is a property of a *supply*, and the charger on
+			 * this board has no device-tree node at all (cros_ec_dev.c adds
+			 * the cros-usbpd-charger platform device at runtime from the EC
+			 * feature bits). There is no phandle to point at, and adding a
+			 * fake supply node would describe hardware that does not exist.
+			 * The battery reports capacity, voltage, current, status and
+			 * health on its own; the AC/charging side appears as the
+			 * CROS_USBPD_CHARGER<n> power supplies. See docs/POWER.md.
+			 *
+			 * sbs,disable-charger-broadcasts is deliberately NOT set: the
+			 * property exists for boards with no SBS charger, and this board
+			 * does have one (the EC's). Whether the gauge should broadcast is
+			 * a board question that only hardware can answer, so the
+			 * ChromeOS values are kept unchanged.
+			 */
+			battery: sbs-battery@f {
+				compatible = "sbs,sbs-battery";
+				reg = <0xf>;
+				sbs,i2c-retry-count = <2>;
+				sbs,poll-retry-count = <10>;
+			};
+		};
+	};
+};
+
+/* ------------------------------------------------------------------------ */
+/* System sleep: s2idle through the SPM, because there is no SYSTEM_SUSPEND   */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * THE SHAPE OF SUSPEND ON THIS BOARD.
+ *
+ * Tarkin cannot do Suspend-to-RAM in the PSCI sense: the firmware exposes no
+ * PSCI SYSTEM_SUSPEND. ChromeOS does not use one either. The deepest state is a
+ * PSCI CPU_SUSPEND at the *system* power level, 0x020180ff, and when the last
+ * CPU enters it TF-A and the SPM put the SoC into its sleep state: DRAM into
+ * self-refresh, the wake sources armed, and the EC sees the sleep signal.
+ *
+ * The value, the name and the "this is what ChromeOS does" claim come from
+ * ChromeOS's own mt8189.dtsi, carried by the quigon reference port verbatim
+ * (kernel/mainline/dts/reference/quigon/mt8189-quigon-suspend.dtsi). It is NOT
+ * derived here, and it is not a number this project made up.
+ *
+ * min-residency-us = <0xffffffff> is the load-bearing property: it keeps the
+ * runtime idle governor away from this state forever, so it is only ever
+ * entered as the system-wide sleep. Its entry/exit latency is 10 ms each.
+ *
+ * WHY IT IS ATTACHED TO THE CPUS, NOT TO A "system-sleep" NODE:
+ * s2idle is chosen by the kernel when the platform has no deeper system state,
+ * and what makes it actually sleep the SoC is this idle state existing at all.
+ * A `system-suspend` node would be a claim about a firmware capability that the
+ * board does not have.
+ *
+ * WHAT THIS DOES AND DOES NOT PROVE: it makes /sys/power/state list "s2idle" and
+ * gives the kernel somewhere to go. It does not prove a suspend cycle completes
+ * on this board -- that needs the board. tarkin-suspend-doctor distinguishes the
+ * two, and docs/POWER.md section 5 lists what a real test has to check.
+ *
+ * NOTE ON THE LABELS: cpu_off_l and cpu_off_b are defined by mt8189.dtsi (the
+ * Genio series, patch series 10) and are the existing idle states of the little
+ * and big cores. This block appends the sleep state to them; it does not
+ * replace them.
+ */
+&{/cpus/idle-states} {
+	cpu_s2idle: cpu-s2idle {
+		compatible = "arm,idle-state";
+		arm,psci-suspend-param = <0x020180ff>;
+		local-timer-stop;
+		entry-latency-us = <10000>;
+		exit-latency-us = <10000>;
+		min-residency-us = <0xffffffff>;
+	};
+};
+
+&cpu0 { cpu-idle-states = <&cpu_off_l &cpu_s2idle>; };
+&cpu1 { cpu-idle-states = <&cpu_off_l &cpu_s2idle>; };
+&cpu2 { cpu-idle-states = <&cpu_off_l &cpu_s2idle>; };
+&cpu3 { cpu-idle-states = <&cpu_off_l &cpu_s2idle>; };
+&cpu4 { cpu-idle-states = <&cpu_off_l &cpu_s2idle>; };
+&cpu5 { cpu-idle-states = <&cpu_off_l &cpu_s2idle>; };
+&cpu6 { cpu-idle-states = <&cpu_off_b &cpu_s2idle>; };
+&cpu7 { cpu-idle-states = <&cpu_off_b &cpu_s2idle>; };
+
+/* ------------------------------------------------------------------------ */
+/* USB: the stick itself, and the A ports                                     */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * The xHCI controller the stick boots from. QUIGON: the node shape (clocks,
+ * phys, vusb supplies) is theirs; Tarkin's VBUS pin is the same GPIO 131, which
+ * is the one board fact that makes this block portable.
+ *
+ * The Bluetooth half of the MT7925 is ALSO on this controller. It is not on an
+ * external port: the module is soldered and its USB lines go straight to the
+ * SoC, so there is no hub and no port-level node to describe it. That makes
+ * this controller the node that owns BT_KILL_1V8_L (GPIO 145), which is why
+ * `bt_pins` is in its pinctrl: claim it here and the kill line is released when
+ * xHCI probes, i.e. before btusb ever looks for a device. A pin group that is
+ * defined but never referenced is applied by nothing and the module stays in
+ * reset with no error -- exactly the silent failure this phase removes.
+ */
+&soc {
+	xhci0: usb@11200000 {
+		compatible = "mediatek,mt8189-xhci", "mediatek,mtk-xhci";
+		reg = <0 0x11200000 0 0x1000>;
+		interrupts = <GIC_SPI 243 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&topckgen CLK_TOP_SSUSB_XHCI_SEL>,
+			 <&topckgen CLK_TOP_SSUSB_REF>,
+			 <&topckgen CLK_TOP_SSUSB_MCU>,
+			 <&topckgen CLK_TOP_SSUSB_DMA>,
+			 <&peri_ao CLK_PERAO_SSUSB_XHCI>,
+			 <&peri_ao CLK_PERAO_SSUSB_FRMCNT>;
+		clock-names = "sys_ck", "ref_ck", "mcu_ck", "dma_ck", "xhci_ck",
+			      "frmcnt_ck";
+		phys = <&u2port0 PHY_TYPE_USB2>, <&u3port0 PHY_TYPE_USB3>;
+		phy-names = "u2", "u3";
+		vusb33-supply = <&mt6359_vusb_ldo_reg>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&bt_pins>;
+		status = "okay";
+	};
+};
+
+/* ------------------------------------------------------------------------ */
+/* PCIe: this is where the Wi-Fi is (MT7925 on Tarkin, MT7922 on quigon)      */
+/* ------------------------------------------------------------------------ */
+
+&pcie {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie_pins>, <&wifi_pins>, <&wifi_pmu_pins>;
+	status = "okay";
+};
+
+/*
+ * Wi-Fi: MediaTek MT7925 on PCIe, 14c3:7925.
+ *
+ * EVIDENCE, because "MT7925" was previously an assumption carried from one
+ * notes file. All four of these agree:
+ *   - upstream mt76's mt7925/pci.c claims PCI 14c3:7925, and MT7925E is a real
+ *     Kconfig symbol;
+ *   - the Bluetooth half is on USB as 13d3:3602, which btusb_main.c lists under
+ *     "Additional MediaTek MT7925 Bluetooth devices" with BTUSB_MEDIATEK;
+ *   - the board file names the pins PCIE_WLAN_{WAKE,RST,CLKREQ} and both
+ *     BT_KILL_1V8_L / WIFI_KILL_1V8_L, i.e. one radio module with two kill
+ *     lines and one PCIe slot -- a combo part, which MT7925 is;
+ *   - the module is the only PCIe consumer on the board, so it owns the link
+ *     that &pcie brings up.
+ *
+ * The node is not strictly required -- mt7925e binds by PCI ID -- but it is
+ * what makes the pin states actually applied, and it is what lets the module be
+ * described rather than merely enumerated. reg = <0 0 0 0 0> is bus-0,
+ * device-0, function-0: the slot is not behind a bridge, so it is always 0.
+ */
+&pcie {
+	wifi@0,0 {
+		compatible = "mediatek,mt76";
+		reg = <0 0 0 0 0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wifi_pins>, <&wifi_pmu_pins>;
+	};
+};
+
+/*
+ * ChromeOS (MediaTek's own tree) uses the v2 T-PHY register layout for MT8189.
+ * QUIGON: with the v3 layout the PCIe bring-up froze the SoC hard, with no
+ * watchdog reset. Kept as theirs, flagged, and covered by
+ * kernel/mainline/patches/quigon/mainline-pcie-gen3-chromeos-init.patch.
+ */
+&pciephy {
+	compatible = "mediatek,mt8189-tphy", "mediatek,generic-tphy-v2";
+	status = "okay";
+};
+
+/* ------------------------------------------------------------------------ */
+/* Regulators: what the bootloader leaves on, and the GPU rails               */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * ChromeOS couples vproc1 (GPU core) with vsram_proc1 (GPU SRAM). In mainline,
+ * mtk-regulator-coupler only attaches to names containing "vgpu"/"sram", and
+ * with the stock "vproc1" name it fails -ENOTSUPP and takes the whole MT6359
+ * probe down. QUIGON: rename the rail, drop the coupling, pin the SRAM rail at
+ * its 900 mV maximum (the only property the coupling guaranteed).
+ */
+&mt6359_vproc1_buck_reg {
+	regulator-name = "buck_vgpu";
+	regulator-min-microvolt = <550000>;
+	regulator-max-microvolt = <900000>;
+};
+
+&mt6359_vsram_proc1_ldo_reg {
+	regulator-name = "ldo_sram_gpu";
+	regulator-min-microvolt = <900000>;
+	regulator-max-microvolt = <900000>;
+};
+
+/*
+ * Rails the bootloader leaves on that no driver here claims. Tarkin-specific
+ * list from the ChromeOS tree where it exists (vufs, vpa); the rest are
+ * QUIGON's, kept because the PMIC is the same part and the firmware leaves the
+ * same rails up - flagged as unverified for this board.
+ */
+&mt6359_vufs_ldo_reg { regulator-always-on; };
+&mt6359_vpa_buck_reg {
+	regulator-min-microvolt = <1000000>;
+	regulator-max-microvolt = <1000000>;
+};
+&mt6359_vproc2_buck_reg { regulator-always-on; };
+&mt6359_vgpu11_buck_reg { regulator-always-on; };
+&mt6359_vpu_buck_reg { regulator-always-on; };
+&mt6359_vmodem_buck_reg { regulator-always-on; };
+&mt6359_vrf12_ldo_reg { regulator-always-on; };
+&mt6359_va09_ldo_reg { regulator-always-on; };
+&mt6359_vsram_md_ldo_reg { regulator-always-on; };
+
+/*
+ * PMIC interrupt: GPIO 194 on this baseboard. QUIGON: same pin. Without it the
+ * MT6359 probes but its interrupt-driven events (over-temperature, keys) never
+ * arrive.
+ */
+&pmic {
+	interrupts-extended = <&pio 194 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+/* ------------------------------------------------------------------------ */
+/* Things this board has that we deliberately leave alone                    */
+/* ------------------------------------------------------------------------ */
+
+/* The internal storage (eMMC, mmc0) is not described: see the header. */
+&mmc1 { status = "disabled"; };
+
+/* The CM1406 has no UFS at all. */
+&ufshci { status = "disabled"; };
+
+/* Second SPI flash (BIOS), unused by Linux here. */
+&spi1 { status = "disabled"; };
+
+/* ------------------------------------------------------------------------ */
+/* Display: board configuration of SoC nodes (phase 26)                       */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * THE INTERNAL PANEL IS eDP, AND IT IS DESCRIBED BY ITS OWN EDID.
+ *
+ * Tarkin's panel hangs off the eDP transmitter on four lanes (GPIOs 27/28 are
+ * EC_AP_DP_HPD_L and EDP_HPD_1V8; EN_PP3300_EDP_X is GPIO 25, BL_PWM_1V8 is
+ * GPIO 29, EDP_BL_EN_1V8 is GPIO 13), and the kernel reaches it through the
+ * aux-bus: DP AUX is an I2C bus, the panel answers on it, and mtk_dp reads the
+ * EDID before deciding what to do.
+ *
+ * That is why there is no panel timing, resolution, refresh rate or lane
+ * configuration anywhere in this file. The panel is `edp-panel`, the generic
+ * compatible in drivers/gpu/drm/panel/panel-edp.c, which reads the timings out
+ * of the panel's own EDID and (line 931 of that file) takes a different path
+ * for exactly this compatible. Writing "1920x1080@60" here would replace a
+ * measurement with a guess, and the guess would be the kind that looks right
+ * until the first panel variant ships.
+ *
+ * mtk_dp populates the DP aux-bus for an eDP bridge unconditionally
+ * (devm_of_dp_aux_populate_bus), and reads the panel's EDID there; the panel is
+ * therefore the `aux-bus { panel }` child below, not a hot-pluggable external
+ * monitor. `use-aux-bus` is retained but is not actually read by mtk_dp -- the
+ * driver decides eDP vs external-monitor from the bridge's compatible, not from
+ * a DT property -- so it documents intent only and does not gate probing.
+ *
+ * `no-hpd` is set because Tarkin's HPD comes from the EC on GPIO 27 and is not
+ * wired to the panel's own HPD: an eDP panel that is not hot-pluggable has no
+ * HPD to wait for, and mtk_dp's eDP path disables the HPD interrupt anyway.
+ */
+&edp_tx {
+	pinctrl-names = "default";
+	pinctrl-0 = <&edp_hpd_pins>;
+	max-lane-count = <4>;
+	max-linkrate-mhz = <5400>;
+	use-aux-bus;
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			edp_in: endpoint {
+				remote-endpoint = <&disp_dvo0_out>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+			edp_out: endpoint {
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&edp_panel_in>;
+			};
+		};
+	};
+
+	aux-bus {
+		panel: panel {
+			compatible = "edp-panel";
+			power-supply = <&pp3300_edp_x>;
+			backlight = <&backlight>;
+			status = "okay";
+
+			port {
+				edp_panel_in: endpoint {
+					remote-endpoint = <&edp_out>;
+				};
+			};
+		};
+	};
+};
+
+/* DVO0 is the eDP pixel source; its output endpoint feeds the transmitter. */
+&disp_dvo0 {
+	status = "okay";
+
+	ports {
+		port {
+			disp_dvo0_out: endpoint {
+				remote-endpoint = <&edp_in>;
+			};
+		};
+	};
+};
+
+/*
+ * The backlight's PWM. This node exists in mt8189.dtsi; the board supplies the
+ * pin (GPIO 29, BL_PWM_1V8) and nothing else. Its own clocks are the SoC's
+ * business and are deliberately not restated here.
+ */
+&disp_pwm0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&disp_pwm0_pins>;
+	status = "okay";
+};
+
+/*
+ * EXTERNAL DISPLAY: NOT ENABLED, AND NOT BECAUSE OF THE DEVICE TREE.
+ *
+ * The CM1406 has one external route: DSI0 -> ITE IT61620 (a DSI-to-HDMI bridge
+ * on I2C6 at 0x58, powered by EN_HDMI_PWR GPIO 135, reset GPIO 127, interrupt
+ * GPIO 128, HPD GPIO 139). Everything about that route is described in the
+ * board's own device trees, and none of the nodes are defined here:
+ *
+ *   - the bridge has no driver. `ite,it61620` appears ZERO times in
+ *     torvalds/linux. The three ITE bridge drivers upstream are it6263, it6505
+ *     and it66121 (DSI->HDMI, eDP->HDMI and DPI->HDMI respectively); none of
+ *     them claims this part's registers or its compatible.
+ *   - DSI0 and the MIPI D-PHY it needs exist in mt8189.dtsi and would work, but
+ *     a DSI output with no bridge on the other end is a CRTC that drives a
+ *     dangling endpoint.
+ *   - the board's I2C6 (GPIOs 63/64, AP_I2C_HDMI_*), EN_HDMI_PWR and the
+ *     HPD/INT/RST lines are all attested and could be described -- and would
+ *     describe a chain whose middle link cannot bind.
+ *
+ * So HDMI is not advertised. docs/DISPLAY.md records the exact missing
+ * dependency, and tarkin-display-doctor reports it as unsupported rather than
+ * absent, which are different things.
+ *
+ * USB-C DisplayPort alt mode (dp_tx at 0x11b60000 -> DVO1) is not enabled,
+ * for a different reason: mt8189-dp-tx is not a compatible string any upstream
+ * driver accepts (mediatek,dp.yaml lists mt8188-edp-tx and mt8195-edp-tx, not
+ * this), so this is the same class of blocker.
+ */
+
+/*
+ * Touchscreen: this board has none fitted.
+ *
+ * Coreboot's AP_I2C_TCHSCR is SCL4/SDA4 = GPIOs 59/60 = &i2c4 (quigon's
+ * mt8189-quigon-input.dtsi uses exactly that pair for its touchscreen bus).
+ * Disabled because Tarkin has no panel touch controller, not because the bus
+ * is absent. Tarkin's panel is eDP, which carries no touch channel.
+ */
+&i2c4 {
+	status = "disabled";
+};
+
+/* The ChromeOS codec node is replaced by the discrete RT5650. */
+&pmic {
+	/delete-node/ mt6359codec;
+};
+
+/* ------------------------------------------------------------------------ */
+/* Video decoding (phase 22)                                                  */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * Sources, in this order of authority:
+ *   1. quigon's board port (kernel/mainline/dts/reference/quigon/
+ *      mt8189-quigon-vcodec.dtsi), which is the same SoC on the same baseboard
+ *      and the only place these node addresses/IRQs/port numbers are written
+ *      down for mainline;
+ *   2. ChromeOS 6.6's mt8189.dtsi for the SCP window and the GCE IRQs;
+ *   3. the mainline driver sources the patches add, for which properties each
+ *      driver actually consumes.
+ *
+ * Nothing here is inferred from a neighbouring SoC. Where a value is not
+ * attested, the node is left out rather than guessed -- the encoder is the
+ * example: the pinout differs on Tarkin and nothing on this board needs it.
+ *
+ * Status: these nodes make the chain *complete enough to bind*. No decoder has
+ * ever run on a CM1406, and nothing in this project claims otherwise. See
+ * docs/HARDWARE-VIDEO-DECODING.md and docs/PHASE22-REPORT.md.
+ */
+
+/*
+ * The SCP: the co-processor that runs mediatek/mt8189/scp.img, i.e. the
+ * firmware that actually decodes. Its driver entry (mediatek,mt8189-scp) is
+ * added by mainline-mt8189-vcodec.patch, not upstream.
+ *
+ * No power-domains property: on MT8189 the SCP has no SCP_SYS domain in
+ * mt8189-pm-domains.h (mt8188 has one, this SoC does not) and ChromeOS's SCP
+ * node carries none either. A guessed phandle here fails probe with -EINVAL.
+ */
+&soc {
+	scp: scp@1c400000 {
+		compatible = "mediatek,mt8189-scp";
+		reg = <0 0x1c400000 0 0x60000>,
+		      <0 0x1cb20000 0 0xe0000>;
+		reg-names = "sram", "cfg";
+		interrupts = <GIC_SPI 516 IRQ_TYPE_LEVEL_HIGH 0>;
+		/*
+		 * The VLP clock controller. PHASE 23 CORRECTION: the node label in
+		 * the MT8189 DTSI is `vlpckgen_clk` (clock-controller@1c012000,
+		 * compatible "mediatek,mt8189-vlpckgen", "syscon") -- not
+		 * `vlpckgen`. Phase 22 wrote the bare name, which no DTSI defines,
+		 * so the tree could not preprocess.
+		 *
+		 * The controller itself comes with series/20-clocks;
+		 * mt8189_scp_clk_get() uses devm_clk_get_optional_enabled(dev,
+		 * "main"), so the clock NAME matters and the clock stays enabled
+		 * for as long as the driver is bound.
+		 */
+		clocks = <&vlpckgen_clk CLK_VLP_CK_SCP_SEL>;
+		clock-names = "main";
+		firmware-name = "mediatek/mt8189/scp.img";
+		/* The reserved region the board's firmware already describes. */
+		memory-region = <&scp_mem_reserved>;
+		status = "disabled";
+	};
+};
+
+/*
+ * mm_iommu and smi_larb0/smi_larb1 come from series 70-smi and are display-
+ * only today. The decoder needs larb4, which does not exist in this tree yet:
+ * see docs/PHASE22-REPORT.md section "what is still missing". These two
+ * properties therefore stay commented out rather than pointing at a larb that
+ * is not defined.
+ *
+ * &mm_iommu { mediatek,larbs = <&smi_larb0 &smi_larb1 &smi_larb4>; };
+ */
+
+/* ------------------------------------------------------------------------ */
+/* Audio: AFE, RT5650 machine card, I2S/DMIC pin states (phase 23)            */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * Everything in this section is upstream, not invented:
+ *
+ *   sound/soc/mediatek/mt8189/   afe-pcm, afe-clk, dai-i2s, dai-tdm, dai-adda,
+ *                                dai-pcm, interconnection.h
+ *   sound/soc/mediatek/mt8189/mt8189-nau8825.c
+ *                                the machine driver, which has a
+ *                                `mediatek,mt8189-rt5650` compatible and a
+ *                                card_name of "mt8189_rt5650"
+ *   sound/soc/codecs/rt5645.c    the codec, matching `realtek,rt5650`
+ *
+ * All of it landed in v6.19. This project's pinned base is linux-next
+ * next-20261008, which is later than that, so no patch is needed for any of it.
+ * (Until phase 23 this project believed the machine driver did not exist and
+ * that "no sound card can bind" -- that was wrong, and the DTS said so.)
+ *
+ * The three sources for the wiring, in order of authority:
+ *   1. the bindings, for property names and required properties
+ *      (mediatek,mt8189-afe-pcm.yaml, mediatek,mt8189-nau8825.yaml,
+ *       realtek,rt5645.yaml) -- checked field by field;
+ *   2. the driver sources, for the *strings* that are matched at runtime
+ *      (clock-names, pinctrl state names, the "rt5645-aif1" dai name);
+ *   3. ChromeOS's skywalker-tarkin DTS, for which links Tarkin actually uses
+ *      -- it deletes dai-link-2 and keeps I2SOUT0_BE + I2SIN0_BE.
+ *
+ * Where a value is Tarkin's and cannot be read from a binding, the source is
+ * named next to it.
+ */
+
+&soc {
+	/*
+	 * The AFE. 27 clocks, in the order the binding requires and with the
+	 * names mt8189-afe-clk.c's aud_clks[] table looks up via
+	 * devm_clk_get() -- a mismatch there is -EPROBE_DEFER forever, not an
+	 * error message. memory-region is afe_dma_mem_reserved (the 3 MiB pool
+	 * ChromeOS lays out at 0x60000000, already in this tree).
+	 */
+	afe: audio-controller@11050000 {
+		compatible = "mediatek,mt8189-afe-pcm";
+		reg = <0 0x11050000 0 0x10000>;
+		interrupts = <GIC_SPI 392 IRQ_TYPE_LEVEL_HIGH 0>;
+		memory-region = <&afe_dma_mem_reserved>;
+
+		power-domains = <&spm MT8189_POWER_DOMAIN_AUDIO>;
+		mediatek,apmixedsys = <&apmixedsys>;
+
+		clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
+			 <&topckgen CLK_TOP_AUD_ENGEN1_SEL>,
+			 <&topckgen CLK_TOP_AUD_ENGEN2_SEL>,
+			 <&topckgen CLK_TOP_AUDIO_H_SEL>,
+			 <&apmixedsys CLK_APMIXED_APLL1>,
+			 <&apmixedsys CLK_APMIXED_APLL2>,
+			 <&topckgen CLK_TOP_APLL1_D4>,
+			 <&topckgen CLK_TOP_APLL2_D4>,
+			 <&topckgen CLK_TOP_APLL12_CK_DIV_I2SIN0>,
+			 <&topckgen CLK_TOP_APLL12_CK_DIV_I2SIN1>,
+			 <&topckgen CLK_TOP_APLL12_CK_DIV_I2SOUT0>,
+			 <&topckgen CLK_TOP_APLL12_CK_DIV_I2SOUT1>,
+			 <&topckgen CLK_TOP_APLL12_CK_DIV_FMI2S>,
+			 <&topckgen CLK_TOP_APLL12_CK_DIV_TDMOUT_M>,
+			 <&topckgen CLK_TOP_APLL12_CK_DIV_TDMOUT_B>,
+			 <&topckgen CLK_TOP_AUD_1_SEL>,
+			 <&topckgen CLK_TOP_AUD_2_SEL>,
+			 <&topckgen CLK_TOP_APLL_I2SIN0_MCK_SEL>,
+			 <&topckgen CLK_TOP_APLL_I2SIN1_MCK_SEL>,
+			 <&topckgen CLK_TOP_APLL_I2SOUT0_MCK_SEL>,
+			 <&topckgen CLK_TOP_APLL_I2SOUT1_MCK_SEL>,
+			 <&topckgen CLK_TOP_APLL_FMI2S_MCK_SEL>,
+			 <&topckgen CLK_TOP_APLL_TDMOUT_MCK_SEL>,
+			 <&clk26m>,
+			 <&peri_ao CLK_PERAO_AUDIO0>,
+			 <&peri_ao CLK_PERAO_AUDIO1>,
+			 <&peri_ao CLK_PERAO_AUDIO2>;
+		clock-names = "top_aud_intbus",
+			      "top_aud_eng1",
+			      "top_aud_eng2",
+			      "top_aud_h",
+			      "apll1",
+			      "apll2",
+			      "apll1_d4",
+			      "apll2_d4",
+			      "apll12_div_i2sin0",
+			      "apll12_div_i2sin1",
+			      "apll12_div_i2sout0",
+			      "apll12_div_i2sout1",
+			      "apll12_div_fmi2s",
+			      "apll12_div_tdmout_m",
+			      "apll12_div_tdmout_b",
+			      "top_apll1",
+			      "top_apll2",
+			      "top_i2sin0",
+			      "top_i2sin1",
+			      "top_i2sout0",
+			      "top_i2sout1",
+			      "top_fmi2s",
+			      "top_dptx",
+			      "clk26m",
+			      "aud_slv_ck_peri",
+			      "aud_mst_ck_peri",
+			      "aud_intbus_ck_peri";
+
+		/*
+		 * These ten state names are looked up by SND_SOC_DAPM_PINCTRL()
+		 * in mt8189-afe-pcm.c. Getting a name wrong means the pins are
+		 * never muxed away from GPIO, which looks like "the card
+		 * registers and nothing comes out" -- so the names are copied
+		 * from the driver, not invented.
+		 */
+		pinctrl-names = "aud-gpio-i2s0-off", "aud-gpio-i2s0-on",
+				"aud-gpio-i2s1-off", "aud-gpio-i2s1-on",
+				"aud-gpio-pcm-off", "aud-gpio-pcm-on",
+				"aud-gpio-ap-dmic-off", "aud-gpio-ap-dmic-on",
+				"aud-gpio-ap-dmic1-off", "aud-gpio-ap-dmic1-on";
+		pinctrl-0 = <&aud_gpio_i2s0_off>;
+		pinctrl-1 = <&aud_gpio_i2s0_on>;
+		pinctrl-2 = <&aud_gpio_i2s1_off>;
+		pinctrl-3 = <&aud_gpio_i2s1_on>;
+		pinctrl-4 = <&aud_gpio_pcm_off>;
+		pinctrl-5 = <&aud_gpio_pcm_on>;
+		pinctrl-6 = <&aud_gpio_ap_dmic_off>;
+		pinctrl-7 = <&aud_gpio_ap_dmic_on>;
+		pinctrl-8 = <&aud_gpio_ap_dmic1_off>;
+		pinctrl-9 = <&aud_gpio_ap_dmic1_on>;
+		status = "okay";
+	};
+};
+
+/*
+ * The internal microphone. Tarkin has no separate DMIC part on the board: the
+ * mics hang off the SoC's DMIC0/DMIC1 pins, so the "codec" is dmic-codec, which
+ * is a virtual one. AP_DMIC_BE captures from DMIC0 (GPIOs 119/120). ChromeOS's
+ * Tarkin tree keeps AP_DMIC_CH34_BE (DMIC1, GPIOs 122/123) as well, and
+ * quigon does the same, so it is declared here -- unused links cost nothing and
+ * leaving it out would silently remove the second mic pair from every profile.
+ */
+/ {
+	dmic_codec: dmic-codec {
+		compatible = "dmic-codec";
+		num-channels = <2>;
+		/* dmic-codec has no DT binding of its own; these are its platform
+		 * defaults made explicit. 100 ms is the part's wake-up spec. */
+		wakeup-delay-ms = <100>;
+		#sound-dai-cells = <0>;
+	};
+
+	sound: sound {
+		compatible = "mediatek,mt8189-rt5650";
+		model = "mt8189_rt5650";
+		mediatek,platform = <&afe>;
+
+		/*
+		 * REQUIRED, and not cosmetic. mtk-soundcard-driver.c sets
+		 * needs_legacy_probe = !of_property_present(node,"audio-routing");
+		 * the legacy path ignores the dai-link nodes entirely and wires
+		 * every back end to the dummy codec -- a card that registers and
+		 * has no codec on any link. With audio-routing present, the
+		 * dai-link-* children are parsed and the rt5650 is attached.
+		 *
+		 * The three pairs are the card-level connections. "Headphone
+		 * Jack" and "Headset Mic" are DAPM widgets the machine driver
+		 * itself adds (mt8189_nau8825_card_widgets + the headset init in
+		 * mt8189_nau8825.c); HPOL/HPOR and IN1P are rt5645 widgets.
+		 */
+		audio-routing =
+			"Headphone Jack", "HPOL",
+			"Headphone Jack", "HPOR",
+			"IN1P", "Headset Mic";
+
+		/*
+		 * Tarkin uses exactly two back ends -- ChromeOS's profile for
+		 * this board deletes dai-link-2 and keeps these. The speaker
+		 * path is the RT5650's own class-D stage on I2SOUT0 (there is no
+		 * external amp on Tarkin, unlike the obiwan sibling with its
+		 * RT1019P), so one codec serves both headphones and speakers and
+		 * the UCM "Speaker" device switches SPOL/SPOR on the codec.
+		 */
+		dai-link-0 {
+			link-name = "I2SOUT0_BE";
+			dai-format = "i2s";
+			mediatek,clk-provider = "cpu";
+
+			codec {
+				sound-dai = <&rt5650>;
+			};
+		};
+
+		dai-link-1 {
+			link-name = "I2SIN0_BE";
+			dai-format = "i2s";
+			mediatek,clk-provider = "cpu";
+
+			codec {
+				sound-dai = <&rt5650>;
+			};
+		};
+	};
+};
+
+&pio {
+	/* I2SIN0 DI + I2SOUT0 MCK/BCK/LRCK/DO -- the headset codec's I2S bus */
+	aud_gpio_i2s0_off: aud-gpio-i2s0-off-pins {
+		pins-i2s {
+			pinmux = <PINMUX_GPIO106__FUNC_GPIO106>,
+				 <PINMUX_GPIO107__FUNC_GPIO107>,
+				 <PINMUX_GPIO108__FUNC_GPIO108>,
+				 <PINMUX_GPIO109__FUNC_GPIO109>,
+				 <PINMUX_GPIO110__FUNC_GPIO110>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_gpio_i2s0_on: aud-gpio-i2s0-on-pins {
+		pins-i2s {
+			pinmux = <PINMUX_GPIO106__FUNC_I2SIN0_DI>,
+				 <PINMUX_GPIO107__FUNC_I2SOUT0_MCK>,
+				 <PINMUX_GPIO108__FUNC_I2SOUT0_BCK>,
+				 <PINMUX_GPIO109__FUNC_I2SOUT0_LRCK>,
+				 <PINMUX_GPIO110__FUNC_I2SOUT0_DO>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	/* I2SIN1 DI + I2SOUT1 -- declared for completeness; Tarkin has no second
+	 * codec or amp on this bus, and no dai-link uses it. The AFE looks the
+	 * state up by name, so it must exist even when nothing selects it. */
+	aud_gpio_i2s1_off: aud-gpio-i2s1-off-pins {
+		pins-i2s {
+			pinmux = <PINMUX_GPIO130__FUNC_GPIO130>,
+				 <PINMUX_GPIO111__FUNC_GPIO111>,
+				 <PINMUX_GPIO112__FUNC_GPIO112>,
+				 <PINMUX_GPIO113__FUNC_GPIO113>,
+				 <PINMUX_GPIO114__FUNC_GPIO114>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_gpio_i2s1_on: aud-gpio-i2s1-on-pins {
+		pins-i2s {
+			pinmux = <PINMUX_GPIO130__FUNC_I2SIN1_DI>,
+				 <PINMUX_GPIO111__FUNC_I2SOUT1_MCK>,
+				 <PINMUX_GPIO112__FUNC_I2SOUT1_BCK>,
+				 <PINMUX_GPIO113__FUNC_I2SOUT1_LRCK>,
+				 <PINMUX_GPIO114__FUNC_I2SOUT1_DO>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	/* PCM0 -- HDMI audio, on the HDMI bridge. No dai-link yet: Tarkin's HDMI
+	 * path is phase 24 work and this project does not claim it. */
+	aud_gpio_pcm_off: aud-gpio-pcm-off-pins {
+		pins-pcm {
+			pinmux = <PINMUX_GPIO115__FUNC_GPIO115>,
+				 <PINMUX_GPIO116__FUNC_GPIO116>,
+				 <PINMUX_GPIO118__FUNC_GPIO118>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_gpio_pcm_on: aud-gpio-pcm-on-pins {
+		pins-pcm {
+			pinmux = <PINMUX_GPIO115__FUNC_PCM0_CLK>,
+				 <PINMUX_GPIO116__FUNC_PCM0_SYNC>,
+				 <PINMUX_GPIO118__FUNC_PCM0_DO>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	/* DMIC0 (internal mic, first pair) */
+	aud_gpio_ap_dmic_off: aud-gpio-ap-dmic-off-pins {
+		pins-dmic {
+			pinmux = <PINMUX_GPIO119__FUNC_GPIO119>,
+				 <PINMUX_GPIO120__FUNC_GPIO120>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_gpio_ap_dmic_on: aud-gpio-ap-dmic-on-pins {
+		pins-dmic {
+			pinmux = <PINMUX_GPIO119__FUNC_DMIC0_CLK>,
+				 <PINMUX_GPIO120__FUNC_DMIC0_DAT0>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	/* DMIC1 (internal mic, second pair) */
+	aud_gpio_ap_dmic1_off: aud-gpio-ap-dmic1-off-pins {
+		pins-dmic {
+			pinmux = <PINMUX_GPIO122__FUNC_GPIO122>,
+				 <PINMUX_GPIO123__FUNC_GPIO123>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_gpio_ap_dmic1_on: aud-gpio-ap-dmic1-on-pins {
+		pins-dmic {
+			pinmux = <PINMUX_GPIO122__FUNC_DMIC1_CLK>,
+				 <PINMUX_GPIO123__FUNC_DMIC1_DAT0>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+};
+
+/*
+ * ChromeOS keeps the PMIC's 1.8 V audio LDO on unconditionally for this board.
+ * The codec's AVDD/CPVDD hang off it, and a regulator that is off when the
+ * codec probes gives a card that registers and produces nothing.
+ */
+&mt6359_vaud18_ldo_reg {
+	regulator-always-on;
+};

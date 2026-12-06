@@ -1,0 +1,85 @@
+#!/bin/sh
+# tarkin-touchpad - make the CM1406 trackpad work properly on a generic userspace.
+#
+# The trackpad is an Elan I2C-HID device (04F3:31C6). On this kernel hid-generic
+# usually claims it before hid-multitouch is loaded, and the result is an
+# absolute pointer with no two-finger scrolling and no click-drag. This script
+# binds it to hid-multitouch, and supports `--status` for diagnosis.
+#
+# Usage: tarkin-touchpad [--status|--bind]
+#   (no option)  bind at boot, print what changed
+#   --status     print the current state only, change nothing
+set -u
+
+VID_PID="04F3:31C6"
+MT_DRV=/sys/bus/hid/drivers/hid-multitouch
+GEN_DRV=/sys/bus/hid/drivers/hid-generic
+
+usage() {
+	echo "Usage: tarkin-touchpad [--status|--bind]" >&2
+	exit 2
+}
+
+status() {
+	found=0
+	for h in /sys/bus/hid/devices/*; do
+		[ -e "$h" ] || continue
+		id="$(basename "$h")"
+		case "$id" in
+			*"$VID_PID"*) ;;
+			*) continue ;;
+		esac
+		found=1
+		drv=""
+		[ -e "$h/driver" ] && drv="$(basename "$(readlink -f "$h/driver")")"
+		echo "touchpad: $id -> ${drv:-no driver}"
+	done
+	[ "$found" = 1 ] || echo "touchpad: no $VID_PID HID device (is this the CM1406?)"
+	return 0
+}
+
+bind() {
+	# Both modules must be present, in this order: i2c-hid first.
+	modprobe i2c-hid 2>/dev/null || true
+	modprobe hid-multitouch 2>/dev/null || true
+
+	if [ ! -d "$MT_DRV" ]; then
+		echo "touchpad: hid-multitouch is not available in this kernel; leaving the trackpad as it is."
+		return 0
+	fi
+
+	changed=0
+	for h in /sys/bus/hid/devices/*"$VID_PID"*; do
+		[ -e "$h" ] || continue
+		id="$(basename "$h")"
+		drv=""
+		[ -e "$h/driver" ] && drv="$(basename "$(readlink -f "$h/driver")")"
+		if [ "$drv" = hid-multitouch ]; then
+			continue
+		fi
+		[ -n "$drv" ] && printf '%s' "$id" > "$h/driver/unbind" 2>/dev/null || true
+		if printf '%s' "$id" > "$MT_DRV/bind" 2>/dev/null; then
+			echo "touchpad: $id rebound from ${drv:-nothing} to hid-multitouch"
+			changed=1
+		else
+			echo "touchpad: hid-multitouch refused $id; restoring ${drv:-no driver}." >&2
+			if [ "$drv" = hid-generic ] && [ -d "$GEN_DRV" ]; then
+				printf '%s' "$id" > "$GEN_DRV/bind" 2>/dev/null || true
+			fi
+		fi
+	done
+	[ "$changed" = 1 ] || echo "touchpad: already handled by hid-multitouch (or not present)."
+
+	# libinput reads its overrides from /etc/libinput/local-overrides.quirks,
+	# shipped by this repository (AttrPressureRange for this panel).
+	[ -f /etc/libinput/local-overrides.quirks ] \
+		|| echo "touchpad: warning: /etc/libinput/local-overrides.quirks is missing (click-drag may be unreliable)."
+	return 0
+}
+
+case "${1:-}" in
+	"")      bind ;;
+	--bind)  bind ;;
+	--status) status ;;
+	*)       usage ;;
+esac

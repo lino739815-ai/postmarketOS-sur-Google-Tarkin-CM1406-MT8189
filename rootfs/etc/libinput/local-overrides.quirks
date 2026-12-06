@@ -1,0 +1,7 @@
+# CM1406 trackpad (Elan 04F3:31C6): the pressure reported by the firmware is
+# below libinput's default range, so pressing to drag is unreliable.
+# Values come from the reference project's on-device measurements.
+[Touchpad pressure CM1406]
+MatchUdevType=touchpad
+MatchName=*04F3:31C6*
+AttrPressureRange=15:10

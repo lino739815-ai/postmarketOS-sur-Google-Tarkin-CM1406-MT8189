@@ -1,0 +1,66 @@
+#!/sbin/openrc-run
+# Optional PipeWire layer for the console session.
+#
+# The reference project runs PipeWire as a systemd *user* unit
+# (rootfs/etc/systemd/user/tarkin-audio.service). OpenRC has no user services,
+# so this script starts the same daemons for the desktop user on the seat with
+# the upstream "dsec" (desktop-session) stack, which is how PipeWire is meant to
+# run outside a systemd session manager.
+#
+# Nothing here is mandatory: without the pipewire package the service exits 0
+# and the session keeps using plain ALSA through tarkin-audio.
+description="Tarkin PipeWire (console session)"
+pidfile="/run/tarkin-audio-tools.pid"
+respawn_delay=5
+
+PIPEWIRE_STACK="${TARKIN_PIPEWIRE_STACK:-dsec}"
+UNAME="@TARKIN_USER@"
+RUNTIME_DIR=""
+
+depend() {
+	use seatd
+	after tarkin-audio
+	before tarkin-session tarkin-console
+}
+
+runtime_dir() {
+	local uid
+	uid="$(id -u "$UNAME" 2>/dev/null)" || return 1
+	RUNTIME_DIR="/run/user/$uid"
+	if [ ! -d "$RUNTIME_DIR" ]; then
+		mkdir -p "$RUNTIME_DIR" && chown "$UNAME:$UNAME" "$RUNTIME_DIR" && chmod 700 "$RUNTIME_DIR"
+	fi
+	[ -d "$RUNTIME_DIR" ]
+}
+
+start() {
+	if [ ! -x /usr/bin/pipewire ]; then
+		einfo "pipewire is not installed; sound uses plain ALSA"
+		return 0
+	fi
+	if ! runtime_dir; then
+		einfo "user $UNAME does not exist; PipeWire not started"
+		return 0
+	fi
+	local conf=/usr/share/pipewire/pipewire.conf
+	[ -r "$conf" ] || conf=/usr/share/pipewire/pipewire.conf.avail
+	[ -r "$conf" ] || { eend 1 "no pipewire.conf found"; return 1; }
+	ebegin "Starting PipeWire for $UNAME (stack: $PIPEWIRE_STACK)"
+	start-stop-daemon --start --background --make-pidfile --pidfile "$pidfile" \
+		--user "$UNAME" \
+		--env XDG_RUNTIME_DIR="$RUNTIME_DIR" \
+		--env PIPEWIRE_RUNTIME_DIR="$RUNTIME_DIR" \
+		--env PIPEWIRE_CORE="pipewire-0" \
+		--exec /usr/bin/pipewire -- -c "$conf"
+	eend $? "PipeWire failed to start (run it by hand as $UNAME to see why)"
+}
+
+stop() {
+	if [ ! -f "$pidfile" ]; then
+		return 0
+	fi
+	ebegin "Stopping PipeWire"
+	start-stop-daemon --stop --pidfile "$pidfile" --retry 5 >/dev/null 2>&1
+	eend 0
+	rm -f "$pidfile"
+}

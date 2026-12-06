@@ -1,0 +1,47 @@
+# BASE-EVIDENCE.txt - what tree were quigon's local patches cut from?
+#
+# Method: every git patch records, in its "index <pre>..<post>" line, the blob
+# hash of the file *before* the change. If that hash is the hash of the file in a
+# given tree, the patch was written against (or applies cleanly to) that tree.
+#
+# The right-hand column is the blob hash of the same file in
+# torvalds/linux master, fetched from the GitHub contents API on 2026-11-29 and
+# hashed locally with "git hash-object --stdin" from the raw bytes.
+#
+# Read the result like this:
+#   match  -> this file is unchanged between the patch's base and master today;
+#             the patch was written against master (or something very close).
+#   differ -> the file changed after the patch was written, OR the patch was
+#             written against a tree that already carries a not-yet-merged
+#             series for that file. The evidence for which one it is, is in the
+#             neighbouring column: the files that differ are exactly the files
+#             the MT8189 series (clocks, display, smi) modify.
+#
+# Format: path <TAB> patch <TAB> pre-image <TAB> master blob <TAB> verdict
+#
+# This file is data, not prose: kernel/mainline/lib-patchcheck.py --base reads
+# it, and tests/test-kernel-mainline.sh fails if a line becomes inconsistent with
+# the patches themselves (a patch rehashed without updating the evidence).
+drivers/clk/mediatek/Kconfig	mainline-mt8189-gpu.patch	244251ae1	ba1ca9c90	differ
+drivers/clk/mediatek/Kconfig	mainline-mt8189-display.patch	87e622270	ba1ca9c90	differ
+drivers/clk/mediatek/Makefile	mainline-mt8189-gpu.patch	a0bba466b	892a54eeb	differ
+drivers/clk/mediatek/Makefile	mainline-mt8189-display.patch	a0631a178	892a54eeb	differ
+drivers/gpu/drm/panfrost/panfrost_drv.c	mainline-mt8189-gpu.patch	70c05210e	eeda11303	differ
+drivers/gpu/drm/panfrost/panfrost_device.c	mainline-panfrost-mt8189-suspend.patch	485349faf	40eda3612	differ
+drivers/gpu/drm/panfrost/panfrost_device.h	mainline-panfrost-mt8189-suspend.patch	1fe1554f2	40eda3612	differ
+drivers/gpu/drm/mediatek/mtk_crtc.c	mainline-mt8189-display.patch	2920f3198	1941222a9	differ
+drivers/gpu/drm/mediatek/mtk_crtc.c	mainline-mtk-crtc-route-priv.patch	4ae389bfd	1941222a9	differ
+drivers/gpu/drm/mediatek/mtk_dp.c	mainline-mt8189-display.patch	f656b85b8	974c4fff6	differ
+drivers/gpu/drm/mediatek/mtk_disp_ovl.c	mainline-mt8189-display.patch	97a899e4b	5445870716	differ
+drivers/gpu/drm/mediatek/mtk_disp_rdma.c	mainline-mt8189-display.patch	c9d41d75e	c9d41d75e	match
+drivers/pci/controller/pcie-mediatek-gen3.c	mainline-mt8189-suspend.patch	e2fb6e372	e2fb6e372	match
+drivers/memory/mtk-smi.c	mainline-mt8189-smi-bus-sel.patch	8c4606cbd	66bc2289f	differ
+drivers/watchdog/mtk_wdt.c	mainline-mtk-wdt-arm-at-boot.patch	1630ab65d	f8602d61a	differ
+drivers/watchdog/mtk_wdt.c	mainline-mtk-wdt-stop-in-sleep.patch	3b5b0d281	f8602d61a	differ
+drivers/pmdomain/mediatek/mt8189-pm-domains.h	mainline-mt8189-suspend.patch	c28b9460c	c28b9460c	match
+include/dt-bindings/clock/mediatek,mt8189-clk.h	mainline-mt8189-gpu.patch	ca433f969	ABSENT	differ
+drivers/clk/mediatek/clk-mt8189-topckgen.c	mainline-mt8189-gpu-ref-mux-mainpll.patch	6ed766111	ABSENT	differ
+drivers/clk/mediatek/clk-mt8189-mfg.c	mainline-mt8189-gpu.patch	000000000	ABSENT	absent
+arch/arm64/boot/dts/mediatek/mt8189-quigon-all.dts	mainline-mt8189-suspend.patch	e5b6c1861	ABSENT	differ
+drivers/gpu/drm/mediatek/mtk_disp_rdma.c	mainline-mt8189-rdma-golden.patch	593d9d144	592a6b8e1	differ
+drivers/pci/controller/pcie-mediatek-gen3.c	mainline-pcie-gen3-chromeos-init.patch	ec3d3d1d0	e2fb6e372	differ

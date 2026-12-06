@@ -1,0 +1,23 @@
+# /etc/conf.d/tarkin-zram — zRAM device parameters for the CM1406 (MT8189).
+#
+# zRAM creates a compressed block device in RAM. With 8 GB LPDDR5X and a flash
+# rootfs, swapping to compressed RAM is faster than swapping to flash and saves
+# flash write cycles.
+#
+# zstd is the compression algorithm: on Cortex-A78/A55 it decompresses fast
+# enough not to become the bottleneck, and its ratio beats lz4 on memory pages.
+# lz4 is the fallback if zstd is not available in the running kernel.
+
+# Comma-separated list of zram devices to create.
+zram_devices="zram0"
+
+# Size per device (zramctl --size accepts suffixes like M/G).
+zram_size="2048M"
+
+# Compression algorithm per device, matched positionally to zram_devices.
+# zstd preferred; lz4 fallback.
+zram_comp_algorithm="zstd"
+
+# Swap priority per device, matched positionally to zram_devices.
+# Higher priority = used first. 100 beats any on-disk swap.
+zram_priority="100"

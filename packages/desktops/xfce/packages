@@ -1,0 +1,35 @@
+# XFCE desktop package set for the ASUS CM1406 (google-tarkin, MT8189).
+# Sourced by packages/manifest.sh and by scripts/install-session.sh.
+# Every name below was checked against the Alpine aports tree: all exist in
+# community with arch="all !armhf", so aarch64 builds are published.
+#
+# XFCE renders through X11. It does not need EGL to start, which makes it the
+# desktop with the best chance on the ChromeOS kernel (no DRM render node).
+# That is "can start", not "works": lightdm's greeter was never verified here
+# (docs/SESSIONS.md).
+
+# Core XFCE
+xfce4
+xfce4-session
+xfce4-panel
+xfce4-settings
+xfce4-terminal
+thunar
+thunar-volman
+xfce4-power-manager
+xfce4-notifyd
+
+# Display manager and greeter
+lightdm
+lightdm-gtk-greeter
+
+# X11 input and drivers
+xorg-server
+xf86-input-libinput
+font-noto
+
+# Session and policy support
+elogind
+polkit
+
+# End of list.

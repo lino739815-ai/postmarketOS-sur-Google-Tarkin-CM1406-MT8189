@@ -1,0 +1,467 @@
+#!/bin/bash
+# tarkin-collect-report - rassembler les informations système et journaux pour un rapport de validation Phase 30.
+#
+#   sudo bash scripts/diagnostics/tarkin-collect-report --out DIR
+#   sudo bash scripts/diagnostics/tarkin-collect-report            # écrit dans /var/tmp/tarkin-reports
+#
+# Ce script est en lecture seule : il ne modifie aucune configuration, ne
+# charge aucun module, n'écrit sur aucun périphérique de bloc. Il ne produit
+# que des fichiers de rapport dans le répertoire de sortie indiqué.
+#
+# Chaque contrôle enregistre : résultat (opérationnel / partiellement
+# opérationnel / non fonctionnel / non testé), commande exécutée, sortie brute,
+# erreurs, et éléments restant à corriger.
+#
+# Aucun résultat matériel n'est inventé : si une commande n'a pas été observée
+# sur le CM1406, son statut est « non testé », jamais « opérationnel ».
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$HERE/../.." && pwd)"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+OUT_DIR=""
+
+die()  { printf '[-] %s\n' "$*" >&2; exit 1; }
+say()  { printf '%s\n' "$*"; }
+warn() { printf '[!] %s\n' "$*" >&2; }
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --out)  OUT_DIR="${2:?--out needs a directory}"; shift 2 ;;
+    -h|--help)
+      sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0 ;;
+    *)      die "unknown option: $1" ;;
+  esac
+done
+
+[[ -n "$OUT_DIR" ]] || OUT_DIR="/var/tmp/tarkin-reports"
+mkdir -p "$OUT_DIR" || die "cannot create output directory $OUT_DIR"
+
+TXT="$OUT_DIR/tarkin-report-$STAMP.txt"
+JSONL="$OUT_DIR/tarkin-report-$STAMP.jsonl"
+
+: > "$TXT"
+: > "$JSONL"
+
+# --- helpers -----------------------------------------------------------------
+
+# put <label> <status> <detail>
+# status: operational | partially | non-functional | not-tested
+put() {
+  local label="$1" status="$2" detail="${3:-}"
+  printf '%-28s [%s] %s\n' "$label" "$status" "$detail" | tee -a "$TXT"
+  printf '{"label":%q,"status":%q,"detail":%q}\n' "$label" "$status" "$detail" >> "$JSONL"
+}
+
+# run <label> <cmd...> : run a command, capture output, record as evidence
+run() {
+  local label="$1"; shift
+  local out rc=0
+  out="$("$@" 2>&1)" || rc=$?
+  echo "===== $label =====" | tee -a "$TXT"
+  if [[ -n "$out" ]]; then
+    printf '%s\n' "$out" | tee -a "$TXT"
+  else
+    echo '(no output)' | tee -a "$TXT"
+  fi
+  if (( rc != 0 )); then
+    echo "(exit code: $rc)" | tee -a "$TXT"
+  fi
+  echo | tee -a "$TXT"
+  return $rc
+}
+
+# section <title>
+section() {
+  echo | tee -a "$TXT"
+  echo "================ $1 ================" | tee -a "$TXT"
+  echo | tee -a "$TXT"
+}
+
+# is_tarkin : 0 if this board is google,tarkin
+is_tarkin() {
+  [[ -r /proc/device-tree/compatible ]] && \
+    tr '\0' ' ' < /proc/device-tree/compatible | grep -q google,tarkin
+}
+
+# --- header ------------------------------------------------------------------
+
+section "Rapport de validation Phase 30 — ASUS CM1406 (Google Tarkin)"
+{
+  echo "date        : $STAMP"
+  echo "repository  : $REPO_ROOT"
+  echo "commit      : $(cd "$REPO_ROOT" && git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  echo "board       : $(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo unknown)"
+  echo "compatible  : $(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null || echo unknown)"
+  echo "kernel      : $(uname -r)"
+  echo "firmware    : $(crossystem fwid 2>/dev/null || crossystem ro_fwid 2>/dev/null || echo unknown)"
+  echo "uptime      : $(uptime 2>/dev/null || echo unknown)"
+  echo "run as      : $(id -un) (euid=$EUID)"
+} | tee -a "$TXT"
+
+if ! is_tarkin; then
+  warn "This machine is not a google,tarkin board. Hardware results below cannot be interpreted as CM1406 results."
+  echo | tee -a "$TXT"
+fi
+
+put "tarkin-collect-report" "operational" "script started at $STAMP"
+
+# --- Boot validation ---------------------------------------------------------
+
+section "Boot validation (depuis la clé USB)"
+
+put "stock ChromeOS kernel recovered" "not-tested" \
+    "observed only if /usr/local/libexec/tarkin/emmc/kernel.bin exists and matches the running kernel"
+
+if [[ -s /usr/local/libexec/tarkin/emmc/kernel.bin ]]; then
+  run "kernel recovery copy present" ls -l /usr/local/libexec/tarkin/emmc/kernel.bin
+  run "kernel recovery copy sha256" sha256sum /usr/local/libexec/tarkin/emmc/kernel.bin
+else
+  put "kernel recovery copy" "not-tested" "no copy at /usr/local/libexec/tarkin/emmc/kernel.bin"
+fi
+
+put "FIT verified" "not-tested" \
+    "run: python3 /usr/local/lib/tarkin/vboot/vboot_kernel.py verify <kernel partition>"
+
+if command -v cgpt >/dev/null 2>&1; then
+  run "GPT layout (cgpt)" cgpt show "$(findmnt -no SOURCE / | sed 's/[0-9]*$//')" 2>/dev/null || true
+elif command -v sgdisk >/dev/null 2>&1; then
+  run "GPT layout (sgdisk)" sgdisk -p "$(findmnt -no SOURCE / | sed 's/[0-9]*$//')" 2>/dev/null || true
+else
+  put "GPT inspection" "not-tested" "neither cgpt nor sgdisk available"
+fi
+
+put "root partition p2 mounted" "not-tested" \
+    "check: findmnt -no SOURCE,FSTYPE,OPTIONS /"
+
+if [[ -f /etc/tarkin/version ]]; then
+  put "stick version" "operational" "$(cat /etc/tarkin/version)"
+else
+  put "stick version" "non-functional" "/etc/tarkin/version absent"
+fi
+
+if [[ -f /etc/tarkin/install-target ]]; then
+  put "install target" "operational" "$(cat /etc/tarkin/install-target)"
+else
+  put "install target" "non-functional" "/etc/tarkin/install-target absent"
+fi
+
+put "kernel release matches" "not-tested" \
+    "check: cat /etc/tarkin/kernel-release vs uname -r"
+
+put "reached login screen / console" "not-tested" \
+    "observed only by a person at the keyboard"
+
+# --- Hardware validation -----------------------------------------------------
+
+section "Hardware validation"
+
+# --- Display / eDP / backlight ---
+section "Display / eDP / backlight"
+
+dri_cards="$(ls /sys/class/drm/card[0-9] 2>/dev/null || true)"
+if [[ -n "$dri_cards" ]]; then
+  run "DRM cards" ls -l /sys/class/drm/card[0-9]
+  edp_modes="$(cat /sys/class/drm/card*/card*-eDP-1/modes 2>/dev/null | head -5 || true)"
+  if [[ -n "$edp_modes" ]]; then
+    put "eDP connector" "detected" "$edp_modes"
+  else
+    put "eDP connector" "non-functional" "no eDP-1 modes found under /sys/class/drm"
+  fi
+  edp_status="$(cat /sys/class/drm/card*/card*-eDP-1/status 2>/dev/null || true)"
+  [[ -n "$edp_status" ]] && put "eDP status" "detected" "$edp_status" || put "eDP status" "not-tested" "no status file"
+else
+  put "DRM card" "non-functional" "no /sys/class/drm/card* — no GPU driver bound"
+fi
+
+bl_dirs="$(ls -d /sys/class/backlight/* 2>/dev/null || true)"
+if [[ -n "$bl_dirs" ]]; then
+  run "backlight directories" ls -l "$bl_dirs"
+  for b in $bl_dirs; do
+    cur="$(cat "$b/brightness" 2>/dev/null || echo ?)"
+    max="$(cat "$b/max_brightness" 2>/dev/null || echo ?)"
+    put "backlight $(basename "$b")" "detected" "brightness=$cur max=$max"
+  done
+else
+  put "backlight" "non-functional" "no /sys/class/backlight/*"
+fi
+
+# --- Keyboard / touchpad ---
+section "Keyboard / touchpad / input"
+
+run "input devices" cat /sys/class/input/input*/name 2>/dev/null || true
+
+kbd_found=0
+grep -qi 'cros_ec\|AT Translated\|google' /sys/class/input/input*/name 2>/dev/null && kbd_found=1
+if [[ "$kbd_found" == 1 ]]; then
+  put "keyboard (cros EC)" "detected" "cros EC or AT keyboard input found"
+else
+  put "keyboard" "not-tested" "no cros EC / AT keyboard name found"
+fi
+
+tp_found=0
+grep -qi 'elan\|touchpad\|multitouch\|goodix' /sys/class/input/input*/name 2>/dev/null && tp_found=1
+if [[ "$tp_found" == 1 ]]; then
+  put "touchpad" "detected" "Elan / multitouch / goodix input found"
+else
+  put "touchpad" "not-tested" "no touchpad name found"
+fi
+
+for m in hid_multitouch i2c_hid; do
+  if lsmod | grep -q "^$m "; then
+    put "module $m" "loaded" "present in lsmod"
+  elif [[ -d /sys/module/$m ]]; then
+    put "module $m" "built-in" "present in /sys/module"
+  else
+    put "module $m" "not-tested" "not in lsmod or /sys/module"
+  fi
+done
+
+# --- Wi-Fi MT7925 ---
+section "Wi-Fi (MT7925)"
+
+wlan_found=0
+for l in /sys/class/net/*; do
+  [[ -e "$l" ]] || continue
+  n="${l##*/}"
+  [[ "$n" == lo ]] && continue
+  wlan_found=1
+  drv="$(readlink -f "$l/device/driver" 2>/dev/null | sed 's|.*/||' || echo unknown)"
+  mac="$(cat "$l/address" 2>/dev/null || echo unknown)"
+  put "interface $n" "detected" "driver=$drv mac=$mac"
+done
+[[ "$wlan_found" == 1 ]] || put "network interfaces" "non-functional" "no non-loopback interfaces"
+
+for f in WIFI_MT7925_PATCH_MCU_1_1_hdr.bin WIFI_RAM_CODE_MT7925_1_1.bin BT_RAM_CODE_MT7925_1_1_hdr.bin; do
+  if [[ -s "/lib/firmware/updates/mediatek/mt7925/$f" || -s "/lib/firmware/mediatek/mt7925/$f" ]]; then
+    put "firmware $f" "present" "found in /lib/firmware[/updates]/mediatek/mt7925"
+  else
+    put "firmware $f" "missing" "not in /lib/firmware[/updates]/mediatek/mt7925"
+  fi
+done
+
+if lsmod | grep -q '^mt7925e '; then
+  put "driver mt7925e" "loaded" "present in lsmod"
+elif [[ -d /sys/module/mt7925e ]]; then
+  put "driver mt7925e" "built-in" "present in /sys/module"
+else
+  put "driver mt7925e" "not-tested" "not loaded"
+fi
+
+run "network addresses" ip -brief addr 2>/dev/null || true
+
+# --- Bluetooth ---
+section "Bluetooth"
+
+if [[ -d /sys/class/bluetooth ]]; then
+  put "bluetooth controller" "detected" "$(ls /sys/class/bluetooth | tr '\n' ' ')"
+else
+  put "bluetooth controller" "not-tested" "no /sys/class/bluetooth"
+fi
+
+if command -v rfkill >/dev/null 2>&1; then
+  run "rfkill bluetooth" rfkill list bluetooth
+else
+  put "rfkill" "not-tested" "rfkill not installed"
+fi
+
+if lsmod | grep -q '^bluetooth '; then
+  put "bluetooth module" "loaded" "present in lsmod"
+elif [[ -d /sys/module/bluetooth ]]; then
+  put "bluetooth module" "built-in" "present in /sys/module"
+else
+  put "bluetooth module" "not-tested" "not loaded"
+fi
+
+# --- Audio RT5650 ---
+section "Audio (RT5650)"
+
+run "alsa cards" cat /proc/asound/cards 2>/dev/null || true
+
+if grep -q mt8189 /proc/asound/cards 2>/dev/null; then
+  put "audio card" "detected" "mt8189 card in /proc/asound/cards"
+else
+  put "audio card" "not-tested" "no mt8189 card"
+fi
+
+for m in snd_soc_rt5650 mt8189; do
+  if lsmod | grep -q "^$m "; then
+    put "module $m" "loaded" "present in lsmod"
+  elif [[ -d /sys/module/$m ]]; then
+    put "module $m" "built-in" "present in /sys/module"
+  else
+    put "module $m" "not-tested" "not loaded"
+  fi
+done
+
+if command -v alsaucm >/dev/null 2>&1; then
+  run "UCM verbs" alsaucm -c mt8189_rt5650 list _verbs 2>&1 || true
+  if alsaucm -c mt8189_rt5650 list _verbs 2>/dev/null | grep -q HiFi; then
+    put "UCM HiFi verb" "loaded" "HiFi verb listed"
+  else
+    put "UCM HiFi verb" "not-tested" "HiFi verb not listed"
+  fi
+else
+  put "alsaucm" "not-tested" "alsaucm not installed"
+fi
+
+# --- Battery / power ---
+section "Battery / power"
+
+ps_dirs="$(ls -d /sys/class/power_supply/* 2>/dev/null || true)"
+if [[ -n "$ps_dirs" ]]; then
+  run "power supplies" ls -l "$ps_dirs"
+  for p in $ps_dirs; do
+    ptype="$(cat "$p/type" 2>/dev/null || echo unknown)"
+    pstatus="$(cat "$p/status" 2>/dev/null || echo unknown)"
+    pcap="$(cat "$p/capacity" 2>/dev/null || echo unknown)"
+    put "power supply $(basename "$p")" "detected" "type=$ptype status=$status capacity=$pcap%"
+  done
+else
+  put "power supplies" "not-tested" "no /sys/class/power_supply/*"
+fi
+
+if command -v upower >/dev/null 2>&1; then
+  run "upower -d" upower -d 2>&1 || true
+else
+  put "upower" "not-tested" "upower not installed"
+fi
+
+# --- GPU Mali-G57 / Panfrost ---
+section "GPU (Mali-G57 / Panfrost)"
+
+render_nodes="$(ls /dev/dri/renderD* 2>/dev/null || true)"
+if [[ -n "$render_nodes" ]]; then
+  put "DRM render node" "detected" "$render_nodes"
+else
+  put "DRM render node" "absent" "no /dev/dri/renderD* — software rendering only on this kernel"
+fi
+
+if lsmod | grep -q '^panfrost '; then
+  put "panfrost module" "loaded" "present in lsmod"
+elif [[ -d /sys/module/panfrost ]]; then
+  put "panfrost module" "built-in" "present in /sys/module"
+else
+  put "panfrost module" "not-tested" "not loaded"
+fi
+
+if command -v tarkin-gpu-report >/dev/null 2>&1; then
+  run "tarkin-gpu-report" tarkin-gpu-report 2>&1 || true
+else
+  put "tarkin-gpu-report" "not-tested" "tool not installed"
+fi
+
+# --- Video decode ---
+section "Video decoding (MT8189 stateless V4L2 decoder)"
+
+video_nodes="$(ls /dev/video* 2>/dev/null || true)"
+if [[ -n "$video_nodes" ]]; then
+  run "video4linux devices" ls -l /dev/video*
+  for d in /sys/class/video4linux/*; do
+    [[ -e "$d" ]] || continue
+    put "v4l2 $(basename "$d")" "detected" "$(cat "$d/name" 2>/dev/null || echo unknown)"
+  done
+else
+  put "video4linux devices" "absent" "no /dev/video* — decoder node not present"
+fi
+
+scp_state="$(cat /sys/class/remoteproc/*/state 2>/dev/null || true)"
+if [[ -n "$scp_state" ]]; then
+  put "SCP co-processor" "state=$scp_state" "$scp_state"
+else
+  put "SCP co-processor" "not-tested" "no /sys/class/remoteproc/*/state"
+fi
+
+run "dmesg video/scp" dmesg 2>/dev/null | grep -i -e scp -e vcodec -e remoteproc | tail -20 || true
+
+# --- zRAM ---
+section "zRAM (optional)"
+
+zram_devs="$(ls /dev/zram* 2>/dev/null || true)"
+if [[ -n "$zram_devs" ]]; then
+  put "zram devices" "detected" "$zram_devs"
+else
+  put "zram devices" "absent" "no /dev/zram* — zRAM optional, not mandatory"
+fi
+
+if lsmod | grep -q '^zram '; then
+  put "zram module" "loaded" "present in lsmod"
+elif [[ -d /sys/module/zram ]]; then
+  put "zram module" "built-in" "present in /sys/module"
+else
+  put "zram module" "not-tested" "not loaded — system works without zRAM"
+fi
+
+# --- Thermal / CPUfreq ---
+section "Thermal / CPUfreq"
+
+thermal_zones="$(ls -d /sys/class/thermal/thermal* 2>/dev/null || true)"
+if [[ -n "$thermal_zones" ]]; then
+  run "thermal zones" ls -l "$thermal_zones"
+  for t in /sys/class/thermal/thermal*/type; do
+    [[ -e "$t" ]] || continue
+    echo "  $(basename "$(dirname "$t")") : $(cat "$t")" | tee -a "$TXT"
+  done
+  for t in /sys/class/thermal/thermal*/temp; do
+    [[ -e "$t" ]] || continue
+    echo "  $(basename "$(dirname "$t")") temp : $(( $(cat "$t" 2>/dev/null || echo 0) / 1000 ))°C" | tee -a "$TXT"
+  done
+else
+  put "thermal zones" "not-tested" "no /sys/class/thermal/thermal*"
+fi
+
+gov="$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo unknown)"
+freq="$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null || echo unknown)"
+put "cpu0 governor" "detected" "governor=$gov freq=$freq kHz"
+
+# --- Desktop validation ------------------------------------------------------
+
+section "Desktop validation"
+
+put "XFCE (lightdm)" "not-tested" \
+    "check: cat /etc/tarkin/desktop, rc-status, observe lightdm greeter"
+put "KDE Plasma (sddm)" "not-tested" \
+    "check: cat /etc/tarkin/desktop, rc-status, observe sddm greeter (GL-only, no render node on stock kernel)"
+put "GNOME (gdm)" "not-tested" \
+    "check: cat /etc/tarkin/desktop, rc-status, observe gdm greeter (EGL_KHR_platform_gbm required)"
+put "Minimal (startx)" "not-tested" \
+    "check: cat /etc/tarkin/console.env, observe X11 session"
+
+if [[ -f /etc/tarkin/desktop ]]; then
+  run "desktop config" cat /etc/tarkin/desktop
+else
+  put "desktop config" "absent" "/etc/tarkin/desktop not found"
+fi
+
+if [[ -f /var/lib/tarkin/desktop-cannot-start ]]; then
+  run "desktop-cannot-start note" cat /var/lib/tarkin/desktop-cannot-start
+else
+  put "desktop-cannot-start note" "absent" "no note — either all desktops start or none was configured to fail"
+fi
+
+# --- Diagnostics tools -------------------------------------------------------
+
+section "Diagnostics tools"
+
+for t in tarkin-doctor tarkin-diag tarkin-hwinfo tarkin-gpu-report tarkin-gpu-check tarkin-audio tarkin-video tarkin-touchpad tarkin-wifi tarkin-bluetooth-doctor tarkin-display-doctor tarkin-input-doctor tarkin-power-doctor; do
+  if command -v "$t" >/dev/null 2>&1; then
+    put "tool $t" "installed" "$(command -v "$t")"
+  else
+    put "tool $t" "absent" "not in PATH"
+  fi
+done
+
+# --- Footer ------------------------------------------------------------------
+
+section "Conclusion"
+
+echo "Ce rapport recense ce qui a été observé sur le matériel." | tee -a "$TXT"
+echo "Tout ce qui est marqué « non testé » n'a pas été observé sur le CM1406." | tee -a "$TXT"
+echo "« Non testé » est un résultat valide et honnête, jamais à lire comme « cassé »." | tee -a "$TXT"
+echo | tee -a "$TXT"
+echo "Fichiers produits :" | tee -a "$TXT"
+echo "  $TXT" | tee -a "$TXT"
+echo "  $JSONL" | tee -a "$TXT"
+
+put "report collection" "operational" "report written to $TXT and $JSONL"

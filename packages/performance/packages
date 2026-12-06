@@ -1,0 +1,34 @@
+# Performance package set for the ASUS CM1406 (google-tarkin, MT8189).
+#
+# Sourced by packages/manifest.sh. Every name below was checked against the
+# Alpine aports tree: all exist in community/main with arch="aarch64" or
+# arch="all !armhf", so aarch64 builds are published.
+#
+# WHAT IS HERE AND WHY
+#
+#   zram        provides zramctl, the userspace tool that configures a
+#               compressed block device in RAM. With 8 GB LPDDR5X and flash
+#   storage (the USB stick that is the rootfs), swapping to a compressed
+#   RAM device is measurably faster than swapping to flash, and it keeps the
+#   flash write count down. zstd is the compression algorithm: on Cortex-A78/
+#   A55 it decompresses fast enough not to become the bottleneck, and its
+#   ratio beats lz4 on memory pages.
+#
+# WHAT IS DELIBERATELY NOT HERE
+#
+#   zram-tools, zramd, etc.: Alpine's zram package ships zramctl, which is
+#   all this project needs. A daemon that auto-tunes zram size would be a
+#   second policy fighting the one in this service file.
+#
+#   swap-config, zswap: zswap compresses pages *before* they reach a swap
+#   device and needs a backing swap device anyway. On this board there is no
+#   internal storage (mmc1 is disabled in the DT), so zswap has nothing to
+#   swap to. zRAM is the right choice: it is both the device and the
+#   compression layer.
+#
+#   earlyoom, systemd-oomd, etc.: the kernel OOM killer is the only OOM
+#   policy this project runs, deliberately. A userspace OOM daemon would be
+#   a second, disagreeing policy.
+#
+# End of list.
+zram-init

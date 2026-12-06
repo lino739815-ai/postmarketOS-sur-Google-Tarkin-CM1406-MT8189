@@ -1,0 +1,419 @@
+# Kernel configuration fragment for the EXPERIMENTAL MT8189 kernel.
+#
+# This is a fragment, not a defconfig: it is merged into arm64 defconfig after
+# trimming, by scripts/build-kernel.sh. Nothing here is copied from ChromeOS
+# blindly -- every block says why it is needed, and the "why" is the constraint
+# found in docs/KERNEL-MAINLINE.md.
+#
+# Sizes matter: depthcharge decompresses into a fixed buffer sized for the
+# ChromeOS kernel (~33 MiB uncompressed). Keep debug info off.
+
+# zRAM: compressed block device in RAM for the 8 GB LPDDR5X + flash rootfs.
+# Swapping to compressed RAM is faster than to flash and saves write cycles.
+CONFIG_ZRAM=y
+
+# --- platform ---------------------------------------------------------------
+# Only MediaTek: every other SoC family is dead weight in the image.
+CONFIG_ARCH_MEDIATEK=y
+CONFIG_ARM64_VA_BITS_39=y
+CONFIG_CMDLINE=""
+CONFIG_PM=y
+CONFIG_PM_SLEEP=y
+
+# --- MT8189 blocks (some are upstream, some come from the series) -----------
+CONFIG_COMMON_CLK_MT8189=y
+CONFIG_COMMON_CLK_MT8189_BUS=y
+CONFIG_COMMON_CLK_MT8189_DBGAO=y
+CONFIG_COMMON_CLK_MT8189_DVFSRC=y
+CONFIG_COMMON_CLK_MT8189_IIC=y
+CONFIG_COMMON_CLK_MT8189_SCP=y
+CONFIG_COMMON_CLK_MT8189_UFS=y
+# The GPU gate. Without runtime PM in this driver, reading the gate state with
+# the MFG domain off panics the SoC with an SError.
+CONFIG_COMMON_CLK_MT8189_MFG=y
+CONFIG_PINCTRL_MT8189=y
+CONFIG_MTK_SCPSYS=y
+CONFIG_MTK_SCPSYS_PM_DOMAINS=y
+CONFIG_MTK_INFRACFG=y
+CONFIG_MTK_PMIC_WRAP=y
+CONFIG_MTK_IOMMU=y
+CONFIG_MTK_CMDQ=y
+CONFIG_MTK_MMSYS=y
+CONFIG_MTK_THERMAL=y
+CONFIG_MTK_LVTS_THERMAL=y
+# THERMAL_OF is the parent of every DT-described thermal zone. It is `default y`
+# on arm64, but the whole phase-25 thermal stack hangs off it (`depends on
+# THERMAL_OF`), so it is stated rather than assumed.
+CONFIG_THERMAL_OF=y
+CONFIG_ARM_MEDIATEK_CPUFREQ_HW=y
+CONFIG_MEDIATEK_WATCHDOG=y
+CONFIG_SERIAL_8250_MT6577=y
+
+# --- console and the log after a failed boot --------------------------------
+# ramoops is described by the firmware in /reserved-memory for *any* kernel it
+# boots, so the pstore written by the experimental kernel stays readable from
+# the stable system afterwards. This is the only way to see why a headless boot
+# failed.
+CONFIG_PSTORE=y
+CONFIG_PSTORE_RAM=y
+CONFIG_PSTORE_CONSOLE=y
+CONFIG_PSTORE_PMSG=y
+# No compression: the pstore region is 1 MiB and readability beats size.
+# CONFIG_PSTORE_COMPRESS is not set
+CONFIG_VT=y
+CONFIG_VT_CONSOLE=y
+CONFIG_FRAMEBUFFER_CONSOLE=y
+CONFIG_SOFTLOCKUP_DETECTOR=y
+CONFIG_DETECT_HUNG_TASK=y
+CONFIG_BOOTPARAM_HARDPANIC_ON_OOPS=y
+
+# --- storage: the stick is the root filesystem ------------------------------
+CONFIG_BLK_DEV_SD=y
+CONFIG_USB_STORAGE=y
+CONFIG_USB_XHCI_HCD=y
+CONFIG_USB_XHCI_PLATFORM=y
+CONFIG_USB=y
+CONFIG_EXT4_FS=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+
+# --- wireless: one MT7925 combo module ---------------------------------------
+# Wi-Fi is 14c3:7925 on PCIe; Bluetooth is 13d3:3602 on USB. They are one part
+# with two hosts and two kill lines (WIFI_KILL_1V8_L GPIO146, BT_KILL_1V8_L
+# GPIO145), so both halves are enabled together or neither works.
+#
+# Phase 24 verified each of these against upstream source rather than carrying
+# them over: mt7925/pci.c for the PCI ID, mt792x.h for the firmware names,
+# btusb_main.c for the USB ID, btmtk.h for the BT firmware name.
+CONFIG_PCI=y
+CONFIG_PCIE_MEDIATEK_GEN3=y
+CONFIG_PHY_MTK_XSPHY=y
+# WiFi: the mt76 core plus the 7925 variant. CFG80211/MAC80211 are its parents;
+# a missing parent drops the driver from the build silently.
+CONFIG_CFG80211=m
+CONFIG_MAC80211=m
+CONFIG_MT76_CORE=m
+CONFIG_MT76_USB=m
+CONFIG_MT76_SDIO=m
+CONFIG_MT7925_COMMON=m
+CONFIG_MT7925E=m
+# The regulatory database decides which channels the card may use. Without it
+# the world domain is used and 5 GHz stays mostly unavailable, which reads as
+# "Wi-Fi is slow/limited" rather than "a package is missing".
+CONFIG_CFG80211_CRDA_SUPPORT=y
+# Bluetooth over USB. BT_HCIBTUSB_MTK is the load-bearing line: it DEFAULTS TO
+# n, and without it btusb enumerates the controller, reports a MAC, and then
+# never downloads BT_RAM_CODE_MT7925_1_1_hdr.bin -- so hci0 exists and cannot
+# scan. That is exactly the false-positive this phase has to avoid.
+CONFIG_BT=m
+CONFIG_BT_HCIBTUSB=m
+CONFIG_BT_HCIBTUSB_MTK=y
+# Autosuspend on a MediaTek combo part is a known source of "controller
+# disappears after idle" reports, and the upstream default is n. It is stated
+# as n rather than left out so a later defconfig change cannot switch it on.
+# CONFIG_BT_HCIBTUSB_AUTOSUSPEND is not set
+CONFIG_BT_LE=y
+# BT_BREDR gates RFCOMM and BNEP (both `depends on BT_BREDR`). It is
+# `default y`, but an EXPERT build flips that, and the failure mode is silent:
+# the two symbols below stay "set" and are simply dropped.
+CONFIG_BT_BREDR=y
+CONFIG_BT_RFCOMM=m
+CONFIG_BT_RFCOMM_TTY=y
+CONFIG_BT_BNEP=m
+# HIDP needs the HID bus (`depends on BT && BT_BREDR && HID`).
+CONFIG_HID=y
+CONFIG_BT_HIDP=m
+CONFIG_BT_HCIVHCI=m
+# rfkill is what the EC's kill lines are surfaced through, and what the doctor
+# reads to tell "soft-blocked" from "no hardware".
+CONFIG_RFKILL=y
+# RFKILL_INPUT is `default y if !EXPERT`, so it is normally implied -- but its
+# other dependency is INPUT = y, and a build with INPUT=n silently drops the
+# rfkill input device while leaving the symbol "set". INPUT=y is the parent, so
+# it is stated rather than assumed.
+CONFIG_INPUT=y
+CONFIG_RFKILL_INPUT=y
+
+# --- display (stage 3) -------------------------------------------------------
+#
+# THE INTERNAL PANEL is eDP through the MediaTek DP/eDP transmitter, and its
+# timings come from its own EDID (compatible "edp-panel"). DRM_PANEL_EDP is
+# therefore an exact requirement, not a convenience: without it the aux-bus
+# panel never binds and the machine has a DRM device with no connector on it.
+#
+# DRM_MEDIATEK_DP is the transmitter's driver: the quigon display patch adds
+# the mt8189-edp-tx compatible to this driver rather than adding a new one (see
+# kernel/mainline/patches/quigon/mainline-mt8189-display.patch, mtk_dp_of_match).
+# PHY_MTK_EDP is its PHY, added by the same patch (drivers/phy/mediatek).
+#
+# NOT ENABLED, and the reason is a missing driver rather than a missing option:
+# DRM_MEDIATEK_HDMI and DRM_MEDIATEK_HDMI_V2 drive MediaTek's *own* HDMI block.
+# The CM1406 has no such block -- its external display path is DSI0 into an ITE
+# IT61620 DSI-to-HDMI bridge, and `ite,it61620` appears zero times in
+# torvalds/linux. Enabling HDMI here would select a driver for hardware the
+# board does not have. docs/DISPLAY.md has the full evidence.
+CONFIG_DRM=y
+CONFIG_DRM_MEDIATEK=y
+CONFIG_DRM_MEDIATEK_DP=y
+CONFIG_PHY_MTK_EDP=y
+CONFIG_DRM_PANEL_EDP=y
+CONFIG_DRM_DISPLAY_DP_AUX_BUS=y
+# The backlight is PWM through the display PWM block, gated by a GPIO enable.
+CONFIG_PWM=y
+CONFIG_PWM_MTK_DISP=y
+CONFIG_BACKLIGHT_CLASS_DEVICE=y
+CONFIG_BACKLIGHT_PWM=y
+# DRM_PANEL_EDP also `depends on PM`, and PM is =y in the base configuration
+# already (it is not restated here: a symbol stated twice can disagree with
+# itself after a merge, which is why tests reject duplicates). The parent that
+# is worth stating is BACKLIGHT_CLASS_DEVICE above -- if that ever became =m,
+# the panel would silently not bind.
+
+# --- GPU (stage 4) -----------------------------------------------------------
+# Panfrost speaks the DRM render-node ABI; this is the whole point of leaving
+# the ChromeOS kernel, which only exposes kbase (/dev/mali0).
+#
+# DRM_PANFROST selects DRM_SCHED, IOMMU_SUPPORT, IOMMU_IO_PGTABLE_LPAE,
+# DRM_GEM_SHMEM_HELPER, PM_DEVFREQ, DEVFREQ_GOV_SIMPLE_ONDEMAND and
+# WANT_DEV_COREDUMP by itself, so they are not repeated here. What it does NOT
+# select is what the device tree node needs to be usable, and each of those is
+# a silent no-op when missing:
+#
+#   * The "operating-points-v2" table is parsed by PM_OPP, which PM_DEVFREQ
+#     selects. It is stated below anyway: if it were ever off, panfrost would
+#     skip its own regulator handling ("OPP will handle regulators"), devfreq
+#     would find no table, and the GPU would run at whatever rate the
+#     bootloader left, with no DVFS and no throttling.
+#   * DEVFREQ_THERMAL (defined in drivers/thermal/Kconfig) is what makes the
+#     GPU a thermal cooling device. The DT node has "#cooling-cells = <2>";
+#     without this symbol the thermal zone's cooling-device phandle resolves to
+#     nothing and throttling is a silent no-op.
+#   * The MT6359 PMIC is the only regulator provider on this board, and
+#     "mali-supply" (buck_vgpu) plus the GPU SRAM rail live in it. A board with
+#     no MT6359 driver has no GPU regulator at all; the OPP table's voltages
+#     then cannot be applied and panfrost's devfreq reports -ENODEV.
+#   * The two "core0"/"core1" domains are NOT registered by MTK_MFG_PM_DOMAIN
+#     (the separate mfgcfg/mailbox driver used by mt8195). On MT8189 the MFG
+#     hierarchy -- mfg0 > mfg1 > {mfg2, mfg3} -- is described under "&spm" and
+#     registered by MTK_SCPSYS_PM_DOMAINS from mtk-pm-domains.c, which carries
+#     mt8189_scpsys_data and the MT8189_POWER_DOMAIN_MFG0..MFG3 entries. With
+#     that symbol off, the GPU node's phandles do not resolve, panfrost's
+#     of_count_phandle_with_args() returns 0, and probe stops with
+#     "Incorrect number of power domains: 0 provided, 2 needed".
+#
+# DEVFREQ_THERMAL, PM_OPP and REGULATOR_MT6359 are already =y in arm64
+# defconfig, and MTK_SCPSYS/MTK_SCPSYS_PM_DOMAINS are set above. They are
+# stated here too so this fragment spells out the whole GPU contract and a
+# later defconfig change cannot silently disable the GPU.
+CONFIG_DRM_PANFROST=y
+CONFIG_PM_OPP=y
+CONFIG_PM_DEVFREQ=y
+CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND=y
+CONFIG_DEVFREQ_THERMAL=y
+CONFIG_REGULATOR=y
+CONFIG_REGULATOR_MT6359=y
+# (MTK_SCPSYS_PM_DOMAINS is set once, in the platform block above. It used to
+# appear here as well; tests/test-phase25.sh now rejects a duplicate symbol,
+# because two entries with different values is a configuration whose result
+# depends on which line the merge helper saw last.)
+
+# --- input, EC, battery (stage 5) -------------------------------------------
+CONFIG_CROS_EC=y
+CONFIG_CROS_EC_SPI=y
+CONFIG_CROS_EC_CHARDEV=m
+CONFIG_KEYBOARD_CROS_EC=m
+CONFIG_I2C_MT65XX=y
+CONFIG_I2C_CROS_EC_TUNNEL=m
+#
+# INPUT: keyboard through the EC, touchpad through I2C-HID.
+#
+# The keyboard has no driver of its own to enable beyond CROS_EC_SPI: the EC
+# scans the matrix and sends keycodes, and KEYBOARD_CROS_EC is the consumer.
+#
+# The touchpad is hid-over-i2c at 0x15 (see the DTS): I2C_HID_OF is the OF
+# transport and HID_MULTITOUCH is what turns its reports into a clickpad with
+# gestures. I2C_HID_OF_ELAN is for Elan parts that need quirk handling before
+# the HID descriptor can be read; the board's Elan variant at 0x2c is the plain
+# `elan,ekth3000` driver (MOUSE_ELAN_I2C), so both paths are kept.
+CONFIG_MOUSE_ELAN_I2C=m
+CONFIG_I2C_HID=m
+CONFIG_I2C_HID_OF=m
+CONFIG_I2C_HID_OF_ELAN=m
+CONFIG_HID_MULTITOUCH=m
+# Keyboard backlight, if the fitted keyboard has one. LEDS_CLASS is its parent;
+# the driver hangs off MFD_CROS_EC_DEV, which is =y above.
+CONFIG_LEDS_CLASS=m
+CONFIG_CROS_KBD_LED_BACKLIGHT=m
+
+# --- battery and charging (phase 25) -----------------------------------------
+# Tarkin's battery is an SBS gauge at 0x0f on the EC's I2C tunnel -- it is NOT on
+# an AP I2C bus, so nothing in the AP's I2C nodes can reach it. The DT path is
+# cros_ec -> i2c-tunnel -> sbs-battery@f (see docs/POWER.md section 1).
+#
+# CONFIG_BATTERY_SBS is a plain I2C client driver and works unchanged behind the
+# tunnel: upstream sbs-battery.c has an explicit workaround for exactly this
+# topology (it turns PEC off when the parent is google,cros-ec-i2c-tunnel,
+# "Disabling PEC because of broken Cros-EC implementation"). That is independent
+# evidence that this pairing is a supported configuration and not a guess.
+CONFIG_BATTERY_SBS=m
+
+# The charger. There is NO charger node in the board device tree because the
+# charger is the EC's: cros_ec_dev.c adds the cros-usbpd-charger platform device
+# at runtime when EC_FEATURE_USB_PD is set and EC_FEATURE_UCSI_PPM is not, which
+# is what this board does. So the dependency chain is the thing to get right:
+#
+#   CROS_EC -> MFD_CROS_EC_DEV (selects MFD_CORE) -> CROS_USBPD_NOTIFY
+#           -> CHARGER_CROS_USBPD
+#
+# CHARGER_CROS_USBPD has `depends on CROS_USBPD_NOTIFY`, which in turn has
+# `depends on MFD_CROS_EC_DEV`. CROS_EC is =y above, so MFD_CROS_EC_DEV and
+# CROS_USBPD_NOTIFY default to y -- but a `depends on` that is merely defaulted
+# silently drops the charger if anything flips it, and the symptom is a machine
+# with a working battery and no AC reading. All three are therefore stated.
+#
+# The resulting power supplies are CROS_USBPD_CHARGER<n> (per port) and
+# CROS_DEDICATED_CHARGER; tarkin-power-doctor looks for exactly those names.
+CONFIG_MFD_CROS_EC_DEV=y
+CONFIG_CROS_USBPD_NOTIFY=y
+CONFIG_CHARGER_CROS_USBPD=m
+
+# --- thermal (phase 25) ------------------------------------------------------
+# The MT8189 has two LVTS controllers (MCU: CPU sensors, AP: SoC/APU/GPU) and
+# LVTS is what the board's thermal zones read. See "what is NOT here" below for
+# the one symbol this phase could not honestly add.
+CONFIG_THERMAL=y
+CONFIG_THERMAL_HWMON=y
+# The CPU cooling device used by every thermal zone's cooling-map. It has
+# `depends on THERMAL_OF`; without it the zones register and their trips fire,
+# but nothing is throttled -- the worst possible outcome, because thermal
+# protection then looks present while doing nothing.
+CONFIG_CPU_THERMAL=y
+CONFIG_CPU_FREQ_THERMAL=y
+# The GPU cooling device: Panfrost registers a devfreq cooling device, which is
+# what the gpu/soc zones in the DTS map to. (DEVFREQ_THERMAL is already stated in
+# the GPU block above; it is not restated here.)
+# step_wise is the governor the zones are written for (passive trip at 85 C,
+# critical at 115 C). It is also the default; being explicit keeps a
+# THERMAL_DEFAULT_GOV_* change from silently changing the policy.
+CONFIG_THERMAL_DEFAULT_GOV_STEP_WISE=y
+CONFIG_THERMAL_GOV_STEP_WISE=y
+# cpuidle: the s2idle state the board sleeps through is a PSCI CPU_SUSPEND at
+# the system power level, and it is listed as an idle state. Without CPU_IDLE
+# the DT idle-states are parsed by nothing and "suspend" has no deepest state.
+CONFIG_CPU_IDLE=y
+CONFIG_CPU_IDLE_GOV_MENU=y
+
+# What is NOT here, and why -- this is the honest part of the block:
+#
+#   There is no MT8189 entry in either mediatek-cpufreq-hw.c or lvts_thermal.c
+#   upstream (checked against the driver sources: cpufreq's of_match has only
+#   "mediatek,cpufreq-hw" and "mediatek,mt8196-cpufreq-hw"; LVTS's has mt7987,
+#   mt7988, mt8186, mt8188, mt8192, mt8195, mt8196 -- no mt8189). The thermal
+#   sensor ids MT8189_MCU_*/MT8189_AP_* and the "mediatek,mt8189-lvts-*"
+#   compatibles exist only in the reference DTS, not in
+#   include/dt-bindings/thermal/mediatek,lvts-thermal.h.
+#
+#   CONFIG_ARM_MEDIATEK_CPUFREQ_HW and CONFIG_MTK_LVTS_THERMAL are therefore
+#   left enabled (they are correct for the board's *intent*, and the CPU half
+#   works through the generic "mediatek,cpufreq-hw" compatible), but the thermal
+#   zones that need the missing MT8189 sensor ids are NOT added to the device
+#   tree: see docs/POWER.md section 4. A zone with an undefined sensor id does
+#   not compile, and inventing numbers for it would be worse than not having it.
+
+# --- video decoding (stage 7) -----------------------------------------------
+# The MT8189 decoder is driven through the SCP co-processor over IPI, not by the
+# AP alone: the device tree node carries `mediatek,scp = <&scp>` and the driver
+# refuses to probe without it ("could not get vdec scp handle" -> -EPROBE_DEFER).
+# So this block is three dependencies, not one, and enabling only the first is
+# the mistake that produces a board with no /dev/video* and no explanation.
+#
+#   1. the decoder driver itself (stateless V4L2 mem2mem)
+#   2. the SCP remoteproc it talks to, and the rpmsg transport it uses
+#   3. the MT8189 SCP platform data -- which does NOT exist upstream yet; see
+#      series/75-scp.series and docs/HARDWARE-VIDEO-DECODING.md section 5
+#
+# With 1 and 2 but not 3, the SCP driver has no compatible for mt8189 and the
+# node never binds; with 3 but not 1 and 2, nothing requests the firmware.
+CONFIG_MEDIA_SUPPORT=y
+CONFIG_MEDIA_PLATFORM_SUPPORT=y
+CONFIG_VIDEO_DEV=y
+CONFIG_V4L2_MEM2MEM_DEV=y
+CONFIG_VIDEOBUF2_CORE=y
+CONFIG_VIDEOBUF2_V4L2=y
+CONFIG_VIDEOBUF2_DMA_CONTIG=y
+CONFIG_VIDEOBUF2_VMALLOC=y
+CONFIG_MEDIA_CONTROLLER=y
+# The Kconfig chain for VIDEO_MEDIATEK_VCODEC is longer than it looks. Read
+# from the driver's Kconfig, it is:
+#   depends on VIDEO_DEV && VIDEO_V4L2
+#   depends on V4L_MEM2MEM_DRIVERS
+#   depends on MTK_IOMMU || COMPILE_TEST
+#   depends on MTK_SMI  || COMPILE_TEST
+#   depends on VIDEO_MEDIATEK_VPU || MTK_SCP
+# Skipping V4L_MEM2MEM_DRIVERS or MTK_SMI silently drops the whole driver from
+# the build, and the result on the board is "no /dev/video*" with no error.
+CONFIG_V4L_MEM2MEM_DRIVERS=y
+CONFIG_MTK_SMI=y
+# V4L2 requests plus the stateless codec controls the client must supply per
+# frame. Without these the driver builds but exposes no usable stateless format.
+CONFIG_VIDEO_V4L2_SUBDEV_API=y
+CONFIG_V4L2_H264=y
+CONFIG_V4L2_VP9=y
+# The MT8189 compatible is added by series/50-vcodec.series. Until that series
+# is filled in, this symbol is set but the driver has no mt8189 entry: the node
+# stays unbound. That is the honest state and tarkin-video reports it as such.
+CONFIG_VIDEO_MEDIATEK_VCODEC=y
+CONFIG_VIDEO_MEDIATEK_VCODEC_SCP=y
+CONFIG_VIDEO_MEDIATEK_MDP=y
+# Phase 22: the vdec-core clock provider. It is NOT upstream: the four video
+# patches add it (mainline-mt8189-vcodec.patch creates clk-mt8189-vcodec.c and
+# its Kconfig entry). The decoder node's "vdec-soc-vdec"/"vdec" clocks and the
+# larb4 "smi" clock come from it, so without this line the decoder cannot get
+# its clocks and larb4 fails to probe.
+CONFIG_COMMON_CLK_MT8189_VCODEC=y
+# The co-processor. MTK_SCP compiles the rproc and the SCP IPI mailbox; MTK_SCP
+# alone is not enough on this SoC, because its SCP has two clusters and a
+# secure-domain register that only the mt8189 platform data describes.
+CONFIG_REMOTEPROC=y
+CONFIG_MTK_SCP=y
+CONFIG_RPMSG=y
+CONFIG_RPMSG_MTK_SCP=y
+CONFIG_RPMSG_VIRTIO=y
+
+# --- sound (stage 6, completed in phase 23) ----------------------------------
+# All of this is upstream as of v6.19 and the pinned base is linux-next
+# next-20261008, which is later -- so nothing here needs a patch.
+#
+#   SND_SOC_MT8189         -> sound/soc/mediatek/mt8189/ (AFE, I2S, TDM, ADDA)
+#   SND_SOC_MT8189_NAU8825 -> mt8189-nau8825.c, the machine driver. Despite the
+#                             name it carries the `mediatek,mt8189-rt5650`
+#                             compatible and the "mt8189_rt5650" card, and it
+#                             selects SND_SOC_RT5645 for us.
+#   SND_SOC_RT5645         -> sound/soc/codecs/rt5645.c, which claims
+#                             `realtek,rt5650`. There is no rt5650.c and none
+#                             is needed.
+#
+# Phase 22 and earlier said the machine driver did not exist. It did; the DTS
+# comment claiming otherwise was wrong and is corrected.
+CONFIG_SOUND=y
+CONFIG_SND=y
+CONFIG_SND_SOC=y
+CONFIG_SND_SOC_MEDIATEK=m
+CONFIG_SND_SOC_MT8189=m
+CONFIG_SND_SOC_MT8189_NAU8825=m
+CONFIG_SND_SOC_RT5645=m
+CONFIG_SND_SOC_DMIC=m
+# The AFE's DMA pool is a reserved-memory region and its power domain is the
+# SCPSYS AUDIO one; both are already enabled above, listed here because a
+# missing either is a silent probe deferral rather than a build error.
+CONFIG_SND_SOC_HDMI_CODEC=m
+
+# --- what we do not want in the image ---------------------------------------
+# CONFIG_DRM_NOUVEAU is not set
+# CONFIG_DRM_AMDGPU is not set
+# CONFIG_DRM_I915 is not set
+# CONFIG_KVM is not set
+# CONFIG_XEN is not set
+# CONFIG_ACPI is not set
+# CONFIG_EFI is not set
+# CONFIG_DEBUG_INFO is not set

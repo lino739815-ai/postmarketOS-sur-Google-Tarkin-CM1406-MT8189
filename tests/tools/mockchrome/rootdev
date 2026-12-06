@@ -1,0 +1,9 @@
+#!/bin/sh
+# rootdev mock: reads what the fixture declares.
+#   MOCK_ROOT   e.g. /dev/mmcblk0p3
+#   MOCK_DISK   e.g. /dev/mmcblk0
+case "$*" in
+  "-s -d") printf '%s\n' "${MOCK_DISK:?}" ;;
+  "-s")    printf '%s\n' "${MOCK_ROOT:?}" ;;
+  *)       exit 1 ;;
+esac

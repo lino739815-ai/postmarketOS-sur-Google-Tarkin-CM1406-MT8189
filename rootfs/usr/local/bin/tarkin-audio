@@ -1,0 +1,304 @@
+#!/bin/sh
+# tarkin-audio - audio of the CM1406 (ALSA card mt8189_rt5650).
+#
+#   tarkin-audio              show the card, the UCM profile, jack and mixer state
+#   tarkin-audio --test       test sound on the current output (speaker or jack)
+#   tarkin-audio --speaker-test  test sound on the speakers, whatever the jack says
+#   tarkin-audio --headphones route to the headphones instead of the speakers
+#   tarkin-audio --speakers   route back to the speakers
+#   tarkin-audio --mic-test   record 3 s from the microphone and play it back
+#   tarkin-audio --volume N   set the output volume in percent (0-100)
+#   tarkin-audio --watch      follow the headset jack and re-route on every change
+#
+# The UCM profile (mt8189_rt5650) is shipped by this repository in
+# /usr/share/alsa/ucm2/ and is what makes the routes work: the codec has no
+# usable default mixer state on a generic userspace. The card and the model name
+# come from the ChromeOS device tree ("mediatek,mt8189-rt5650-sound" /
+# model = "mt8189_rt5650"), so the identifiers below are not guesses.
+#
+# With PipeWire (apk add pipewire pipewire-alsa pipewire-tools wireplumber) the
+# same routes are selected through pactl; without it everything is plain ALSA.
+set -u
+
+CARD_ID="mt8189_rt5650"
+WAV=/tmp/tarkin-audio-test.wav
+JACK_HELPER=/usr/local/libexec/tarkin/audio-jack
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+card_index() {
+	# /proc/asound/cards: " 0 [mt8189rt5650   ]: mt8189_rt5650 - ..."
+	awk -v id="$CARD_ID" '
+		index($0, "[") {
+			name = $0; sub(/^[^[]*\[/, "", name); sub(/\].*/, "", name)
+			gsub(/[ \t]/, "", name)
+			if (name == id || name == "mt8189rt5650") { print $1 + 0; exit }
+		}' /proc/asound/cards 2>/dev/null
+}
+
+jack_state() {
+	if [ -x "$JACK_HELPER" ]; then
+		"$JACK_HELPER" --status 2>/dev/null || echo "headphone=0 mic=0"
+	else
+		echo "headphone=0 mic=0"
+	fi
+}
+
+pipewire_ok() {
+	have pactl && pactl info >/dev/null 2>&1
+}
+
+show() {
+	echo "== ALSA cards"
+	cat /proc/asound/cards 2>/dev/null || echo "   /proc/asound/cards unreadable"
+	idx="$(card_index)"
+	if [ -z "$idx" ]; then
+		echo
+		echo "[-] Card '$CARD_ID' not found. The ChromeOS kernel modules and firmware"
+		echo "    must be on this stick: run  sudo tarkin-bootcheck"
+		return 1
+	fi
+	echo
+	echo "== UCM profile"
+	if have alsaucm; then
+		alsaucm -c "$CARD_ID" list _verbs 2>&1 | sed 's/^/   /' || true
+		echo "   (devices: $(alsaucm -c "$CARD_ID" list _devices 2>/dev/null | tr '\n' ' '))"
+	else
+		echo "   alsaucm is missing (apk add alsa-utils)"
+	fi
+	echo
+	echo "== Headset jack"
+	echo "   $(jack_state)"
+	if ! have python3; then
+		echo "   (python3 is missing: install it to get jack detection)"
+	fi
+	echo
+	echo "== Volume"
+	if pipewire_ok; then
+		echo "   PipeWire: $(pactl get-default-sink 2>/dev/null) @ $(pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null | grep -o '[0-9]\+%' | head -n1)"
+	else
+		amixer -c "$idx" sget 'SPKVOL L' 2>/dev/null | sed -n 's/.*\[\([0-9]*%\)\].*/   speaker: \1/p'
+		amixer -c "$idx" sget 'HPOVOL L' 2>/dev/null | sed -n 's/.*\[\([0-9]*%\)\].*/   headphone: \1/p'
+	fi
+	echo
+	echo "== Mixer (first 25 controls)"
+	if have amixer; then
+		amixer -c "$idx" scontrols 2>/dev/null | head -25 | sed 's/^/   /'
+	fi
+	echo
+	echo "== PCM front ends"
+	check_pcms "$idx"
+	echo
+	echo "Useful: sudo tarkin-audio --test | --mic-test | --volume 60 | --watch"
+	return 0
+}
+
+check_pcms() {
+	# The DPCM front ends are the least proven part of this card: the UCM profile
+	# routes the mixer but opens no front end in a BootSequence, and that is what
+	# makes PipeWire fall back to a pro-audio profile. Rather than assert either
+	# way, try each one and say what happened.
+	#
+	# "opens" means a null stream was accepted. That is weaker than "audio
+	# reaches the speaker" and is worded that way on purpose.
+	card="$1"
+	# TARKIN_PCM_FILE lets the offline tests point this at a fixture.
+	pcm="${TARKIN_PCM_FILE:-/proc/asound/pcm}"
+	[ -r "$pcm" ] || { echo "   $pcm unreadable"; return 1; }
+	pb_ok=0; pb_all=0; cap_ok=0; cap_all=0
+	while IFS= read -r line; do
+		# lines look like "00-00: I2S0 Playback :  : playback 1"
+		case "$line" in
+			"$(printf '%02d' "$card")-"*) ;;
+			*) continue ;;
+		esac
+		num="${line%%: *}"
+		desc="${line#*: }"; desc="${desc%% : *}"
+		devnum="${num##*-}"
+		# /proc/asound/pcm zero-pads it ("02"); hw:0,02 is not what aplay wants.
+		# Strip the padding without $((10#...)), which dash does not support.
+		case "$devnum" in
+			0*) devnum="${devnum#0}" ;;
+		esac
+		[ -n "$devnum" ] || devnum=0
+		case "$line" in
+			*" playback "*) kind=playback ;;
+			*" capture "*)  kind=capture ;;
+			*) continue ;;
+		esac
+		if [ "$kind" = playback ]; then
+			pb_all=$((pb_all + 1))
+			if timeout 3 aplay -q -D "hw:$card,$devnum" -d1 /dev/zero >/dev/null 2>&1; then
+				pb_ok=$((pb_ok + 1)); state="opens"
+			else
+				state="REFUSED"
+			fi
+		else
+			cap_all=$((cap_all + 1))
+			if timeout 3 arecord -q -D "hw:$card,$devnum" -d1 /dev/zero >/dev/null 2>&1; then
+				cap_ok=$((cap_ok + 1)); state="opens"
+			else
+				state="REFUSED"
+			fi
+		fi
+		printf '   %-6s %-26s %-8s %s\n' "$num" "$desc" "$kind" "$state"
+	done < "$pcm"
+	echo "   playback front ends open: $pb_ok/$pb_all; capture: $cap_ok/$cap_all"
+	if [ "$pb_all" -gt 0 ] && [ "$pb_ok" -lt "$pb_all" ]; then
+		echo "   A refused front end is the DPCM routing gap of docs/AUDIO.md section 4:"
+		echo "   PipeWire opens every PCM to probe, so it may fall back to pro-audio."
+		echo "   Plain ALSA (aplay -D hw:mt8189rt5650,N) still works."
+	fi
+	[ "$pb_all" -gt 0 ]
+}
+
+enable_profile() {
+	have alsaucm || { echo "[-] alsaucm missing: apk add alsa-utils" >&2; return 1; }
+	alsaucm -c "$CARD_ID" set _verb HiFi >/dev/null 2>&1 \
+		|| { echo "[-] Could not load the UCM profile HiFi for $CARD_ID." >&2; return 1; }
+	# Speaker route is the default after the verb. The device name depends on
+	# which profile is installed -- upstream's MediaTek/mtk-rt5650 calls it
+	# "Speaker", the pre-phase-23 profile did too but called headphones
+	# "Headphone" where upstream calls them "Headphones" -- so resolve it
+	# instead of assuming. See ucm_dev().
+	alsaucm -c "$CARD_ID" set _enadev "$(ucm_dev speaker)" >/dev/null 2>&1 || true
+	return 0
+}
+
+# ucm_dev: map a role to whatever this installation's UCM profile calls it.
+#
+# PHASE 23 REASON FOR THIS FUNCTION. The profile is no longer ours: since phase
+# 23 conf.d/mt8189_rt5650/mt8189_rt5650.conf includes upstream's maintained
+# MediaTek/mtk-rt5650, whose devices are "Speaker", "Headphones", "Mic" and
+# "Headset". The old profile this project shipped used "Headphone",
+# "Internal Mic" and "Mic". Hard-coding either set means the tool silently
+# stops routing the day the profile changes -- and UCM reports an unknown
+# device as a warning, not an error, so "route: headphone" would print while
+# nothing switched.
+#
+# So: ask alsaucm what the card actually offers, and pick by preference order.
+# Falls back to the first candidate when alsaucm cannot be asked, which keeps
+# the old behaviour rather than breaking.
+ucm_dev() {
+	role="$1"
+	avail="$(alsaucm -c "$CARD_ID" list _devices 2>/dev/null | tr -d '\r')"
+	pick() {
+		for cand in "$@"; do
+			printf '%s\n' "$avail" | grep -qx "$cand" && { printf '%s' "$cand"; return 0; }
+		done
+		return 1
+	}
+	case "$role" in
+		speaker)    pick Speaker "Speaker"            || printf 'Speaker' ;;
+		headphone)  pick Headphones Headphone         || printf 'Headphones' ;;
+		mic)        pick Mic "Mic"                    || printf 'Mic' ;;
+		# "Internal Microphone" is upstream's name for the SoC DMIC;
+		# "Internal Mic" was ours. Neither is a headset mic.
+		intmic)     pick "Internal Microphone" "Internal Mic" || printf 'Mic' ;;
+	esac
+}
+
+# route_speakers / route_headphones: UCM does the mixer work; PipeWire only
+# changes which sink is the default. Both are best-effort and never fatal.
+route() {
+	# $1 = speaker|headphone
+	enable_profile || return 1
+	spk="$(ucm_dev speaker)"
+	hp="$(ucm_dev headphone)"
+	if [ "$1" = headphone ]; then
+		alsaucm -c "$CARD_ID" set _disdev "$spk" >/dev/null 2>&1 || true
+		alsaucm -c "$CARD_ID" set _enadev "$hp" >/dev/null 2>&1 || true
+	else
+		alsaucm -c "$CARD_ID" set _disdev "$hp" >/dev/null 2>&1 || true
+		alsaucm -c "$CARD_ID" set _enadev "$spk" >/dev/null 2>&1 || true
+	fi
+	if pipewire_ok; then
+		# Sink names follow the UCM device number (Speaker = PCM 0, Headphone = PCM 1).
+		n=0
+		[ "$1" = headphone ] && n=1
+		sink="$(pactl list short sinks 2>/dev/null | awk -v n="pro-output-$n" 'index($2, n) { print $2; exit }')"
+		[ -n "$sink" ] && pactl set-default-sink "$sink" >/dev/null 2>&1
+	fi
+	echo "Route: $1"
+}
+
+test_sound() {
+	have speaker-test || have aplay || { echo "[-] Install alsa-utils." >&2; return 1; }
+	case "$1" in
+		speaker) enable_profile || return 1 ;;
+		*)       route "$(jack_route)" || return 1 ;;
+	esac
+	echo "== Playing a 3 s tone (Ctrl+C to stop)"
+	if have speaker-test; then
+		timeout 3 speaker-test -c 2 -t sine -f 440 -l 1 >/dev/null 2>&1 || true
+	else
+		timeout 3 aplay -q /dev/zero >/dev/null 2>&1 || true
+	fi
+	echo "   If you heard nothing: run  sudo tarkin-audio  and send the output."
+}
+
+# jack_route: what the jack says, as a route name.
+jack_route() {
+	case "$(jack_state)" in
+		headphone=1*) echo headphone ;;
+		*)            echo speakers ;;
+	esac
+}
+
+mic_test() {
+	have arecord && have aplay || { echo "[-] Install alsa-utils." >&2; return 1; }
+	enable_profile || return 1
+	case "$(jack_state)" in
+		*"mic=1"*) dev="$(ucm_dev mic)";    label="headset" ;;
+		*)         dev="$(ucm_dev intmic)"; label="internal" ;;
+	esac
+	echo "== Recording 3 s from the $label microphone..."
+	alsaucm -c "$CARD_ID" set _enadev "$dev" >/dev/null 2>&1 || true
+	arecord -q -d 3 -f S16_LE -r 48000 -c 2 "$WAV" || { echo "[-] Recording failed." >&2; return 1; }
+	echo "== Playing it back..."
+	aplay -q "$WAV" || { echo "[-] Playback failed." >&2; return 1; }
+	rm -f "$WAV"
+}
+
+set_volume() {
+	v="$1"
+	case "$v" in ''|*[!0-9]*) echo "[-] --volume takes a number 0-100" >&2; return 2 ;; esac
+	[ "$v" -le 100 ] || { echo "[-] --volume takes a number 0-100" >&2; return 2; }
+	enable_profile >/dev/null 2>&1 || true
+	if pipewire_ok; then
+		pactl set-sink-volume @DEFAULT_SINK@ "${v}%" && echo "Volume: ${v}% (PipeWire)"
+		return 0
+	fi
+	idx="$(card_index)"
+	[ -n "$idx" ] || { echo "[-] Card not found." >&2; return 1; }
+	# SPKVOL L/R go 0..100 in percent directly; HPOVOL is used for the jack.
+	case "$(jack_route)" in
+		headphone) ctl=HPOVOL ;;
+		*)         ctl=SPKVOL ;;
+	esac
+	amixer -c "$idx" -q sset "${ctl} L" "${v}%" >/dev/null 2>&1 || true
+	amixer -c "$idx" -q sset "${ctl} R" "${v}%" >/dev/null 2>&1 || true
+	echo "Volume: ${v}% ($ctl)"
+}
+
+run_cmd() { "$@"; }
+
+case "${1:-}" in
+	"")             show ;;
+	--test)         test_sound ;;
+	--speaker-test) test_sound speaker ;;
+	--headphones)   route headphone ;;
+	--speakers)     route speakers ;;
+	--mic-test)     mic_test ;;
+	--volume)       shift; set_volume "${1:-}" ;;
+	--watch)
+		if [ ! -x "$JACK_HELPER" ]; then
+			echo "[-] $JACK_HELPER is missing (install python3 and this package's files)." >&2
+			exit 1
+		fi
+		echo "Watching the headset jack (Ctrl+C to stop)..."
+		exec "$JACK_HELPER" --watch /usr/local/libexec/tarkin/audio-route
+		;;
+	-h|--help)      sed -n '2,16p' "$0" ;;
+	*)              echo "Unknown option: $1" >&2; sed -n '2,16p' "$0" >&2; exit 2 ;;
+esac

@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+# Small first-boot tasks that need a running system: hostname, resize of the
+# root filesystem to the whole partition, and the initial password reminder.
+description="Tarkin first boot"
+
+depend() {
+	need localmount
+	after localmount tarkin-bootcheck
+	before tarkin-console
+	keyword -docker
+}
+
+start() {
+	ebegin "First boot tasks"
+	/usr/local/bin/tarkin-firstboot
+	eend $?
+}

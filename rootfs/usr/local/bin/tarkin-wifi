@@ -1,0 +1,99 @@
+#!/bin/sh
+# tarkin-wifi - connect the CM1406 to a WPA2-PSK network.
+# Usage: sudo tarkin-wifi "NetworkName"        (passphrase is asked, or read from stdin)
+#        sudo tarkin-wifi --list               (scan)
+#        sudo tarkin-wifi --status             (interface, driver, firmware, address)
+#        sudo tarkin-wifi --forget             (remove the saved network)
+#
+# Stack: wpa_supplicant + dhcpcd on wlan0 (the reference project uses exactly
+# this: systemd units in Arch, OpenRC services here). NetworkManager is not used
+# by default; see docs/NETWORK.md.
+set -eu
+
+CONF=/etc/wpa_supplicant/wpa_supplicant-wlan0.conf
+IFACE="${TARKIN_WIFI_IFACE:-wlan0}"
+
+usage() {
+	cat <<'EOF'
+Usage: sudo tarkin-wifi "NetworkName"
+       sudo tarkin-wifi --list
+       sudo tarkin-wifi --status
+       sudo tarkin-wifi --forget
+
+WPA2-PSK (personal) networks only. The passphrase is read from the terminal
+(or from stdin when it is not a terminal), hashed, and stored in
+/etc/wpa_supplicant/wpa_supplicant-wlan0.conf (mode 0600).
+EOF
+}
+
+[ "$(id -u)" = 0 ] || { echo "[-] Run this with sudo." >&2; exit 1; }
+
+if [ $# -eq 0 ]; then usage; exit 1; fi
+
+case "$1" in
+	-h|--help) usage; exit 0 ;;
+	--list)
+		ip link set "$IFACE" up 2>/dev/null || true
+		iw dev "$IFACE" scan 2>/dev/null | awk '/^BSS/{ssid=""} /SSID:/{sub(/^[ \t]*SSID: /,""); if ($0!="") printf "%s\n",$0}' | sort -u
+		exit 0 ;;
+	--forget)
+		rm -f "$CONF"
+		rc-service wpa_supplicant restart 2>/dev/null || true
+		echo "Saved network removed."
+		exit 0 ;;
+	-*) echo "[-] Unknown option: $1" >&2; usage; exit 1 ;;
+esac
+
+SSID="$1"
+[ -n "$SSID" ] || { echo "[-] Empty network name." >&2; exit 1; }
+
+if [ -t 0 ]; then
+	printf 'Passphrase for "%s": ' "$SSID" >&2
+	stty -echo 2>/dev/null || true
+	IFS= read -r PSK
+	stty echo 2>/dev/null || true
+	printf '\n' >&2
+else
+	IFS= read -r PSK
+fi
+
+len=$(printf '%s' "$PSK" | wc -c)
+if [ "$len" -lt 8 ] || [ "$len" -gt 63 ]; then
+	echo "[-] A WPA2 passphrase has 8 to 63 characters (got $len)." >&2
+	exit 1
+fi
+
+mkdir -p "$(dirname "$CONF")"
+umask 077
+HASHED=$(wpa_passphrase "$SSID" "$PSK" | sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p')
+PSK=""
+if [ -z "$HASHED" ]; then
+	echo "[-] Could not hash the passphrase (is wpa_supplicant installed?)." >&2
+	exit 1
+fi
+{
+	echo "ctrl_interface=/run/wpa_supplicant"
+	echo "update_config=1"
+	echo "network={"
+	printf '  ssid="%s"\n' "$SSID"
+	echo "  psk=$HASHED"
+	echo "  key_mgmt=WPA-PSK"
+	echo "}"
+} > "$CONF"
+chmod 600 "$CONF"
+
+ip link set "$IFACE" up 2>/dev/null || true
+rc-service wpa_supplicant restart 2>/dev/null || rc-service wpa_supplicant start 2>/dev/null || true
+rc-service dhcpcd restart 2>/dev/null || rc-service dhcpcd start 2>/dev/null || true
+
+i=0
+while [ "$i" -lt 30 ]; do
+	if ip -4 addr show "$IFACE" 2>/dev/null | grep -q 'inet '; then
+		ip -4 addr show "$IFACE" | sed -n 's/.*inet \([0-9.]*\/[0-9]*\).*/Connected: \1/p'
+		exit 0
+	fi
+	sleep 1
+	i=$((i + 1))
+done
+echo "[!] Saved, but no address after ${i}s. Check: sudo wpa_cli -i $IFACE status" >&2
+exit 1

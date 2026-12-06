@@ -1,0 +1,278 @@
+#!/bin/bash
+# tarkin-performance-doctor - read-only diagnosis of ARM64 performance tuning
+# on the CM1406 (google-tarkin, MT8189).
+#
+# Reports what is configured, what the running kernel actually exposes, and
+# what is missing. Nothing here writes to the system, starts a service, or
+# changes a governor.
+#
+#   tarkin-performance-doctor            human readable
+#   tarkin-performance-doctor --json     machine readable
+#
+# Exit: 0 = every configured optimisation is active and measurable
+#       1 = at least one configured optimisation is missing or inactive
+#       3 = this is not the CM1406 (no board match)
+
+set -u
+
+JSON=0
+for arg in "$@"; do
+    case "$arg" in
+        --json) JSON=1 ;;
+        --help|-h)
+            sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0 ;;
+        *)
+            echo "unknown option: $arg (try --help)" >&2
+            exit 2 ;;
+    esac
+done
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# --- board check -------------------------------------------------------------
+is_tarkin() {
+    if [ -r /sys/devices/virtual/dmi/id/product_name ]; then
+        case "$(cat /sys/devices/virtual/dmi/id/product_name 2>/dev/null)" in
+            *CM1406*|*Tarkin*|*tarkin*) return 0 ;;
+        esac
+    fi
+    if [ -r /proc/device-tree/compatible ]; then
+        tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null \
+            | grep -qiE 'tarkin|mt8189' && return 0
+    fi
+    return 1
+}
+
+# --- helpers -----------------------------------------------------------------
+# json_escape: escape backslash and double quote, strip control chars.
+json_escape() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'
+}
+
+# read_sysfs <file>: print first line, or "unreadable" if not readable.
+read_sysfs() {
+    [ -r "$1" ] || { echo "unreadable"; return 0; }
+    cat "$1" 2>/dev/null | head -1 | tr -d '\n'
+}
+
+# cpu_model <cpu>: read /sys/devices/system/cpu/cpuN/../../model_name.
+cpu_model() {
+    local m
+    m="$(read_sysfs /sys/devices/system/cpu/cpu"$1"/cpufreq/scaling_driver 2>/dev/null)"
+    [ -n "$m" ] && [ "$m" != "unreadable" ] && echo "$m" || echo "unknown"
+}
+
+# --- gather ------------------------------------------------------------------
+CONF_ZRAM="no"
+CONF_SWAPPINESS="not_set"
+CONF_CACHE_PRESSURE="not_set"
+CONF_DIRTY_RATIO="not_set"
+CONF_DIRTY_BG_RATIO="not_set"
+
+# zRAM configured via conf.d?
+if [ -r /etc/conf.d/tarkin-zram ]; then
+    CONF_ZRAM="yes"
+fi
+
+# sysctl values (from /proc/sys).
+if [ -r /proc/sys/vm/swappiness ]; then
+    CONF_SWAPPINESS="$(cat /proc/sys/vm/swappiness 2>/dev/null)"
+fi
+if [ -r /proc/sys/vm/vfs_cache_pressure ]; then
+    CONF_CACHE_PRESSURE="$(cat /proc/sys/vm/vfs_cache_pressure 2>/dev/null)"
+fi
+if [ -r /proc/sys/vm/dirty_ratio ]; then
+    CONF_DIRTY_RATIO="$(cat /proc/sys/vm/dirty_ratio 2>/dev/null)"
+fi
+if [ -r /proc/sys/vm/dirty_background_ratio ]; then
+    CONF_DIRTY_BG_RATIO="$(cat /proc/sys/vm/dirty_background_ratio 2>/dev/null)"
+fi
+
+# Board match.
+if ! is_tarkin; then
+    if [ "$JSON" = 1 ]; then
+        printf '{\n'
+        printf '  "board":"%s",\n' "$(json_escape "${MODEL:-unknown}")"
+        printf '  "performance":{"state":"%s","detail":"%s"}\n' \
+            "$(json_escape unsupported)" "$(json_escape "not a Tarkin board")"
+        printf '}\n'
+    else
+        printf '%s\n' "== tarkin-performance-doctor"
+        printf '   this machine: not a CM1406 / MT8189 board\n'
+        printf '   Nothing was measured.\n'
+    fi
+    exit 3
+fi
+
+# --- CPU ---------------------------------------------------------------------
+CPU_ONLINE="$(ls -d /sys/devices/system/cpu/cpu[0-9]* 2>/dev/null | wc -l)"
+CPU_STATE="ok"
+CPU_DETAIL="$CPU_ONLINE online cpu(s)"
+
+# big.LITTLE: try to read cpufreq policy per cpu to distinguish clusters.
+CPU_DRIVER="unknown"
+CPU_GOVERNOR="unknown"
+if [ -r /sys/devices/system/cpu/cpufreq/policy0/scaling_driver ]; then
+    CPU_DRIVER="$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_driver 2>/dev/null)"
+fi
+if [ -r /sys/devices/system/cpu/cpufreq/policy0/scaling_governor ]; then
+    CPU_GOVERNOR="$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null)"
+fi
+
+CPU_FREQ_STATE="missing"
+CPU_FREQ_DETAIL="no cpufreq policy"
+CPU_FREQ_COUNT=0
+if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
+    if [ -r /sys/devices/system/cpu/cpufreq/policy0/scaling_available_frequencies ]; then
+        CPU_FREQ_COUNT="$(wc -w < /sys/devices/system/cpu/cpufreq/policy0/scaling_available_frequencies 2>/dev/null)"
+        if [ "$CPU_FREQ_COUNT" -gt 0 ] 2>/dev/null; then
+            CPU_FREQ_STATE="ok"
+            CPU_FREQ_DETAIL="$CPU_FREQ_COUNT frequencies in policy0 table"
+        else
+            CPU_FREQ_STATE="missing"
+            CPU_FREQ_DETAIL="scaling_available_frequencies is empty"
+        fi
+    else
+        CPU_FREQ_STATE="missing"
+        CPU_FREQ_DETAIL="no scaling_available_frequencies"
+    fi
+fi
+
+# --- Memory ------------------------------------------------------------------
+MEM_TOTAL="0"; MEM_AVAILABLE="0"; MEM_FREE="0"
+if [ -r /proc/meminfo ]; then
+    MEM_TOTAL="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null)"
+    MEM_AVAILABLE="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null)"
+    MEM_FREE="$(awk '/^MemFree:/ {print $2}' /proc/meminfo 2>/dev/null)"
+fi
+MEM_STATE="ok"
+MEM_DETAIL="${MEM_TOTAL:-0} kB total, ${MEM_AVAILABLE:-0} kB available"
+
+# --- zRAM --------------------------------------------------------------------
+ZRAM_STATE="missing"; ZRAM_DETAIL="no zram device"
+ZRAM_DEVICES=""
+ZRAM_COMP="unknown"; ZRAM_SIZE="0"; ZRAM_DATA="0"
+if have zramctl; then
+    ZRAM_DEVICES="$(zramctl --output NAME --noheadings 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+    if [ -n "$ZRAM_DEVICES" ]; then
+        ZRAM_STATE="ok"
+        ZRAM_COMP="$(zramctl --output ALGORITHM --noheadings 2>/dev/null | head -1 | tr -d ' ')"
+        ZRAM_SIZE="$(zramctl --output DISKSIZE --noheadings 2>/dev/null | head -1 | tr -d ' ')"
+        ZRAM_DATA="$(zramctl --output DATA --noheadings 2>/dev/null | head -1 | tr -d ' ')"
+        ZRAM_DETAIL="device(s): $ZRAM_DEVICES; algorithm: $ZRAM_COMP; size: $ZRAM_SIZE; data: $ZRAM_DATA"
+    else
+        ZRAM_STATE="missing"
+        ZRAM_DETAIL="zramctl exists but no zram device (kernel module not loaded or not configured)"
+    fi
+else
+    ZRAM_STATE="missing"
+    ZRAM_DETAIL="zramctl not installed (apk add zram)"
+fi
+
+SWAP_TOTAL="0"; SWAP_FREE="0"
+if [ -r /proc/swaps ]; then
+    SWAP_TOTAL="$(awk 'NR>1 {total+=$3} END {print total+0}' /proc/swaps 2>/dev/null)"
+    SWAP_FREE="$(awk 'NR>1 {free+=$4} END {print free+0}' /proc/swaps 2>/dev/null)"
+fi
+
+# --- Storage -----------------------------------------------------------------
+# I/O scheduler per block device (skip loop/ram).
+IO_STATE="missing"; IO_DETAIL="no block devices"
+IO_DEVICES=""
+for b in /sys/block/*; do
+    [ -e "$b" ] || continue
+    dev="$(basename "$b")"
+    case "$dev" in loop*|ram*) continue ;; esac
+    IO_DEVICES="$IO_DEVICES $dev"
+    sched="$(read_sysfs "$b/queue/scheduler")"
+    # The selected scheduler is the one in brackets.
+    sel="$(echo "$sched" | sed -n 's/.*\[\([^]]*\)\].*/\1/p')"
+    [ -z "$sel" ] && sel="unknown"
+    IO_DETAIL="$IO_DETAIL; $dev=$sel"
+done
+if [ -n "$IO_DEVICES" ]; then
+    IO_STATE="ok"
+fi
+
+# --- GPU/DRM -----------------------------------------------------------------
+RENDER_STATE="missing"; RENDER_DETAIL="no /dev/dri/renderD*"
+CARD_STATE="missing"; CARD_DETAIL="no /dev/dri/card0"
+for n in /dev/dri/renderD*; do
+    [ -e "$n" ] && { RENDER_STATE="ok"; RENDER_DETAIL="render node present ($n)"; break; }
+done
+[ -e /dev/dri/card0 ] && CARD_STATE="ok" && CARD_DETAIL="card0 present"
+
+# --- OpenRC services ---------------------------------------------------------
+SVC_STATE="missing"; SVC_DETAIL="no enabled services"
+if [ -d /etc/runlevels/default ]; then
+    SVC_COUNT="$(ls /etc/runlevels/default 2>/dev/null | wc -l)"
+    if [ "$SVC_COUNT" -gt 0 ] 2>/dev/null; then
+        SVC_STATE="ok"
+        SVC_DETAIL="$SVC_COUNT enabled service(s) in default runlevel"
+    fi
+fi
+
+# zRAM service enabled?
+ZRAM_SVC_STATE="missing"; ZRAM_SVC_DETAIL="tarkin-zram not enabled"
+if [ -e /etc/runlevels/default/tarkin-zram ]; then
+    ZRAM_SVC_STATE="ok"; ZRAM_SVC_DETAIL="tarkin-zram enabled in default runlevel"
+elif [ -x /etc/init.d/tarkin-zram ]; then
+    ZRAM_SVC_STATE="available"; ZRAM_SVC_DETAIL="tarkin-zram installed but not enabled"
+fi
+
+# --- Output ------------------------------------------------------------------
+OVERALL="ok"
+[ "$ZRAM_STATE" != "ok" ] && OVERALL="degraded"
+[ "$CPU_FREQ_STATE" != "ok" ] && OVERALL="degraded"
+[ "$CONF_ZRAM" = "yes" ] && [ "$ZRAM_STATE" != "ok" ] && OVERALL="degraded"
+
+if [ "$JSON" = 1 ]; then
+    j() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'; }
+    printf '{\n'
+    printf '  "board":"%s",\n' "$(j "${MODEL:-unknown}")"
+    printf '  "cpu":{"state":"%s","online":%s,"driver":"%s","governor":"%s"},\n' \
+        "$(j "$CPU_STATE")" "$CPU_ONLINE" "$(j "$CPU_DRIVER")" "$(j "$CPU_GOVERNOR")"
+    printf '  "cpu_frequencies":{"state":"%s","count":%s,"detail":"%s"},\n' \
+        "$(j "$CPU_FREQ_STATE")" "${CPU_FREQ_COUNT:-0}" "$(j "$CPU_FREQ_DETAIL")"
+    printf '  "memory":{"state":"%s","total_kb":%s,"available_kb":%s,"free_kb":%s,\n' \
+        "$(j "$MEM_STATE")" "${MEM_TOTAL:-0}" "${MEM_AVAILABLE:-0}" "${MEM_FREE:-0}"
+    printf '    "detail":"%s"},\n' "$(j "$MEM_DETAIL")"
+    printf '  "zram":{"configured":"%s","state":"%s","devices":"%s","algorithm":"%s","size":"%s","data":"%s","detail":"%s"},\n' \
+        "$(j "$CONF_ZRAM")" "$(j "$ZRAM_STATE")" "$(j "$ZRAM_DEVICES")" "$(j "$ZRAM_COMP")" \
+        "$(j "$ZRAM_SIZE")" "$(j "$ZRAM_DATA")" "$(j "$ZRAM_DETAIL")"
+    printf '  "swap":{"total_kb":%s,"free_kb":%s},\n' "${SWAP_TOTAL:-0}" "${SWAP_FREE:-0}"
+    printf '  "storage":{"state":"%s","detail":"%s"},\n' "$(j "$IO_STATE")" "$(j "$IO_DETAIL")"
+    printf '  "gpu":{"render_node":"%s","card0":"%s"},\n' "$(j "$RENDER_STATE")" "$(j "$CARD_STATE")"
+    printf '  "services":{"state":"%s","detail":"%s","zram_service":"%s","zram_service_detail":"%s"},\n' \
+        "$(j "$SVC_STATE")" "$(j "$SVC_DETAIL")" "$(j "$ZRAM_SVC_STATE")" "$(j "$ZRAM_SVC_DETAIL")"
+    printf '  "sysctl":{"swappiness":"%s","vfs_cache_pressure":"%s","dirty_ratio":"%s","dirty_background_ratio":"%s"},\n' \
+        "$(j "$CONF_SWAPPINESS")" "$(j "$CONF_CACHE_PRESSURE")" "$(j "$CONF_DIRTY_RATIO")" "$(j "$CONF_DIRTY_BG_RATIO")"
+    printf '  "overall":"%s"\n' "$(j "$OVERALL")"
+    printf '}\n'
+else
+    printf '%s\n' "== tarkin-performance-doctor"
+    printf '   this machine: CM1406 / MT8189 (2x Cortex-A78 + 6x Cortex-A55, 8 GB LPDDR5X)\n\n'
+    printf '%-22s %-12s %s\n' "CHECK" "STATE" "DETAIL"
+    printf '%-22s %-12s %s\n' "----------------------" "------------" "--------------------------------------------"
+    printf '%-22s %-12s %s\n' "CPU" "$CPU_STATE" "$CPU_DETAIL"
+    printf '%-22s %-12s %s\n' "  driver=$CPU_DRIVER governor=$CPU_GOVERNOR" "" ""
+    printf '%-22s %-12s %s\n' "CPU frequencies" "$CPU_FREQ_STATE" "$CPU_FREQ_DETAIL"
+    printf '%-22s %-12s %s\n' "Memory" "$MEM_STATE" "$MEM_DETAIL"
+    printf '%-22s %-12s %s\n' "zRAM" "$ZRAM_STATE" "$ZRAM_DETAIL"
+    printf '%-22s %-12s %s\n' "  configured=$CONF_ZRAM size=$ZRAM_SIZE algorithm=$ZRAM_COMP" "" ""
+    printf '%-22s %-12s %s\n' "Swap" "" "total=${SWAP_TOTAL:-0} kB free=${SWAP_FREE:-0} kB"
+    printf '%-22s %-12s %s\n' "Storage I/O" "$IO_STATE" "$IO_DETAIL"
+    printf '%-22s %-12s %s\n' "GPU render node" "$RENDER_STATE" "$RENDER_DETAIL"
+    printf '%-22s %-12s %s\n' "DRM card0" "$CARD_STATE" "$CARD_DETAIL"
+    printf '%-22s %-12s %s\n' "OpenRC services" "$SVC_STATE" "$SVC_DETAIL"
+    printf '%-22s %-12s %s\n' "zRAM service" "$ZRAM_SVC_STATE" "$ZRAM_SVC_DETAIL"
+    printf '\n'
+    printf '   sysctl: swappiness=%s vfs_cache_pressure=%s dirty_ratio=%s dirty_background_ratio=%s\n' \
+        "$CONF_SWAPPINESS" "$CONF_CACHE_PRESSURE" "$CONF_DIRTY_RATIO" "$CONF_DIRTY_BG_RATIO"
+    printf '   overall: %s\n' "$OVERALL"
+    printf '   Nothing here starts a service or writes to the system.\n'
+fi
+
+is_tarkin || exit 3
+[ "$OVERALL" = "ok" ] && exit 0 || exit 1

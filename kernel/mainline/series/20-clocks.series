@@ -1,0 +1,3 @@
+# MT8189: system and base clock controllers (v6, 27 patches, base next-20260730)
+# https://ratatoskr.run/linux-devicetree/2026/09/17515358/t
+# Indispensable : tous les autres blocs dépendent de topckgen/apmixedsys.

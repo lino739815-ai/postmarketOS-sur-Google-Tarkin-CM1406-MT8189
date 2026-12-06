@@ -1,0 +1,14 @@
+# Settings read by /etc/init.d/tarkin-console.
+# The keyboard layout comes from /etc/tarkin/console.env.
+#
+# Rendering. The defaults below are software-only on purpose: on this board the
+# ChromeOS kernel does not give Mesa a DRM render node (see docs/GRAPHICS.md).
+# Only change them after `sudo tarkin-gpu-check` prints a render node:
+#
+#   WLR_RENDERER=pixman          wlroots renderer (pixman = CPU, gles2 = GPU)
+#   LIBGL_ALWAYS_SOFTWARE=1      EGL clients go through llvmpipe
+#   WLR_NO_HARDWARE_CURSORS=1    avoids a cursor plane that does not exist here
+#
+# WLR_RENDERER=pixman
+# LIBGL_ALWAYS_SOFTWARE=1
+# WLR_NO_HARDWARE_CURSORS=1

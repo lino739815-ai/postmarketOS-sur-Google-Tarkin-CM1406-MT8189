@@ -1,0 +1,80 @@
+#!/bin/bash
+# tarkin-diag - one-screen diagnosis of the Tarkin stick, to paste in a bug report.
+# Read-only. Usage: sudo tarkin-diag   (or: sudo tarkin-diag > /tmp/diag.txt)
+set -u
+KV="$(uname -r)"
+
+sep() { printf '\n===== %s =====\n' "$*"; }
+
+sep "version"
+printf 'kernel   : %s\n' "$KV"
+printf 'model    : %s\n' "$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo '?')"
+printf 'compat   : %s\n' "$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null || echo '?')"
+printf 'stick    : %s\n' "$(cat /etc/tarkin/version 2>/dev/null || echo '?')"
+printf 'uptime   : %s\n' "$(uptime 2>/dev/null)"
+printf 'keyboard : %s\n' "$(. /etc/tarkin/console.env 2>/dev/null; echo "${XKB_DEFAULT_LAYOUT:-?}")"
+
+sep "root filesystem"
+findmnt -no SOURCE,FSTYPE,OPTIONS / 2>/dev/null || echo '?'
+
+sep "GPU / DRM"
+for c in /sys/class/drm/card[0-9]; do
+	[[ -e "$c" ]] || continue
+	printf '%s -> %s\n' "$(basename "$c")" "$(readlink -f "$c/device/driver" 2>/dev/null || echo none)"
+done
+ls /dev/dri 2>/dev/null || echo 'no /dev/dri'
+
+sep "kernel modules"
+ls /lib/modules 2>/dev/null
+printf 'mediatek drm loaded: '; lsmod 2>/dev/null | grep -c '^mtk_drm' || true
+printf 'panfrost loaded   : '; lsmod 2>/dev/null | grep -c '^panfrost' || true
+
+sep "input devices"
+grep -H . /sys/class/input/input*/name 2>/dev/null | sed 's|/sys/class/input/||;s|/name:| : |' || echo '?'
+
+sep "display connectors"
+for s in /sys/class/drm/card*-*/status; do
+	[[ -e "$s" ]] || continue
+	printf '%s : %s\n' "$(basename "$(dirname "$s")")" "$(cat "$s")"
+done
+
+sep "network"
+ip -brief addr 2>/dev/null || ifconfig 2>/dev/null || echo '?'
+printf 'MT7925 firmware: %s\n' "$(ls /lib/firmware/updates/mediatek/mt7925 /lib/firmware/mediatek/mt7925 2>/dev/null | sort -u | tr '\n' ' ' || echo missing)"
+for l in /sys/class/net/*; do
+  [ -e "$l" ] || continue
+  n="${l##*/}"
+  [ "$n" = lo ] && continue
+  printf '%s driver=%s mac=%s\n' "$n" \
+    "$(readlink -f "$l/device/driver" 2>/dev/null | sed 's|.*/||')" \
+    "$(cat "$l/address" 2>/dev/null)"
+done
+printf 'bluetooth: %s\n' "$(rfkill list bluetooth 2>/dev/null | tr '\n' ' ' || echo 'rfkill not installed')"
+printf 'hci: %s\n' "$(ls /sys/class/bluetooth 2>/dev/null | tr '\n' ' ' || echo none)"
+
+sep "audio"
+printf 'cards: '; cat /proc/asound/cards 2>/dev/null | tr '\n' ' ' || echo none
+printf '\n'
+if command -v alsaucm >/dev/null 2>&1; then
+  printf 'ucm verbs: %s\n' "$(alsaucm -c mt8189_rt5650 list _verbs 2>/dev/null | tr '\n' ' ' || echo 'profile not usable')"
+fi
+printf 'headset jack: %s\n' "$(if command -v python3 >/dev/null 2>&1; then python3 /usr/local/libexec/tarkin/audio-jack --status 2>/dev/null || echo 'unknown (jack device absent)'; else echo 'unknown (python3 not installed)'; fi)"
+if command -v pactl >/dev/null 2>&1; then
+  printf 'pipewire: %s\n' "$(pactl info 2>/dev/null | sed -n 's/^Server Name: //p' || echo 'not reachable for this user')"
+  pactl list short sinks 2>/dev/null | sed 's/^/  sink   : /'
+  pactl list short sources 2>/dev/null | sed 's/^/  source : /'
+else
+  printf 'pipewire: not installed (plain ALSA session)\n'
+fi
+
+sep "services"
+rc-status --all 2>/dev/null | head -40 || echo '?'
+
+sep "console log (last 30 lines)"
+tail -n 30 /var/log/tarkin-console.log 2>/dev/null || echo 'no console log'
+
+sep "kernel messages of interest"
+dmesg 2>/dev/null | grep -iE 'mtk|mediatek|panel|drm|panic|fail|error' | tail -n 40 || echo 'dmesg unavailable'
+
+echo
+echo "Copy everything above into your bug report."

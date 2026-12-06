@@ -1,0 +1,8 @@
+Files in /etc/tarkin are written by the installer:
+
+  version         version of the installer that built this stick
+  kernel-release  ChromeOS kernel version whose modules are installed
+  console.env     XKB_DEFAULT_LAYOUT (keyboard layout) and TARKIN_SESSION
+
+Edit console.env to change the keyboard layout, then:
+    sudo rc-service tarkin-console restart
