@@ -812,6 +812,84 @@ CGPT
   return 0
 }
 
+test_kernel_detection_uppercase_guid_with_trailing_whitespace() {
+  # cgpt returns the kernel GUID in uppercase with trailing spaces.
+  # Expected: accepted after whitespace stripping and lowercasing.
+  local fx="$TMP/kd-upper-ws"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p2"
+  cat > "$fx/cgpt" <<'CGPT'
+#!/bin/bash
+case "$*" in
+  *) printf 'FE3A2A5D-4F32-41A7-B725-ACCC3285A309   \n'; exit 0 ;;
+esac
+CGPT
+  chmod +x "$fx/cgpt"
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
+  (( rc == 0 )) || { fail "uppercase GUID with trailing whitespace was rejected: $out"; return 1; }
+  [[ "$out" == *mmcblk0p2 ]] || { fail "expected .../mmcblk0p2, got: $out"; return 1; }
+  return 0
+}
+
+test_kernel_detection_uppercase_guid_with_crlf() {
+  # cgpt returns the kernel GUID in uppercase with CRLF line ending.
+  # Expected: accepted after CR/LF stripping and lowercasing.
+  local fx="$TMP/kd-upper-crlf"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p2"
+  cat > "$fx/cgpt" <<'CGPT'
+#!/bin/bash
+case "$*" in
+  *) printf 'FE3A2A5D-4F32-41A7-B725-ACCC3285A309\r\n'; exit 0 ;;
+esac
+CGPT
+  chmod +x "$fx/cgpt"
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
+  (( rc == 0 )) || { fail "uppercase GUID with CRLF was rejected: $out"; return 1; }
+  [[ "$out" == *mmcblk0p2 ]] || { fail "expected .../mmcblk0p2, got: $out"; return 1; }
+  return 0
+}
+
+test_kernel_detection_uppercase_guid_with_tabs() {
+  # cgpt returns the kernel GUID in uppercase surrounded by tabs.
+  # Expected: accepted after tab stripping and lowercasing.
+  local fx="$TMP/kd-upper-tabs"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p2"
+  cat > "$fx/cgpt" <<'CGPT'
+#!/bin/bash
+case "$*" in
+  *) printf '\tFE3A2A5D-4F32-41A7-B725-ACCC3285A309\t\n'; exit 0 ;;
+esac
+CGPT
+  chmod +x "$fx/cgpt"
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
+  (( rc == 0 )) || { fail "uppercase GUID with tabs was rejected: $out"; return 1; }
+  [[ "$out" == *mmcblk0p2 ]] || { fail "expected .../mmcblk0p2, got: $out"; return 1; }
+  return 0
+}
+
+test_kernel_detection_empty_cgpt_output_refused() {
+  # cgpt prints nothing (empty output). Expected: refusal.
+  local fx="$TMP/kd-empty"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p2"
+  cat > "$fx/cgpt" <<'CGPT'
+#!/bin/bash
+case "$*" in
+  *) printf '\n'; exit 0 ;;
+esac
+CGPT
+  chmod +x "$fx/cgpt"
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
+  (( rc != 0 )) || { fail "empty cgpt output was accepted"; return 1; }
+  return 0
+}
+
 test_kernel_detection_wrong_guid_rejected() {
   # cgpt returns a non-kernel GUID for p2. Expected: refusal with GUID explanation.
   local fx="$TMP/kd-wrong"
@@ -897,6 +975,10 @@ CGPT
 }
 t_run "rootdev p3 selects kernel p2 (KERN-A)"             test_kernel_detection_root_a_selects_kern_a
 t_run "rootdev p5 selects kernel p4 (KERN-B)"             test_kernel_detection_root_b_selects_kern_b
+t_run "uppercase GUID with trailing whitespace"           test_kernel_detection_uppercase_guid_with_trailing_whitespace
+t_run "uppercase GUID with CRLF"                          test_kernel_detection_uppercase_guid_with_crlf
+t_run "uppercase GUID surrounded by tabs"                 test_kernel_detection_uppercase_guid_with_tabs
+t_run "empty cgpt output is refused"                      test_kernel_detection_empty_cgpt_output_refused
 t_run "a wrong cgpt type GUID is rejected"                test_kernel_detection_wrong_guid_rejected
 t_run "an unknown root partition is refused"              test_kernel_detection_unknown_partition_refused
 t_run "error message shows expected and received GUIDs"   test_kernel_detection_error_message_shows_both_guids
