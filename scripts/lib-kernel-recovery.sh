@@ -234,6 +234,14 @@ tarkin_stock_kernel_partition() {
       *)       pdisk="${part%[0-9]}" ;;                        # sda2      -> sda
     esac
     guid="$(cgpt show -i "$pnum" -t "$pdisk" 2>/dev/null || true)"
+    # Trim surrounding whitespace: cgpt output may carry leading/trailing
+    # spaces depending on the build, and bash pattern matching is literal.
+    guid="${guid#"${guid%%[![:space:]]*}"}"
+    guid="${guid%"${guid##*[![:space:]]}"}"
+    # ChromeOS cgpt prints GUIDs in uppercase; the constant is lowercase.
+    # Normalise to lowercase before comparing so the check passes on real
+    # hardware regardless of case.
+    guid="$(printf '%s' "$guid" | tr '[:upper:]' '[:lower:]')"
     if [[ -z "$guid" ]]; then
       rc_fail "cgpt cannot show the type of $part; refusing to read an unidentified partition"
       return 1
