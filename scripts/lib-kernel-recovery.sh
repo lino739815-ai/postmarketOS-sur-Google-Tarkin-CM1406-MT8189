@@ -238,6 +238,7 @@ tarkin_stock_kernel_partition() {
     # spaces depending on the build, and bash pattern matching is literal.
     guid="${guid#"${guid%%[![:space:]]*}"}"
     guid="${guid%"${guid##*[![:space:]]}"}"
+    guid="${guid%$'\r'}"
     # ChromeOS cgpt prints GUIDs in uppercase; the constant is lowercase.
     # Normalise to lowercase before comparing so the check passes on real
     # hardware regardless of case.
@@ -248,7 +249,7 @@ tarkin_stock_kernel_partition() {
     fi
     case "$guid" in
       *"${KERNEL_TYPE_GUID:-fe3a2a5d-4f32-41a7-b725-accc3285a309}"*) : ;;
-      *) rc_fail "$part is not a ChromeOS kernel partition (type $guid); the derived number is wrong on this layout, so nothing is read"
+      *) rc_fail "$part is not a ChromeOS kernel partition (expected type ${KERNEL_TYPE_GUID:-fe3a2a5d-4f32-41a7-b725-accc3285a309}, cgpt returned ${guid:-<empty>})"
          return 1 ;;
     esac
   fi

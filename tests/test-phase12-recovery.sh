@@ -820,14 +820,19 @@ test_kernel_detection_wrong_guid_rejected() {
   cat > "$fx/cgpt" <<'CGPT'
 #!/bin/bash
 case "$*" in
-  *) printf 'DEADBEEF-0000-0000-0000-000000000000
+  *) printf 'deadbeef-0000-0000-0000-000000000000
 '; exit 0 ;;
 esac
 CGPT
   chmod +x "$fx/cgpt"
   local out rc
-  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition 2>/dev/null; rc=$?; rc_last; exit $rc' 2>&1)"; rc=$?
   (( rc != 0 )) || { fail "wrong GUID was accepted"; return 1; }
+  # Error message must name both the expected GUID and the cgpt-returned GUID
+  case "$out" in
+    *"fe3a2a5d-4f32-41a7-b725-accc3285a309"*"deadbeef-0000-0000-0000-000000000000"*) : ;;
+    *) fail "error message does not show both GUIDs: $out"; return 1 ;;
+  esac
   return 0
 }
 
@@ -867,10 +872,35 @@ CGPT
   return 0
 }
 
+test_kernel_detection_error_message_shows_both_guids() {
+  # When cgpt returns a wrong GUID, the refusal message must show both the
+  # expected KERNEL_TYPE_GUID and the GUID cgpt actually returned, so a human
+  # can compare them character by character on the real device.
+  local fx="$TMP/kd-msg"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p2"
+  cat > "$fx/cgpt" <<'CGPT'
+#!/bin/bash
+case "$*" in
+  *) printf '00000000-0000-0000-0000-000000000001\n'; exit 0 ;;
+esac
+CGPT
+  chmod +x "$fx/cgpt"
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition 2>/dev/null; rc=$?; rc_last; exit $rc' 2>&1)"; rc=$?
+  (( rc != 0 )) || { fail "wrong GUID was accepted"; return 1; }
+  case "$out" in
+    *"fe3a2a5d-4f32-41a7-b725-accc3285a309"*"00000000-0000-0000-0000-000000000001"*) : ;;
+    *) fail "error message does not show both GUIDs: $out"; return 1 ;;
+  esac
+  return 0
+}
 t_run "rootdev p3 selects kernel p2 (KERN-A)"             test_kernel_detection_root_a_selects_kern_a
 t_run "rootdev p5 selects kernel p4 (KERN-B)"             test_kernel_detection_root_b_selects_kern_b
 t_run "a wrong cgpt type GUID is rejected"                test_kernel_detection_wrong_guid_rejected
 t_run "an unknown root partition is refused"              test_kernel_detection_unknown_partition_refused
+t_run "error message shows expected and received GUIDs"   test_kernel_detection_error_message_shows_both_guids
+
 t_run "a cgpt error interrupts recovery"                  test_kernel_detection_cgpt_error_interrupts
 
 echo
