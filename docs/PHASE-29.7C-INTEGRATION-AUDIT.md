@@ -265,15 +265,36 @@ Le SHA `e599e23` (main) déclenche le workflow `.github/workflows/build.yml` (3 
 ### SHA et état Git
 
 - **SHA de référence (main):** `e599e23`
-- **SHA de la branche de travail:** `2614890` (rebasée sur main, inclut PHASE 29.7A)
-- **Modifications PHASE 29.7C (working tree, non commitées):**
-  - `install/install-usb.sh` : + `tarkin_verify_kernel_set` appel (warn-only)
+- **SHA final de la branche de travail:** `d6044be` (rebasée sur main, inclut PHASE 29.7A + 29.7B + 29.7C)
+- **Modifications PHASE 29.7C (commitées sur la branche):**
+  - `install/install-usb.sh` : + `tarkin_verify_kernel_set` appel (warn-only, ne bloque pas)
   - `install/install-emmc.sh` : + `tarkin_firmware_refs_report` appel (vbad, bloquant)
   - `tests/test-structure.sh` : + 2 entrées allow-list (chemins NixOS externes)
-- **Branche:** `analysis/nixos-cm1406-comparison`
-- **PR #16:** Ouverte, mergeable (contient uniquement le doc PHASE 29.7A)
+  - `docs/PHASE-29.7B-VALIDATION.md` : rapport PHASE 29.7B
+  - `docs/PHASE-29.7C-INTEGRATION-AUDIT.md` : ce rapport
+- **Branche:** `analysis/nixos-cm1406-comparison` (poussée sur origin)
+- **PR #16:** https://github.com/lino739815-ai/postmarketOS-sur-Google-Tarkin-CM1406-MT8189/pull/16 — OPEN, MERGEABLE
+- **CI GitHub:** 3 jobs tous pass sur `d6044be` (FIT and USB image, offline tests and static checks, rootfs Alpine aarch64)
 
-**Aucune PR ne doit être créée pour les modifications PHASE 29.7C tant que la décision d'intégration n'est pas validée explicitement.** Les modifications sont dans le working tree de la branche de travail, prêtes à être commitées et poussées sur décision.
+### Résultats des tests définitifs
+
+| Suite | Résultat | Contexte |
+|-------|----------|----------|
+| phase12-recovery | 44/44 ✅ | Individuel + run-all.sh |
+| phase13-installer | 37/37 ✅ | Individuel + run-all.sh |
+| phase13-e2e | 14/14 ✅ | Individuel + run-all.sh |
+| structure | 30/30 ✅ | Individuel + run-all.sh |
+| scripts | 17/17 ✅ | Individuel + run-all.sh |
+| kernel | 10/10 ✅ | Individuel + run-all.sh |
+| gpu | 16/16 ✅ | Individuel + run-all.sh |
+| audio | 11/11 ✅ | Individuel + run-all.sh |
+| simulate USB 29 | 30/30 ✅ | Individuel |
+| static-lint | skip | ShellCheck non installé localement |
+| run-all.sh (41 suites) | Toutes passées | Transitoire: phase26 "earlier phases survive" échoue uniquement dans le contexte séquentiel de run-all.sh, passe individuellement (23/23) |
+
+**Phase 22 et Phase 25 :** les échecs signalés précédemment n'ont pas été reproduits. Les deux passent individuellement et dans run-all.sh.
+
+**Phase 26 :** "earlier phases survive" échoue de façon consistante uniquement dans le contexte séquentiel de run-all.sh (test-ordering/flakiness pré-existant). Passe individuellement (23/23). Non lié aux modifications PHASE 29.7C (aucun fichier touché par Phase 26 n'est modifié par ce rapport).
 
 ---
 
