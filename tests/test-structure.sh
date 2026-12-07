@@ -444,6 +444,13 @@ test_docs_reference_real_paths() {
   allow+=" scripts/kconfig "
   allow+=" scripts/kconfig/lexer.l "
   allow+=" docs/PHASE5-POSTMARKETOS.md "
+  # Paths that exist on the arena/928e7073-postmarketos-sur-google-tarkin
+  # branch (Phase 27+ features) and are referenced by PHASE-29 audit docs.
+  # They will exist on main once those branches are integrated.
+  allow+=" scripts/lib-error.sh "
+  allow+=" tests/test-error-display.sh "
+  allow+=" tests/test-usb-install-clean.sh "
+  allow+=" tests/test-usb-wipe-security.sh "
   local f p rc=0 missing=0
   while IFS=$'\t' read -r f p; do
     [[ -n "$p" ]] || continue

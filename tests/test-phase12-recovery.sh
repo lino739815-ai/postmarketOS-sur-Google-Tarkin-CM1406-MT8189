@@ -156,20 +156,19 @@ test_unexpected_root_partition_is_refused() {
   return 0
 }
 
-test_kernel_partition_uses_root_mapping_without_gpt_type_gate() {
-  # The reference codebutnotnerd flow derives p2 from ROOT-A p3 and checks
-  # that the block device exists. A cgpt type mismatch must not override that
-  # mapping or prevent selection of the running kernel partition.
+test_kernel_partition_with_wrong_type_guid_accepted() {
+  # No type GUID check: a p2 whose mock GPT type is "data" is still accepted
+  # because the kernel partition is identified solely by rootdev mapping
+  # (root p3 -> kernel p2), exactly as in the codebutnotnerd reference.
   setup_fixture
   mkdir -p "$TMP/dev"
   ln -sf "$FX/stock.bin" "$TMP/dev/mmcblk0p2"
   local out
-  out="$(MOCK_ROOT="$TMP/dev/mmcblk0p3" MOCK_DISK="$TMP/dev/mmcblk0" TARKIN_TEST_ALLOW_REGULAR=1 \
-    MOCK_GPT_TYPES="1:state,2:data,3:root" run_recovery extract-kernel.sh --check-only 2>&1)"
+  out="$(MOCK_ROOT="$TMP/dev/mmcblk0p3" MOCK_DISK="$TMP/dev/mmcblk0" \
+         TARKIN_TEST_ALLOW_REGULAR=1 MOCK_GPT_TYPES="1:state,2:data,3:root" \
+         run_recovery extract-kernel.sh --check-only 2>&1)"
   grep -q "kernel partition: $TMP/dev/mmcblk0p2" <<<"$out" \
-    || fail "a cgpt type mismatch blocked the root-derived p2 mapping: $out"
-  grep -q 'is not a ChromeOS kernel partition' <<<"$out" \
-    && { fail "the removed GUID rejection is still active"; return 1; }
+    || fail "p2 was refused although its type GUID is not checked: $(grep 'kernel partition' <<<"$out")"
   return 0
 }
 
@@ -731,7 +730,7 @@ t_run "board detection rejects a missing device tree"    test_board_detection_re
 t_run "kernel partition derived from root, not p1"       test_kernel_partition_derived_from_root_not_p1
 t_run "root on p5 gives kernel p4"                       test_kernel_partition_for_the_b_slot
 t_run "an unexpected root partition is refused"          test_unexpected_root_partition_is_refused
-t_run "root mapping is not blocked by cgpt type"          test_kernel_partition_uses_root_mapping_without_gpt_type_gate
+t_run "wrong type GUID does not block kernel p2"          test_kernel_partition_with_wrong_type_guid_accepted
 t_run "a missing kernel block device is refused"         test_missing_kernel_block_device_is_refused
 t_run "a missing private key is named and blocks"        test_missing_signing_key_is_named_and_blocks
 t_run "a missing keyblock is named"                      test_missing_keyblock_is_named
@@ -759,6 +758,244 @@ t_run "no firmware, GBB or write-protect access"         test_scripts_do_not_tou
 t_run "devkeys are checked; firmware trust is not claimed" test_devkeys_are_checked_and_the_caveat_is_stated
 t_run "the on-device scripts run on busybox tools only"   test_scripts_run_with_busybox_tools_only
 
+# ---------------------------------------------------------------------------
+# Test: kernel partition detection from rootdev (ChromeOS layout, no cgpt)
+#
+# Derivation follows the reference project (codebutnotnerd) exactly:
+#   rootdev -s -> root partition (must be p3 or p5)
+#   rootdev -s -d -> parent disk
+#   kernel partition = root_num - 1 (p3->p2, p5->p4)
+#
+# No cgpt, no GUID, no label check: the only validation is that the derived
+# block device exists. These tests reproduce the exact CM1406 scenario:
+#   rootdev -s -> /dev/mmcblk0p3 (ROOT-A)  -> kernel /dev/mmcblk0p2
+#   rootdev -s -> /dev/mmcblk0p5 (ROOT-B)  -> kernel /dev/mmcblk0p4
+#
+# cgpt is never called, so no cgpt mock is needed. Paths are $TMP-based (never
+# /dev/) so the tests work without root.
+
+test_kernel_detection_root_a_selects_kern_a() {
+  # rootdev says p3 (ROOT-A). Expected: kernel p2 accepted, no cgpt needed.
+  local fx="$TMP/kd-a"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p2"
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
+  (( rc == 0 )) || { fail "tarkin_stock_kernel_partition failed: $out"; return 1; }
+  [[ "$out" == *mmcblk0p2 ]] || { fail "expected .../mmcblk0p2, got: $out"; return 1; }
+  return 0
+}
+
+test_kernel_detection_root_b_selects_kern_b() {
+  # rootdev says p5 (ROOT-B). Expected: kernel p4 accepted, no cgpt needed.
+  local fx="$TMP/kd-b"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p4"
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p5" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
+  (( rc == 0 )) || { fail "tarkin_stock_kernel_partition failed: $out"; return 1; }
+  [[ "$out" == *mmcblk0p4 ]] || { fail "expected .../mmcblk0p4, got: $out"; return 1; }
+  return 0
+}
+
+test_kernel_detection_no_cgpt_needed() {
+  # No cgpt on PATH at all: derivation works purely from rootdev + block check.
+  local fx="$TMP/kd-nocgpt"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p2"
+  # Put a dummy cgpt that would fail if called - it must never be invoked.
+  cat > "$fx/cgpt" <<'CGPT'
+#!/bin/bash
+echo "cgpt must NOT be called" >&2
+exit 1
+CGPT
+  chmod +x "$fx/cgpt"
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
+  (( rc == 0 )) || { fail "selection failed without usable cgpt: $out"; return 1; }
+  [[ "$out" == *mmcblk0p2 ]] || { fail "expected .../mmcblk0p2, got: $out"; return 1; }
+  return 0
+}
+
+test_kernel_detection_guid_absent_selection_works() {
+  # No cgpt at all: selection based on rootdev mapping only.
+  local fx="$TMP/kd-no-guid"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p2"
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
+  (( rc == 0 )) || { fail "selection failed without any cgpt/GUID: $out"; return 1; }
+  [[ "$out" == *mmcblk0p2 ]] || { fail "expected .../mmcblk0p2, got: $out"; return 1; }
+  return 0
+}
+
+test_kernel_detection_label_absent_selection_works() {
+  # No cgpt label available: selection based on rootdev mapping only.
+  local fx="$TMP/kd-no-label"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p4"
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p5" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
+  (( rc == 0 )) || { fail "selection failed without cgpt label: $out"; return 1; }
+  [[ "$out" == *mmcblk0p4 ]] || { fail "expected .../mmcblk0p4, got: $out"; return 1; }
+  return 0
+}
+
+test_kernel_detection_unknown_partition_refused() {
+  # rootdev returns p7, which is not p3 or p5. Expected: refusal.
+  local fx="$TMP/kd-p7"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p6"
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p7" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
+  (( rc != 0 )) || { fail "unknown partition p7 was accepted"; return 1; }
+  return 0
+}
+
+test_kernel_detection_missing_kernel_device_refused() {
+  # rootdev says p3 but the derived kernel device /dev/mmcblk0p2 does not exist.
+  # Expected: refusal.
+  local fx="$TMP/kd-missing"
+  rm -rf "$fx"; mkdir -p "$fx"
+  # mmcblk0p2 is NOT created - the derived kernel path won't exist
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
+  (( rc != 0 )) || { fail "missing kernel device was accepted"; return 1; }
+  return 0
+}
+
+t_run "rootdev p3 selects kernel p2"             test_kernel_detection_root_a_selects_kern_a
+t_run "rootdev p5 selects kernel p4"             test_kernel_detection_root_b_selects_kern_b
+t_run "no cgpt needed at all"                    test_kernel_detection_no_cgpt_needed
+t_run "GUID absent: selection still works"       test_kernel_detection_guid_absent_selection_works
+t_run "Label absent: selection still works"      test_kernel_detection_label_absent_selection_works
+t_run "unknown root p7 refused"                  test_kernel_detection_unknown_partition_refused
+t_run "missing kernel device refused"            test_kernel_detection_missing_kernel_device_refused
+
+# ---------------------------------------------------------------------------
+# Integration tests: full tarkin_recover_kernel path (what install-usb.sh calls)
+# ---------------------------------------------------------------------------
+test_integration_root_p3_reads_p2() {
+  # Full path: install-usb.sh calls tarkin_recover_kernel which calls
+  # tarkin_stock_kernel_partition. ROOT p3 must yield kernel p2, read via dd,
+  # with no cgpt/GUID/label check blocking the read.
+  setup_signed_fixture || return 1
+  write_real_futility
+  ln -sf "$FX/stock.bin" "$TMP/mmcblk0p2"
+  ln -sf /dev/null "$TMP/mmcblk0p3"
+  rm -rf "$TMP/ex3"; mkdir -p "$TMP/ex3"
+  local out rc
+  out="$(env PATH="$TMP/realfut:$PATH" TARKIN_VBOOT_REPO="$ROOT" DEVKEYS_DIR="$FX/devkeys" \
+      DEVICETREE_DIR="$FX/device-tree" ROOTDEV="$MOCK/rootdev" \
+      MOCK_ROOT="$TMP/mmcblk0p3" MOCK_DISK="$TMP/mmcblk0" \
+      TARKIN_TEST_NO_ROOT=1 TARKIN_TEST_ALLOW_REGULAR=1 FORCE_ARCH=aarch64 \
+      bash "$RECOVERY/extract-kernel.sh" --out "$TMP/ex3" 2>&1)"; rc=$?
+  (( rc == 0 )) || { fail "full recovery path failed for root p3: $(tail -6 <<<"$out")"; return 1; }
+  # The report must name mmcblk0p2 as the kernel partition
+  grep -q "kernel partition: $TMP/mmcblk0p2" <<<"$out" \
+    || fail "root p3 did not derive kernel p2: $(grep 'kernel partition' <<<"$out")"
+  # p1 (stateful) must never be consulted
+  grep -q 'mmcblk0p1' <<<"$out" && { fail "p1 was consulted as a kernel"; return 1; }
+  # The recovery copy must exist and match the source
+  [[ -s "$TMP/ex3/stock.bin" ]] || { fail "no recovery copy was kept"; return 1; }
+  local before after
+  before="$(sha256sum "$FX/stock.bin" | awk '{print $1}')"
+  after="$(sha256sum "$TMP/ex3/stock.bin" | awk '{print $1}')"
+  [[ "$before" == "$after" ]] || { fail "the read was not byte-identical to the source"; return 1; }
+  return 0
+}
+
+test_integration_root_p5_reads_p4() {
+  # Same full path, root p5 → kernel p4.
+  setup_signed_fixture || return 1
+  write_real_futility
+  ln -sf "$FX/stock.bin" "$TMP/mmcblk0p4"
+  ln -sf /dev/null "$TMP/mmcblk0p5"
+  rm -rf "$TMP/ex5"; mkdir -p "$TMP/ex5"
+  local out rc
+  out="$(env PATH="$TMP/realfut:$PATH" TARKIN_VBOOT_REPO="$ROOT" DEVKEYS_DIR="$FX/devkeys" \
+      DEVICETREE_DIR="$FX/device-tree" ROOTDEV="$MOCK/rootdev" \
+      MOCK_ROOT="$TMP/mmcblk0p5" MOCK_DISK="$TMP/mmcblk0" \
+      TARKIN_TEST_NO_ROOT=1 TARKIN_TEST_ALLOW_REGULAR=1 FORCE_ARCH=aarch64 \
+      bash "$RECOVERY/extract-kernel.sh" --out "$TMP/ex5" 2>&1)"; rc=$?
+  (( rc == 0 )) || { fail "full recovery path failed for root p5: $(tail -6 <<<"$out")"; return 1; }
+  grep -q "kernel partition: $TMP/mmcblk0p4" <<<"$out" \
+    || fail "root p5 did not derive kernel p4: $(grep 'kernel partition' <<<"$out")"
+  [[ -s "$TMP/ex5/stock.bin" ]] || { fail "no recovery copy was kept"; return 1; }
+  local before after
+  before="$(sha256sum "$FX/stock.bin" | awk '{print $1}')"
+  after="$(sha256sum "$TMP/ex5/stock.bin" | awk '{print $1}')"
+  [[ "$before" == "$after" ]] || { fail "the read was not byte-identical to the source"; return 1; }
+  return 0
+}
+
+test_integration_no_cgpt_in_selection() {
+  # cgpt is present in PATH (required by tarkin_vboot_ready) but is never
+  # consulted during kernel partition selection. The mock cgpt returns garbage;
+  # if the script consulted it, the selection would fail. It does not.
+  setup_signed_fixture || return 1
+  write_real_futility
+  ln -sf "$FX/stock.bin" "$TMP/mmcblk0p2"
+  ln -sf /dev/null "$TMP/mmcblk0p3"
+  # A cgpt mock that returns garbage: it must never influence kernel selection.
+  mkdir -p "$TMP/cgptdir"
+  cat > "$TMP/cgptdir/cgpt" <<'CGPT'
+#!/bin/bash
+echo "garbage" >&2
+exit 1
+CGPT
+  chmod +x "$TMP/cgptdir/cgpt"
+  rm -rf "$TMP/exc"; mkdir -p "$TMP/exc"
+  local out rc
+  out="$(env PATH="$TMP/cgptdir:$TMP/realfut:$MOCK:$PATH" TARKIN_VBOOT_REPO="$ROOT" DEVKEYS_DIR="$FX/devkeys" \
+      DEVICETREE_DIR="$FX/device-tree" ROOTDEV="$MOCK/rootdev" \
+      MOCK_ROOT="$TMP/mmcblk0p3" MOCK_DISK="$TMP/mmcblk0" \
+      TARKIN_TEST_NO_ROOT=1 TARKIN_TEST_ALLOW_REGULAR=1 FORCE_ARCH=aarch64 \
+      bash "$RECOVERY/extract-kernel.sh" --out "$TMP/exc" 2>&1)"; rc=$?
+  (( rc == 0 )) || { fail "recovery failed even though cgpt is unusable: $(tail -6 <<<"$out")"; return 1; }
+  grep -q "kernel partition: $TMP/mmcblk0p2" <<<"$out" \
+    || fail "kernel partition not derived when cgpt returns garbage: $(grep 'kernel partition' <<<"$out")"
+  return 0
+}
+
+test_integration_guid_label_never_block() {
+  # Even with a cgpt mock that returns garbage GUID and label, the kernel
+  # partition must still be selected because GUID/label are not checked.
+  setup_signed_fixture || return 1
+  write_real_futility
+  ln -sf "$FX/stock.bin" "$TMP/mmcblk0p2"
+  ln -sf /dev/null "$TMP/mmcblk0p3"
+  # cgpt returns a wrong GUID and a wrong label: must be ignored.
+  local cgpt_dir="$TMP/cgptdir"
+  mkdir -p "$cgpt_dir"
+  cat > "$cgpt_dir/cgpt" <<'CGPT'
+#!/bin/bash
+case "$*" in
+  *"-t"*) printf 'DEADBEEF-0000-0000-0000-000000000000\n'; exit 0 ;;
+  *"-l"*) printf 'DATA\n'; exit 0 ;;
+  *) exit 1 ;;
+esac
+CGPT
+  chmod +x "$cgpt_dir/cgpt"
+  rm -rf "$TMP/exg"; mkdir -p "$TMP/exg"
+  local out rc
+  out="$(env PATH="$cgpt_dir:$TMP/realfut:$PATH" TARKIN_VBOOT_REPO="$ROOT" DEVKEYS_DIR="$FX/devkeys" \
+      DEVICETREE_DIR="$FX/device-tree" ROOTDEV="$MOCK/rootdev" \
+      MOCK_ROOT="$TMP/mmcblk0p3" MOCK_DISK="$TMP/mmcblk0" \
+      TARKIN_TEST_NO_ROOT=1 TARKIN_TEST_ALLOW_REGULAR=1 FORCE_ARCH=aarch64 \
+      bash "$RECOVERY/extract-kernel.sh" --out "$TMP/exg" 2>&1)"; rc=$?
+  (( rc == 0 )) || { fail "recovery was blocked by cgpt GUID/label: $(tail -6 <<<"$out")"; return 1; }
+  grep -q "kernel partition: $TMP/mmcblk0p2" <<<"$out" \
+    || fail "kernel partition refused despite valid mapping: $(grep 'kernel partition' <<<"$out")"
+  return 0
+}
+
+t_run "integration: root p3 reads p2 (full path)"   test_integration_root_p3_reads_p2
+t_run "integration: root p5 reads p4 (full path)"   test_integration_root_p5_reads_p4
+t_run "integration: no cgpt in selection"           test_integration_no_cgpt_in_selection
+t_run "integration: GUID/label never block"         test_integration_guid_label_never_block
+
 echo
 echo "== $((PASS+FAIL)) test(s): $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
+
