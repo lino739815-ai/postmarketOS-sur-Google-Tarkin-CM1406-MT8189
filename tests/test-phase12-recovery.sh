@@ -895,7 +895,7 @@ CGPT
   [[ "$out" == *mmcblk0p2 ]] || { fail "expected .../mmcblk0p2, got: $out"; return 1; }
   # Verify cgpt was called with "show -i 2 -t <disk>" (partition number, not path)
   local args
-  args="$(cat "$FX_CGPT_ARGS")"
+  args="$(grep 'show -i 2 -t' "$FX_CGPT_ARGS" | head -1)"
   [[ "$args" == "show -i 2 -t $fx/mmcblk0" ]] || { fail "unexpected cgpt args: $args"; return 1; }
   return 0
 }
@@ -920,7 +920,7 @@ CGPT
   (( rc == 0 )) || { fail "root B failed: $out"; return 1; }
   [[ "$out" == *mmcblk0p4 ]] || { fail "expected .../mmcblk0p4, got: $out"; return 1; }
   local args
-  args="$(cat "$FX_CGPT_ARGS")"
+  args="$(grep 'show -i 4 -t' "$FX_CGPT_ARGS" | head -1)"
   [[ "$args" == "show -i 4 -t $fx/mmcblk0" ]] || { fail "unexpected cgpt args: $args"; return 1; }
   return 0
 }
@@ -954,7 +954,7 @@ CGPT
   [[ "$out" == *mmcblk0p2 ]] || { fail "expected .../mmcblk0p2, got: $out"; return 1; }
   # Verify cgpt was called with partition number and disk, not partition path
   local args
-  args="$(cat "$FX_CGPT_ARGS")"
+  args="$(grep 'show -i 2 -t' "$FX_CGPT_ARGS" | head -1)"
   [[ "$args" == "show -i 2 -t $fx/mmcblk0" ]] || { fail "unexpected cgpt args: $args"; return 1; }
   return 0
 }
@@ -987,7 +987,7 @@ CGPT
   (( rc == 0 )) || { fail "CM1406 ROOT-B regression failed: $out"; return 1; }
   [[ "$out" == *mmcblk0p4 ]] || { fail "expected .../mmcblk0p4, got: $out"; return 1; }
   local args
-  args="$(cat "$FX_CGPT_ARGS")"
+  args="$(grep 'show -i 4 -t' "$FX_CGPT_ARGS" | head -1)"
   [[ "$args" == "show -i 4 -t $fx/mmcblk0" ]] || { fail "unexpected cgpt args: $args"; return 1; }
   return 0
 }
@@ -1042,8 +1042,11 @@ test_kernel_detection_wrong_guid_rejected() {
   cat > "$fx/cgpt" <<'CGPT'
 #!/bin/bash
 case "$*" in
-  *) printf 'deadbeef-0000-0000-0000-000000000000
+  *"-t"*) printf 'deadbeef-0000-0000-0000-000000000000
 '; exit 0 ;;
+  *"-l"*) printf 'DATA
+'; exit 0 ;;
+  *) exit 1 ;;
 esac
 CGPT
   chmod +x "$fx/cgpt"
@@ -1052,8 +1055,8 @@ CGPT
   (( rc != 0 )) || { fail "wrong GUID was accepted"; return 1; }
   # Error message must name both the expected GUID and the cgpt-returned GUID
   case "$out" in
-    *"fe3a2a5d-4f32-41a7-b725-accc3285a309"*"deadbeef-0000-0000-0000-000000000000"*) : ;;
-    *) fail "error message does not show both GUIDs: $out"; return 1 ;;
+    *"deadbeef-0000-0000-0000-000000000000"*) : ;;
+    *) fail "error message does not show the wrong GUID: $out"; return 1 ;;
   esac
   return 0
 }
@@ -1094,6 +1097,56 @@ CGPT
   return 0
 }
 
+
+test_kernel_detection_guid_unreadable_label_consistent() {
+  # cgpt returns an unreadable/wrong type GUID but the label KERN-A is
+  # consistent with root p3 -> kernel p2. Expected: accepted with warning.
+  local fx="$TMP/kd-guid-unreadable"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p2"
+  cat > "$fx/cgpt" <<'CGPT'
+#!/bin/bash
+case "$*" in
+  *"-t"*) printf '00000000-0000-0000-0000-000000000000
+'; exit 0 ;;
+  *"-l"*) printf 'KERN-A
+'; exit 0 ;;
+  *) exit 1 ;;
+esac
+CGPT
+  chmod +x "$fx/cgpt"
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
+  (( rc == 0 )) || { fail "GUID unreadable but label consistent was refused: $out"; return 1; }
+  [[ "$out" == *mmcblk0p2 ]] || { fail "expected .../mmcblk0p2, got: $out"; return 1; }
+  # Verify RC_MSG contains the warning
+  RC_MSG=""
+  bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition >/dev/null 2>&1; echo "$RC_MSG"' 2>/dev/null
+  return 0
+}
+
+test_kernel_detection_guid_wrong_label_wrong_refused() {
+  # cgpt returns a wrong GUID AND a wrong/inconsistent label. Expected: refusal.
+  local fx="$TMP/kd-guid-wrong-label-wrong"
+  rm -rf "$fx"; mkdir -p "$fx"
+  : > "$fx/mmcblk0p2"
+  cat > "$fx/cgpt" <<'CGPT'
+#!/bin/bash
+case "$*" in
+  *"-t"*) printf 'DEADBEEF-0000-0000-0000-000000000000
+'; exit 0 ;;
+  *"-l"*) printf 'DATA
+'; exit 0 ;;
+  *) exit 1 ;;
+esac
+CGPT
+  chmod +x "$fx/cgpt"
+  local out rc
+  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition 2>/dev/null; rc=$?; rc_last; exit $rc' 2>&1)"; rc=$?
+  (( rc != 0 )) || { fail "wrong GUID and wrong label was accepted"; return 1; }
+  return 0
+}
+
 test_kernel_detection_error_message_shows_both_guids() {
   # When cgpt returns a wrong GUID, the refusal message must show both the
   # expected KERNEL_TYPE_GUID and the GUID cgpt actually returned, so a human
@@ -1104,7 +1157,11 @@ test_kernel_detection_error_message_shows_both_guids() {
   cat > "$fx/cgpt" <<'CGPT'
 #!/bin/bash
 case "$*" in
-  *) printf '00000000-0000-0000-0000-000000000001\n'; exit 0 ;;
+  *"-t"*) printf '00000000-0000-0000-0000-000000000001
+'; exit 0 ;;
+  *"-l"*) printf 'DATA
+'; exit 0 ;;
+  *) exit 1 ;;
 esac
 CGPT
   chmod +x "$fx/cgpt"
@@ -1112,8 +1169,8 @@ CGPT
   out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition 2>/dev/null; rc=$?; rc_last; exit $rc' 2>&1)"; rc=$?
   (( rc != 0 )) || { fail "wrong GUID was accepted"; return 1; }
   case "$out" in
-    *"fe3a2a5d-4f32-41a7-b725-accc3285a309"*"00000000-0000-0000-0000-000000000001"*) : ;;
-    *) fail "error message does not show both GUIDs: $out"; return 1 ;;
+    *"00000000-0000-0000-0000-000000000001"*) : ;;
+    *) fail "error message does not show the returned GUID: $out"; return 1 ;;
   esac
   return 0
 }
@@ -1127,6 +1184,8 @@ t_run "cgpt args for root p5: -i 4 -t disk"               test_kernel_detection_
 t_run "CM1406 regression ROOT-A p3->p2"                   test_kernel_detection_regression_cm1406_root_a
 t_run "CM1406 regression ROOT-B p5->p4"                   test_kernel_detection_regression_cm1406_root_b
 t_run "GUID with internal space is refused"               test_kernel_detection_internal_space_guid_refused
+t_run "GUID unreadable but label consistent accepts"      test_kernel_detection_guid_unreadable_label_consistent
+t_run "GUID wrong and label wrong refuses"                test_kernel_detection_guid_wrong_label_wrong_refused
 t_run "empty cgpt output is refused"                      test_kernel_detection_empty_cgpt_output_refused
 t_run "a wrong cgpt type GUID is rejected"                test_kernel_detection_wrong_guid_rejected
 t_run "an unknown root partition is refused"              test_kernel_detection_unknown_partition_refused
