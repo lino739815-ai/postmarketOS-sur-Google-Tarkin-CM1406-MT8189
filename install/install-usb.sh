@@ -1347,6 +1347,15 @@ else
     || die "The kernel set could not be installed under /lib."
   sync
   state_set MODULES_KVER "$KVER"
+  # Defense-in-depth: verify the installed kernel set (layout, identity,
+  # firmware references). tarkin_install_kernel_set already validated during
+  # install; this double-checks that everything is where the kernel will
+  # look for it at boot. Warns but does not block: a warning means the stick
+  # boots but some hardware (e.g. Wi-Fi via missing firmware) may not work.
+  if ! verify_out="$(tarkin_verify_kernel_set "$MNT" "$KVER" 2>&1)"; then
+    echo "[!] Kernel module/firmware verification reported issues on the new root:" >&2
+    printf '%s\n' "$verify_out" | sed 's/^/   /' >&2
+  fi
 fi
 
 FW_DIR="$MNT$TARKIN_FIRMWARE_DIR/mediatek/mt7925"

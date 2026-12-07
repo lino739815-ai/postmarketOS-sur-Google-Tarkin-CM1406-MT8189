@@ -711,6 +711,11 @@ if tarkin_layout_report "$MNT" >/dev/null 2>&1; then vok "module/firmware layout
 else vbad "module/firmware layout on the new root"; fi
 if tarkin_module_ident_report "$MNT" "$KVER" >/dev/null 2>&1; then vok "module identity on the new root"
 else vbad "module identity on the new root"; fi
+if tarkin_firmware_refs_report "$MNT" "$KVER" >/dev/null 2>&1; then
+  vok "module firmware references on the new root"
+else
+  vbad "module firmware references on the new root"
+fi
 if command -v e2fsck >/dev/null 2>&1; then
   umount "$MNT" && sync
   if e2fsck -fn "$part2" >/dev/null 2>&1; then vok "ext4 filesystem is clean"
