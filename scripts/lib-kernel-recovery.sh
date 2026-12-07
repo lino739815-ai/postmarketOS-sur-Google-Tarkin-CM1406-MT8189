@@ -207,45 +207,28 @@ tarkin_kernel_partition_for_root() {
 }
 
 # tarkin_stock_kernel_partition: the resolved, validated path to the running
+# tarkin_stock_kernel_partition: the resolved, validated path to the running
 # kernel partition. Returns it on stdout; sets RC_MSG on failure.
+#
+# Derivation follows the reference project (codebutnotnerd) exactly:
+#   rootdev -s -> root partition (must be p3 or p5)
+#   rootdev -s -d -> parent disk
+#   kernel partition = root_num - 1 (p3->p2, p5->p4)
+#
+# No cgpt, no GUID, no label check: the reference project verifies only that
+# the derived block device exists. That is the entire validation.
 tarkin_stock_kernel_partition() {
-  local root part guid
+  local root part
   root="$(tarkin_running_root_partition)" || { RC_MSG="$(rc_last)"; return 1; }
   if ! part="$(tarkin_kernel_partition_for_root "$root")"; then
     RC_MSG="$(rc_last)"
     return 1
   fi
   tarkin_is_block "$part" || { rc_fail "the kernel partition $part does not exist (derived from root $root)"; return 1; }
-  # Last line of defence against the p1 mistake: what we are about to read must
-  # actually carry the ChromeOS kernel type GUID. cgpt may be absent in a
-  # reduced environment, in which case the -b test above had to do.
-  if command -v cgpt >/dev/null 2>&1; then
-    # cgpt takes a PARTITION NUMBER and a DISK, not a partition path:
-    #     cgpt show -i 2 -t /dev/mmcblk0
-    # Passing "/dev/mmcblk0p2" as the number makes cgpt fail, which this
-    # function reads as "cannot show the type" and refuses. On a real CM1406
-    # that would have blocked every kernel lookup -- the machine would look
-    # like a layout the code did not understand. The number is the one already
-    # derived above; the disk is its parent.
-    local pnum="${part##*[!0-9]}"
-    local pdisk
-    case "$part" in
-      *[0-9]) pdisk="${part%[0-9]}"; pdisk="${pdisk%p}" ;;   # mmcblk0p2 -> mmcblk0
-      *)       pdisk="${part%[0-9]}" ;;                        # sda2      -> sda
-    esac
-    guid="$(cgpt show -i "$pnum" -t "$pdisk" 2>/dev/null || true)"
-    if [[ -z "$guid" ]]; then
-      rc_fail "cgpt cannot show the type of $part; refusing to read an unidentified partition"
-      return 1
-    fi
-    case "$guid" in
-      *"${KERNEL_TYPE_GUID:-fe3a2a5d-4f32-41a7-b725-accc3285a309}"*) : ;;
-      *) rc_fail "$part is not a ChromeOS kernel partition (type $guid); the derived number is wrong on this layout, so nothing is read"
-         return 1 ;;
-    esac
-  fi
   printf '%s\n' "$part"
 }
+
+
 
 # ---------------------------------------------------------------------------
 # Tools and keys
