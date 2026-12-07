@@ -451,6 +451,12 @@ test_docs_reference_real_paths() {
   allow+=" tests/test-error-display.sh "
   allow+=" tests/test-usb-install-clean.sh "
   allow+=" tests/test-usb-wipe-security.sh "
+  # Paths in the external NixOS reference project
+  # (https://github.com/codebutnotnerd/boot-nixos-on-cm1406), referenced by
+  # PHASE-29.7A and PHASE-29.7B comparison docs. They are not part of this
+  # repository and never will be.
+  allow+=" scripts/build-nixos-rootfs.sh "
+  allow+=" install/install-nixos.sh "
   local f p rc=0 missing=0
   while IFS=$'\t' read -r f p; do
     [[ -n "$p" ]] || continue
