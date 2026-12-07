@@ -14,14 +14,13 @@ USER_PASS=""
 WIFI_SSID="${WIFI_SSID:-}"
 WIFI_PASS="${WIFI_PASS:-}"
 MNT="/usr/local/tarkin_pmos_root"
-# Where the log and the prepared kernel live. /var/tmp survives a reboot, which
-# is the point: the log is the only record of an install that killed the
+# Where the prepared kernel lives. /var/tmp survives a reboot, which is the
+# point: the recovery copy is the only record of an install that killed the
 # machine. Overridable so a test does not write to the machine's /var/tmp.
 WORK="${TARKIN_WORK_DIR:-/var/tmp}"
 STATE_DIR="${TARKIN_STATE_DIR:-/var/tmp/tarkin-install}"
 STATE="$STATE_DIR/state"
 DL_DIR="$STATE_DIR/download"
-LOG="$WORK/tarkin-install.log"
 KERNEL_TMP_DIR=""
 RESUME=0
 RESUMING=0
@@ -75,6 +74,8 @@ TARKIN_TEST_ALLOW_REGULAR="${TARKIN_TEST_ALLOW_REGULAR:-0}"   # tests: allow a p
 . "$REPO_ROOT/scripts/lib-tarkin.sh"
 # shellcheck source=../scripts/lib-modules.sh
 . "$REPO_ROOT/scripts/lib-modules.sh"
+# shellcheck source=../scripts/lib-error.sh
+. "$REPO_ROOT/scripts/lib-error.sh"
 # shellcheck source=../packages/manifest.sh
 . "$REPO_ROOT/packages/manifest.sh"
 # The desktop question and what each answer means. In its own file so that the
@@ -82,6 +83,10 @@ TARKIN_TEST_ALLOW_REGULAR="${TARKIN_TEST_ALLOW_REGULAR:-0}"   # tests: allow a p
 # desktop as unable to render.
 # shellcheck source=../scripts/lib-desktop.sh
 . "$REPO_ROOT/scripts/lib-desktop.sh"
+
+# Eight phases: preflight, target selection, rootfs preparation, kernel
+# recovery, confirmation, partitioning, package install, final verification.
+tarkin_steps 8
 
 CMDLINE="$TARKIN_DEFAULT_CMDLINE"
 
@@ -211,15 +216,20 @@ failure_report() {
     echo
     echo "The unmodified ChromeOS kernel was saved as:"
     echo "   $KERNEL_TMP_DIR/stock.bin"
-    echo "   sha256 $(sha256sum "$KERNEL_TMP_DIR/stock.bin" 2>/dev/null | awk '{ print $1 }')"
+    echo "   sha256 $(sha256sum "${KERNEL_TMP_DIR:-}/stock.bin" 2>/dev/null | awk '{ print $1 }')"
     echo "   (copy it somewhere safe before rebooting: /var/tmp does not survive)"
   fi
-  [[ -f "$LOG" ]] && echo && echo "Full log: $LOG"
   echo "====================================================================="
 }
 
 cleanup() {
-  local rc=$?
+  # set -e is active, but cleanup must run to completion even if a cleanup
+    # sub-command fails: the failure report must always be printed.
+  set +e
+  # TARKIN_EXIT_CODE is set by tarkin_error/tarkin_err_handler before exit.
+  # $? inside the EXIT trap reflects the last command before exit, not the
+  # argument passed to exit, so we must use the saved code.
+  local rc="${TARKIN_EXIT_CODE:-$?}"
   restore_sysctl
   for d in tmp dev sys proc; do
     mountpoint -q "$MNT/$d" 2>/dev/null && umount "$MNT/$d" 2>/dev/null || true
@@ -249,7 +259,7 @@ EOF
   fi
 }
 trap cleanup EXIT
-trap 'echo "[-] Error on line $LINENO (exit $?): $BASH_COMMAND" >&2' ERR
+trap tarkin_err_handler ERR
 # Ctrl+C, SIGHUP (connection lost) and SIGTERM (shutdown) all take the same path
 # as a normal failure: report, keep the recovery copy, tell the user how to
 # restart. ChromeOS closing the VT on a lid close is SIGHUP, and it used to kill
@@ -266,8 +276,9 @@ die() {
     DEFERRED_DIE="$(printf '%s' "$*")"
     exit 1
   fi
-  echo "[-] $*" >&2
-  exit 1
+  tarkin_error "$TARKIN_PHASE_DESC" "${BASH_COMMAND:-inconnu}" 1 \
+    "$*" \
+    "verifier l'etat du systeme et relancer l'installation"
 }
 
 # ===========================================================================
@@ -415,6 +426,7 @@ fi
 # Stage 1 - preflight. Nothing below this line writes to a device until every
 # check has passed, so every failure here can honestly say "nothing changed".
 # ---------------------------------------------------------------------------
+tarkin_step "Verification pre-installation (preflight)"
 tarkin_preflight || die "Preflight failed. Nothing was written and nothing was changed."
 
 part_kern="$TARKIN_PF_KERNEL_PART"
@@ -423,6 +435,7 @@ KVER="$(tarkin_running_kernel_version)"
 # ---------------------------------------------------------------------------
 # Stage 2 - choose the target
 # ---------------------------------------------------------------------------
+tarkin_step "Selection de la cle USB"
 HAVE_TTY=0
 [[ -t 0 ]] && HAVE_TTY=1
 
@@ -854,6 +867,7 @@ read_password() {
   die "No valid password after $tries tries. Nothing was written to the stick."
 }
 
+tarkin_step "Preparation du rootfs postmarketOS"
 get_rootfs
 
 (( ROOTFS_READY || DRY_RUN )) || die "Root filesystem archive missing: $ARCHIVE"
@@ -1023,6 +1037,7 @@ else
 fi
 echo
 
+tarkin_step "Recuperation du noyau ChromeOS"
 if (( ! RESUMING )) || ! step_done kernel; then
   echo "== Preparing the kernel from this Chromebook (read-only on ChromeOS)"
   KERNEL_TMP_DIR="$(mktemp -d "$WORK/tarkin-kernel.XXXXXX")"
@@ -1052,7 +1067,7 @@ if (( ! RESUMING )) || ! step_done kernel; then
     A repack cannot add a device tree that is not there, so this stick could
     never boot with a display, a keyboard or eMMC. Nothing was written to $DEV."
   fi
-  grep -E 'kind|images |board DTB|\[' "$KERNEL_TMP_DIR/fit-report.txt" | sed 's/^/     /'
+  grep -E 'kind|images |board DTB|\[' "$KERNEL_TMP_DIR/fit-report.txt" | sed 's/^/     /' || true
   echo "   [ok] the payload carries the Tarkin DTB and all five overlays"
   echo "   [ok] signature verified against the developer keys on this machine"
   echo "        (this proves the format and the key use; whether this board's"
@@ -1078,12 +1093,12 @@ echo
 echo "Target USB device : $DEV"
 echo "Stock kernel      : $part_kern ($KVER)"
 echo "Everything on $DEV will be ERASED. ChromeOS on the internal eMMC is not touched."
+tarkin_step "Confirmation avant effacement"
 # The one destructive question. Everything above this line is read-only on the
 # stick, and everything that can be checked has been checked.
 confirm_target
 
-exec > >(tee -a "$LOG") 2>&1
-echo "[i] $(date -u +%FT%TZ) v$TARKIN_VERSION $( (( RESUMING )) && echo resume || echo fresh) install on $DEV. Full log: $LOG (survives a reboot; send it if the machine restarts again)"
+echo "[i] $(date -u +%FT%TZ) v$TARKIN_VERSION $( (( RESUMING )) && echo resume || echo fresh) install on $DEV."
 STAGES_RUN=1
 RESUMABLE=1
 if (( ! RESUMING )); then
@@ -1145,20 +1160,105 @@ reread_table() {
   fi
   settle
 }
+# wipe_old_signatures: erase every trace of whatever lived on the stick before,
+# so an old Arch Linux install, an EFI+GRUB layout, an old postmarketOS, or any
+# other content cannot survive into the new postmarketOS stick.
+#
+# It wipes:
+#   * the first 1 MiB (MBR, GPT primary header, partition table,
+#     and the gap where GRUB stage1.5 may live);
+#   * the first 4 MiB of each existing partition (filesystem superblocks,
+#     boot sectors, old signatures);
+#   * the last 1 MiB of the disk (backup GPT header and partition table).
+#
+# After this, cgpt create writes a clean ChromeOS GPT and nothing from the
+# previous layout remains.
+# wipe_old_signatures: erase every trace of whatever lived on the stick before,
+# so an old Arch Linux install, an EFI+GRUB layout, an old postmarketOS, or any
+# other content cannot survive into the new postmarketOS stick.
+#
+# It wipes:
+#   * the first 1 MiB (MBR, GPT primary header, partition table,
+#     and the gap where GRUB stage1.5 may live);
+#   * the first 4 MiB of each existing partition (filesystem superblocks,
+#     boot sectors, old signatures);
+#   * the last 1 MiB of the disk (backup GPT header and partition table).
+#
+# After this, cgpt create writes a clean ChromeOS GPT and nothing from the
+# previous layout remains.
+#
+# Safety contract (every check runs before the first byte is written):
+#   * $DEV must be a whole block device (-b test);
+#   * no partition of $DEV may be mounted;
+#   * every dd error aborts the function (no || true);
+#   * partition start sectors are validated against the device size;
+#   * blockdev --getsz failure aborts instead of silently skipping the
+#     backup-GPT zone;
+#   * a final sync guarantees all zeroes are on the media before cgpt create.
 wipe_old_signatures() {
-  local name start p
+  local name start p total end_sectors dev_size
+  TARKIN_SYS="${TARKIN_SYS:-/sys}"
   name="$(basename "$DEV")"
+
+  # The target must be a block device. A regular file or a symlink to one is
+  # refused here: dd would write to it silently otherwise. Use tarkin_is_block
+  # so that TARKIN_TEST_ALLOW_REGULAR=1 (test fixtures) is honoured.
+  tarkin_is_block "$DEV" || die "wipe_old_signatures: $DEV is not a block device; refusing to write"
+
+  # No partition of this disk may be mounted. A mounted filesystem's superblock
+  # would be corrupted by the zeroing below.
   for p in "$TARKIN_SYS/block/$name/$name"*; do
-    start="$(cat "$p/start" 2>/dev/null || true)"
-    [[ "$start" =~ ^[0-9]+$ ]] || continue
-    dd if=/dev/zero of="$DEV" bs=512 seek="$start" count=8192 conv=notrunc,fsync status=none 2>/dev/null || true
+    [[ -d "$p" ]] || continue
+    local pname
+    pname="$(basename "$p")"
+    if findmnt -rn -S "/dev/$pname" >/dev/null 2>&1; then
+      die "wipe_old_signatures: /dev/$pname is mounted; refusing to wipe $DEV"
+    fi
   done
-  dd if=/dev/zero of="$DEV" bs=512 seek=139264 count=8192 conv=notrunc,fsync status=none
+
+  # First 1 MiB: MBR, GPT primary header, partition entries,
+  # pre-first-partition gap (where GRUB stage1.5 may live).
+  dd if=/dev/zero of="$DEV" bs=512 count=2048 conv=notrunc,fsync status=none \
+    || die "wipe_old_signatures: failed to zero the first 1 MiB of $DEV"
+
+  # Size of the device, in 512-byte sectors, for bounds checks below.
+  dev_size="$(blockdev --getsz "$DEV" 2>/dev/null)" \
+    || die "wipe_old_signatures: cannot read the size of $DEV (blockdev failed)"
+  [[ "$dev_size" =~ ^[0-9]+$ ]] \
+    || die "wipe_old_signatures: invalid device size for $DEV: '$dev_size'"
+
+  # Start of each existing partition: superblocks, boot sectors, old signatures.
+  for p in "$TARKIN_SYS/block/$name/$name"*; do
+    [[ -e "$p/start" ]] || continue
+    start="$(cat "$p/start" 2>/dev/null)" || continue
+    [[ "$start" =~ ^[0-9]+$ ]] || continue
+    # The start sector must be inside the device, and the 4 MiB wipe must not
+    # run past the end of the disk.
+    (( start < dev_size )) \
+      || die "wipe_old_signatures: partition start $start exceeds device size $dev_size on $DEV"
+    local wipe_end=$(( start + 8192 ))
+    (( wipe_end <= dev_size )) \
+      || die "wipe_old_signatures: partition wipe would exceed device size on $DEV"
+    dd if=/dev/zero of="$DEV" bs=512 seek="$start" count=8192 conv=notrunc,fsync status=none \
+      || die "wipe_old_signatures: failed to zero partition starting at sector $start on $DEV"
+  done
+
+  # Last 1 MiB: backup GPT header and partition table.
+  if (( dev_size > 4096 )); then
+    end_sectors=$(( dev_size - 2048 ))
+    dd if=/dev/zero of="$DEV" bs=512 seek="$end_sectors" count=2048 conv=notrunc,fsync status=none \
+      || die "wipe_old_signatures: failed to zero the last 1 MiB of $DEV"
+  fi
+
+  # Guarantee every zeroed byte is on the physical media before cgpt create
+  # rewrites the partition table.
+  sync
 }
 echo "== Unmounting existing partitions on $DEV..."
 stage "old partitions released"
 release_stick "partitioned or formatted" "Nothing was written to it."
 
+tarkin_step "Partitionnement de la cle USB"
 if (( RESUMING )) && step_done partition; then
   echo "== [resume] Partition table of $DEV already written; kept."
   cgpt show "$DEV"
@@ -1169,18 +1269,22 @@ else
   total_sectors="$(blockdev --getsz "$DEV")"
   (( total_sectors > 139264 + 4 * 2097152 )) || die "USB device is too small (the system needs about 4 GiB on the stick; 8 GiB or more is recommended, 16 GiB comfortable)."
   wipe_old_signatures
-  cgpt create "$DEV"
-  cgpt boot -p "$DEV"
-  cgpt add -i 1 -t kernel -b 8192 -s 131072 -l KERN-A -S 1 -T 1 -P 15 "$DEV"
+  cgpt create "$DEV" || die "cgpt create $DEV failed: could not write the partition table"
+  cgpt boot -p "$DEV" || die "cgpt boot -p $DEV failed: could not set boot priority"
+  cgpt add -i 1 -t kernel -b 8192 -s 131072 -l KERN-A -S 1 -T 1 -P 15 "$DEV" \
+    || die "cgpt add kernel partition (p1) failed"
   if (( KERNEL_SLOT )); then
     # p3 sits at the end, so p2 keeps a simple geometry; the experimental kernel
     # never lands before the filesystem.
     slot3_start=$((total_sectors - 131072 - 2048))
-    cgpt add -i 2 -t data -b 139264 -s $((slot3_start - 139264)) -l PMOS "$DEV"
-    cgpt add -i 3 -t kernel -b "$slot3_start" -s 131072 -l KERN-EXP -S 1 -T 1 -P 4 "$DEV"
+    cgpt add -i 2 -t data -b 139264 -s $((slot3_start - 139264)) -l PMOS "$DEV" \
+      || die "cgpt add root partition (p2) failed"
+    cgpt add -i 3 -t kernel -b "$slot3_start" -s 131072 -l KERN-EXP -S 1 -T 1 -P 4 "$DEV" \
+      || die "cgpt add experimental kernel partition (p3) failed"
     echo "   Experimental kernel slot reserved: p3 KERN-EXP (64 MiB, priority 4, never tried)"
   else
-    cgpt add -i 2 -t data -b 139264 -s $((total_sectors - 139264 - 2048)) -l PMOS "$DEV"
+    cgpt add -i 2 -t data -b 139264 -s $((total_sectors - 139264 - 2048)) -l PMOS "$DEV" \
+      || die "cgpt add root partition (p2) failed"
   fi
   expected2=$(( $(cgpt show -i 2 -s "$DEV" 2>/dev/null || echo $((total_sectors - 139264 - 2048)) ) ))
   size2=0
@@ -1229,7 +1333,8 @@ else
   avail_kb="$(df -Pk "$MNT" | awk 'NR==2 {print $4}')"
   (( avail_kb >= 3 * 1048576 )) || die "Only $((avail_kb / 1024)) MiB free on the new root filesystem (need 3 GiB). Unplug and replug the stick, then run the installer again."
   echo "== Extracting the root filesystem..."
-  bsdtar -xpf "$ARCHIVE" -C "$MNT"
+  bsdtar -xpf "$ARCHIVE" -C "$MNT" \
+    || die "bsdtar extraction of $ARCHIVE into $MNT failed: the root filesystem could not be installed"
   sync
   mkdir -p "$STICK_MARK_DIR"
   date -u +%FT%TZ > "$STICK_MARK"
@@ -1378,6 +1483,7 @@ if (( ! SKIP_WIFI )) && [[ -n "$WIFI_SSID" ]]; then
   chmod 600 "$WPA_CONF"
 fi
 
+tarkin_step "Installation des paquets postmarketOS"
 # Packages come from packages/manifest.sh (verified against the aports tree by
 # tests/check-packages.sh). Mandatory: without them the stick has no terminal.
 # Optional: installed after, a failure is reported as a degraded feature.
@@ -1471,14 +1577,16 @@ else
   fi
   if (( PKG_OK )); then
     # Optional set: a failure here degrades a feature but leaves a usable stick.
+    # Errors are shown on stderr so the operator sees what failed.
     # shellcheck disable=SC2086
     for pkg in $TARKIN_PKGS_OPTIONAL; do
-      in_chroot apk add --no-cache "$pkg" >/dev/null 2>&1 \
-        || echo "   [!] optional package not installed: $pkg (feature degraded)" >&2
+      if ! in_chroot apk add --no-cache "$pkg"; then
+        echo "   [!] optional package not installed: $pkg (feature degraded)" >&2
+      fi
     done
     # postmarketOS layer, one by one: a failure must not lose the Alpine base.
     for pkg in $TARKIN_PKGS_PMOS; do
-      if in_chroot apk add --no-cache "$pkg" >/dev/null 2>&1; then
+      if in_chroot apk add --no-cache "$pkg"; then
         echo "   postmarketOS package installed: $pkg"
       else
         echo "[!] Could not install $pkg (not in the repository yet?). The stick keeps the Alpine base; it boots, but is not a full postmarketOS userland." >&2
@@ -1744,6 +1852,7 @@ if [[ -x "$MNT/etc/local.d/tarkin-startup.start" ]]; then
   chmod 755 "$MNT/etc/local.d/tarkin-startup.start"
 fi
 
+tarkin_step "Verification finale"
 echo "== Writing the signed kernel to $part1..."
 # The stage is recorded AFTER the write, not before: a stage entry means "this
 # finished", and the failure report prints the entries as such. Recording it

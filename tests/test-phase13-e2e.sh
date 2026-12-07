@@ -282,7 +282,12 @@ case "$*" in
 esac
 BLKID
   chmod +x "$W/bin/blkid"
-  for c in findmnt mountpoint sync; do
+  # findmnt answers "is this device mounted?" -- for the fixture nothing is
+  # mounted, so it must exit 1 (not found). exit 0 would make the installer
+  # believe every partition is mounted and refuse to wipe.
+  printf '#!/bin/bash\nexit 1\n' > "$W/bin/findmnt"
+  chmod +x "$W/bin/findmnt"
+  for c in mountpoint sync; do
     printf '#!/bin/bash\nexit 0\n' > "$W/bin/$c"
     chmod +x "$W/bin/$c"
   done
@@ -641,7 +646,13 @@ make_partition_nodes() {
   sudo -n rm -f /dev/sda1 /dev/sda2 2>/dev/null || true
   sudo -n ln -sf "$W/kern.bin" /dev/sda1 2>/dev/null || true
   sudo -n ln -sf "$W/part2.img" /dev/sda2 2>/dev/null || true
-  : > "$W/part2.img"
+  # The installer re-reads partition sizes through blockdev, which follows the
+  # symlink to part2.img. A 0-byte file makes blockdev report 0 sectors, which
+  # fails the partition-size guard before the kernel write is ever reached.
+  # Give part2.img a realistic sparse size so blockdev reports enough sectors
+  # for the size check to pass (stick is 16 GB; root partition needs about
+  # 15 GB after the kernel slot and GPT overhead).
+  truncate -s 15G "$W/part2.img" 2>/dev/null || : > "$W/part2.img"
 }
 
 test_a_failed_kernel_write_says_the_stick_is_half_written() {
