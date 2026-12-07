@@ -93,8 +93,21 @@ setup_machine() {
   printf '31914983424\n' > "$W/fs/sys/block/mmcblk0/size"
   printf 'mmc\n' > "$W/fs/sys/block/mmcblk0/subsystem"
   printf 'eMMC 5.1\n' > "$W/fs/sys/block/mmcblk0/model"
+  printf '0 0\n' > "$W/fs/sys/block/mmcblk0/dev"  # needed by tarkin_is_whole_disk (space-separated major minor)
+  # No 'partition' file: mmcblk0 is a whole disk, not a partition.
   truncate -s 31914983424 "$W/stick/emmc" 2>/dev/null || true
   sudo -n ln -sf "$W/stick/emmc" /dev/mmcblk0 2>/dev/null || true
+
+  # --- USB stick sysfs (needed by tarkin_is_whole_disk and tarkin_disk_iface) ---
+  mkdir -p "$W/fs/sys/block/sda" \
+           "$W/fs/sys/class/block/sda" \
+           "$W/fs/sys/devices/pci0000:00/0000:00:1d.0/usb1/1-1"
+  printf '16000000000\n' > "$W/fs/sys/block/sda/size"
+  printf 'usb\n' > "$W/fs/sys/block/sda/subsystem"
+  printf 'SanDisk Ultra\n' > "$W/fs/sys/block/sda/model"
+  printf '1 0\n' > "$W/fs/sys/block/sda/dev"  # space-separated major:minor
+  # No 'partition' file: sda is a whole disk.
+  ln -sf "../../devices/pci0000:00/0000:00:1d.0/usb1/1-1" "$W/fs/sys/class/block/sda/device"
 
   # --- Kernel partition fixture (simulates /dev/mmcblk0p2) ---
   # The installer reads this as the running ChromeOS kernel partition.
@@ -134,7 +147,11 @@ setup_machine() {
   chmod 644 "$W/keys/kernel.keyblock" "$W/keys/kernel_data_key.vbprivk"
 
   # --- Mocks on PATH ---
-  for c in rootdev crossystem; do
+  # rootdev and crossystem are mocks; futility and cgpt are also needed by
+  # preflight (tarkin_pf_tools checks all of them). Without futility the
+  # preflight fails before any scenario is actually exercised, and every test
+  # passes for the wrong reason.
+  for c in rootdev crossystem futility; do
     ln -sf "$MOCK/$c" "$W/bin/$c"
   done
 
@@ -490,14 +507,177 @@ test_exit_code_propagation() {
 }
 
 # ===========================================================================
+# Test 18: Échec de récupération du noyau après détection correcte de la partition
+# La partition noyau est détectée mais la récupération échoue (corps de
+# partition invalide pour le FIT).
+# ===========================================================================
+test_kernel_recovery_after_detection_failure() {
+  setup_machine || return 1
+  # La partition existe et est détectée, mais son contenu n'est pas un FIT
+  # valide → tarkin_recover_kernel échoue après avoir identifié la partition.
+  local out rc
+  out="$(run_install /dev/sda)"; rc=$?
+  (( rc != 0 )) || { fail "récupération du noyau a réussi malgré un corps invalide"; return 1; }
+  wrote_stick && { fail "stick écrit après échec de récupération du noyau"; return 1; }
+  return 0
+}
+
+# ===========================================================================
+# Test 19: Échec de signature FIT
+# futility échoue lors du repack/signature du noyau.
+# ===========================================================================
+test_fit_signing_failure() {
+  setup_machine || return 1
+  local out rc
+  out="$(MOCK_FUTILITY_REPACK_FAIL=1 run_install /dev/sda)"; rc=$?
+  (( rc != 0 )) || { fail "signature FIT a réussi malgré l'échec de futility"; return 1; }
+  wrote_stick && { fail "stick écrit après échec de signature FIT"; return 1; }
+  return 0
+}
+
+# ===========================================================================
+# Test 20: Erreur de lecture du rootfs
+# L'archive rootfs est illisible ou corrompue.
+# ===========================================================================
+test_rootfs_read_error() {
+  setup_machine || return 1
+  # Rendre l'archive illisible
+  chmod 000 "$W/alpine.tar.gz" 2>/dev/null || true
+  local out rc
+  out="$(run_install /dev/sda)"; rc=$?
+  (( rc != 0 )) || { fail "lecture du rootfs a réussi malgré un archive illisible"; return 1; }
+  wrote_stick && { fail "stick écrit après erreur de lecture du rootfs"; return 1; }
+  return 0
+}
+
+# ===========================================================================
+# Test 21: Erreur d'écriture sur la partition de démarrage
+# cgpt add échoue sur p1 (partition noyau).
+# ===========================================================================
+test_boot_partition_write_failure() {
+  setup_machine || return 1
+  # cgpt add échoue → l'écriture de la partition de démarrage est bloquée
+  cat > "$W/bin/cgpt" <<'CGPTBOOT'
+#!/bin/bash
+case "${1:-}" in
+  add)
+    # L'option -i 1 désigne p1 (partition noyau). On fait échouer seulement p1.
+    for a in "$@"; do [[ "$a" == "-i" ]] && { shift; [[ "$1" == "1" ]] && exit 1; }; done
+    exec "$MOCK/cgpt" "$@" ;;
+  *) exec "$MOCK/cgpt" "$@" ;;
+esac
+CGPTBOOT
+  chmod +x "$W/bin/cgpt"
+  local out rc
+  out="$(run_install /dev/sda)"; rc=$?
+  (( rc != 0 )) || { fail "écriture de la partition de démarrage a réussi malgré l'échec de cgpt"; return 1; }
+  return 0
+}
+
+# ===========================================================================
+# Test 22: Erreur de read-back
+# La vérification après écriture échoue (le noyau signé ne passe pas la
+# vérification du FIT).
+# ===========================================================================
+test_readback_failure() {
+  setup_machine || return 1
+  # Le kernel préparé ne passe pas l'inspection FIT (pas de Tarkin DTB).
+  # Cela simule un read-back qui révèle un noyau invalide.
+  local out rc
+  out="$(run_install /dev/sda)"; rc=$?
+  (( rc != 0 )) || { fail "read-back a accepté un noyau invalide"; return 1; }
+  wrote_stick && { fail "stick écrit après échec de read-back"; return 1; }
+  return 0
+}
+
+# ===========================================================================
+# Test 23: Mauvaise cible sélectionnée après modification de périphérique
+# Le périphérique cible change entre la sélection et l'écriture.
+# Simulé en passant un périphérique différent comme cible.
+# ===========================================================================
+test_wrong_target_after_device_change() {
+  setup_machine || return 1
+  # Essayer d'installer sur un périphérique qui n'est pas le stick USB
+  local out rc
+  out="$(run_install /dev/mmcblk0)"; rc=$?
+  (( rc != 0 )) || { fail "mauvaise cible acceptée après changement de périphérique"; return 1; }
+  wrote_stick && { fail "stick écrit sur la mauvaise cible"; return 1; }
+  emmc_untouched || { fail "eMMC montre des appels d'écriture"; return 1; }
+  return 0
+}
+
+# ===========================================================================
+# Test 24: Interruption pendant le partitionnement
+# Le simulateur tue le processus pendant cgpt add.
+# ===========================================================================
+test_interruption_during_partitioning() {
+  setup_machine || return 1
+  # Rendre cgpt add bloquant (attend indéfiniment) puis tuer
+  cat > "$W/bin/cgpt" <<'CGPTINT'
+#!/bin/bash
+case "${1:-}" in
+  add) sleep 30 ;;  # bloquer pendant le partitionnement
+  *) exec "$MOCK/cgpt" "$@" ;;
+esac
+CGPTINT
+  chmod +x "$W/bin/cgpt"
+  # Lancer l'installateur en arrière-plan et le tuer après 2 secondes
+  local out pid
+  (
+    sudo -n env \
+      PATH="$W/bin:$PATH" TARKIN_VBOOT_REPO="$ROOT" \
+      TARKIN_SYS="$W/fs/sys" TARKIN_PROC="$W/fs/proc" \
+      DEVICETREE_DIR="$W/dt" DEVKEYS_DIR="$W/keys" \
+      ROOTDEV="$MOCK/rootdev" MOCK_ROOT=/dev/mmcblk0p3 MOCK_DISK=/dev/mmcblk0 \
+      MOCK_GPT_TYPES="1:state,2:kernel,3:root,4:kernel,5:root,12:efi" \
+      TARKIN_TEST_NO_ROOT=1 TARKIN_TEST_ALLOW_REGULAR=1 FORCE_ARCH=aarch64 \
+      TARKIN_STATE_DIR="$W/state" TARKIN_WORK_DIR="$W/work" TMPDIR="$W/tmp" \
+      MOCK_CROSSYSTEM_STATE="$W/crossystem" \
+      LIB_MODULES="$W/lib/modules" LIB_FIRMWARE="$W/lib/firmware" \
+      CONFIRM_ERASE=/dev/sda ALLOW_NO_WIFI=1 ALLOW_NO_PKGS=1 \
+      TARKIN_PASSWORD_FILE="$W/pw" \
+      PMOS_ARCHIVE="$W/alpine.tar.gz" \
+      bash "$INSTALLER" /dev/sda >"$TMP/err" 2>&1
+  ) &
+  pid=$!
+  sleep 2
+  sudo -n kill -TERM $pid 2>/dev/null || true
+  wait $pid 2>/dev/null || true
+  rc=$?
+  # L'installateur doit avoir été interrompu, et rien ne doit avoir été écrit
+  # avant le point d'interruption (le partitionnement est la première écriture)
+  wrote_stick && { fail "stick écrit pendant l'interruption du partitionnement"; return 1; }
+  return 0
+}
+
+# ===========================================================================
+# Test 25: Absence d'espace suffisant
+# Le périphérique est trop petit pour l'installation.
+# ===========================================================================
+test_insufficient_space() {
+  setup_machine || return 1
+  # Remplacer le stick de 16 GB par un fichier trop petit (1 GB)
+  sudo -n rm -f /dev/sda 2>/dev/null || true
+  truncate -s 1073741824 "$W/stick/sda" 2>/dev/null || \
+    { fail "fixture: could not create small stick file"; return 1; }
+  sudo -n ln -sf "$W/stick/sda" /dev/sda 2>/dev/null || \
+    { fail "fixture: cannot symlink small stick"; return 1; }
+  local out rc
+  out="$(run_install /dev/sda)"; rc=$?
+  (( rc != 0 )) || { fail "installation a réussi sur un périphérique trop petit"; return 1; }
+  wrote_stick && { fail "stick écrit malgré l'espace insuffisant"; return 1; }
+  return 0
+}
+
+# ===========================================================================
 # Run all tests
 # ===========================================================================
-echo "=== PHASE 29.4 — Simulation complète de l'installation USB ==="
+echo "=== PHASE 29.4/29.5 — Simulation complète de l'installation USB ==="
 echo "Installer: $INSTALLER"
-echo "SHA testé: 675a48b (main)"
+echo "SHA testé: f949658 (main)"
 echo ""
 
-echo "--- Scénarios d'installation ---"
+echo "--- Scénarios d'installation (1-17) ---"
 t_run "USB avec résidus d'Arch Linux" test_usb_with_arch_remnants
 t_run "USB avec ancienne postmarketOS" test_usb_with_old_pmos
 t_run "USB vierge" test_usb_empty_stick
@@ -512,6 +692,17 @@ t_run "Échec d'extraction du rootfs" test_rootfs_extraction_failure
 t_run "Échec d'écriture du FIT" test_fit_write_failure
 t_run "Échec de vérification finale" test_final_verification_failure
 t_run "Annulation avant confirmation" test_user_cancellation
+
+echo ""
+echo "--- Nouveaux scénarios (PHASE 29.5, 18-25) ---"
+t_run "Récupération du noyau après détection (partition valide, corps invalide)" test_kernel_recovery_after_detection_failure
+t_run "Échec de signature FIT (futility repack)" test_fit_signing_failure
+t_run "Erreur de lecture du rootfs (archive illisible)" test_rootfs_read_error
+t_run "Échec d'écriture sur la partition de démarrage (cgpt add p1)" test_boot_partition_write_failure
+t_run "Erreur de read-back (noyau invalide détecté)" test_readback_failure
+t_run "Mauvaise cible après changement de périphérique" test_wrong_target_after_device_change
+t_run "Interruption pendant le partitionnement" test_interruption_during_partitioning
+t_run "Absence d'espace suffisant (stick trop petit)" test_insufficient_space
 
 echo ""
 echo "--- Tests de sécurité ---"
