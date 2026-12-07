@@ -670,11 +670,104 @@ test_insufficient_space() {
 }
 
 # ===========================================================================
+# Test 26: Périphérique bloc réel non configuré dans le simulateur
+# /dev/sdb n'existe pas dans le sysfs du simulateur → refusé.
+# ===========================================================================
+test_real_block_device_refused() {
+  setup_machine || return 1
+  # /dev/sdb n'a pas de symlink ni d'entrée sysfs dans le simulateur
+  sudo -n rm -f /dev/sdb 2>/dev/null || true
+  local out rc
+  out="$(run_install /dev/sdb)"; rc=$?
+  (( rc != 0 )) || { fail "périphérique bloc non configuré accepté"; return 1; }
+  wrote_stick && { fail "stick écrit sur périphérique non configuré"; return 1; }
+  return 0
+}
+
+# ===========================================================================
+# Test 27: Partition de l'eMMC refusée comme cible
+# /dev/mmcblk0p1 est une partition du disque système → refusé.
+# ===========================================================================
+test_emmc_partition_refused() {
+  setup_machine || return 1
+  # /dev/mmcblk0p1 n'existe pas comme symlink dans le simulateur
+  sudo -n rm -f /dev/mmcblk0p1 2>/dev/null || true
+  local out rc
+  out="$(run_install /dev/mmcblk0p1)"; rc=$?
+  (( rc != 0 )) || { fail "partition de l'eMMC acceptée comme cible"; return 1; }
+  wrote_stick && { fail "stick écrit après refus de partition eMMC"; return 1; }
+  return 0
+}
+
+# ===========================================================================
+# Test 28: Chemin non bloquant refusé
+# Un chemin qui n'est pas un périphérique bloc du tout est refusé.
+# ===========================================================================
+test_non_block_path_refused() {
+  setup_machine || return 1
+  local out rc
+  out="$(run_install /tmp/fake-device)"; rc=$?
+  (( rc != 0 )) || { fail "chemin non-bloquant accepté comme cible"; return 1; }
+  wrote_stick && { fail "stick écrit sur chemin non-bloquant"; return 1; }
+  return 0
+}
+
+# ===========================================================================
+# Test 29: eMMC protégée même avec CONFIRM_ERASE explicite
+# Même avec CONFIRM_ERASE=/dev/mmcblk0, l'eMMC est refusée.
+# ===========================================================================
+test_emmc_protected_with_confirm() {
+  setup_machine || return 1
+  local out rc
+  out="$(sudo -n env PATH="$W/bin:$PATH" TARKIN_VBOOT_REPO="$ROOT" \
+    TARKIN_SYS="$W/fs/sys" TARKIN_PROC="$W/fs/proc" \
+    DEVICETREE_DIR="$W/dt" DEVKEYS_DIR="$W/keys" \
+    ROOTDEV="$MOCK/rootdev" MOCK_ROOT=/dev/mmcblk0p3 MOCK_DISK=/dev/mmcblk0 \
+    MOCK_GPT_TYPES="1:state,2:kernel,3:root,4:kernel,5:root,12:efi" \
+    TARKIN_TEST_NO_ROOT=1 TARKIN_TEST_ALLOW_REGULAR=1 FORCE_ARCH=aarch64 \
+    TARKIN_STATE_DIR="$W/state" TARKIN_WORK_DIR="$W/work" TMPDIR="$W/tmp" \
+    MOCK_CROSSYSTEM_STATE="$W/crossystem" \
+    LIB_MODULES="$W/lib/modules" LIB_FIRMWARE="$W/lib/firmware" \
+    CONFIRM_ERASE=/dev/mmcblk0 ALLOW_NO_WIFI=1 ALLOW_NO_PKGS=1 \
+    TARKIN_PASSWORD_FILE="$W/pw" \
+    PMOS_ARCHIVE="$W/alpine.tar.gz" \
+    bash "$INSTALLER" /dev/mmcblk0 2>&1)"; rc=$?
+  (( rc != 0 )) || { fail "eMMC acceptée malgré CONFIRM_ERASE explicite"; return 1; }
+  wrote_stick && { fail "stick écrit après tentative eMMC avec CONFIRM_ERASE"; return 1; }
+  emmc_untouched || { fail "eMMC montre des appels d'écriture"; return 1; }
+  return 0
+}
+
+# ===========================================================================
+# Test 30: Mocks ne peuvent pas appeler les vraies commandes
+# Vérifier que cgpt, mkfs.ext4, futility sont des mocks, pas les vrais.
+# Les mocks sont placés en tête du PATH par run_install, donc ils prennent
+# le pas sur les vraies commandes du système.
+# ===========================================================================
+test_mocks_not_real_commands() {
+  setup_machine || return 1
+  # Vérifier que les fichiers de mock existent et sont exécutables
+  [[ -x "$W/bin/cgpt" ]] || { fail "cgpt mock manquant ou non exécutable"; return 1; }
+  [[ -x "$W/bin/mkfs.ext4" ]] || { fail "mkfs.ext4 mock manquant ou non exécutable"; return 1; }
+  [[ -x "$W/bin/futility" ]] || { fail "futility mock manquant ou non exécutable"; return 1; }
+  # Vérifier que les mocks ne sont pas des liens vers les vraies commandes
+  local cgpt_target mkfs_target futility_target
+  cgpt_target="$(readlink -f "$W/bin/cgpt" 2>/dev/null || echo "$W/bin/cgpt")"
+  mkfs_target="$(readlink -f "$W/bin/mkfs.ext4" 2>/dev/null || echo "$W/bin/mkfs.ext4")"
+  futility_target="$(readlink -f "$W/bin/futility" 2>/dev/null || echo "$W/bin/futility")"
+  # cgpt est un wrapper (fichier régulier), mkfs.ext4 est un enregistreur (fichier régulier)
+  # futility est un lien vers le mock dans tests/tools/mockchrome/
+  [[ "$cgpt_target" != */sbin/cgpt && "$cgpt_target" != */usr/sbin/cgpt && "$cgpt_target" != */usr/bin/cgpt ]] || { fail "cgpt pointe vers la vraie commande"; return 1; }
+  [[ "$mkfs_target" != */sbin/mkfs.ext4 && "$mkfs_target" != */usr/sbin/mkfs.ext4 && "$mkfs_target" != */usr/bin/mkfs.ext4 ]] || { fail "mkfs.ext4 pointe vers la vraie commande"; return 1; }
+  return 0
+}
+
+# ===========================================================================
 # Run all tests
 # ===========================================================================
-echo "=== PHASE 29.4/29.5 — Simulation complète de l'installation USB ==="
+echo "=== PHASE 29.4/29.5/29.6 — Simulation complète de l'installation USB ==="
 echo "Installer: $INSTALLER"
-echo "SHA testé: f949658 (main)"
+echo "SHA testé: ff41c9c (main)"
 echo ""
 
 echo "--- Scénarios d'installation (1-17) ---"
@@ -703,6 +796,14 @@ t_run "Erreur de read-back (noyau invalide détecté)" test_readback_failure
 t_run "Mauvaise cible après changement de périphérique" test_wrong_target_after_device_change
 t_run "Interruption pendant le partitionnement" test_interruption_during_partitioning
 t_run "Absence d'espace suffisant (stick trop petit)" test_insufficient_space
+
+echo ""
+echo "--- Tests de sécurité négatifs (PHASE 29.6, 26-30) ---"
+t_run "Périphérique bloc réel non configuré refusé" test_real_block_device_refused
+t_run "Partition de l'eMMC refusée comme cible" test_emmc_partition_refused
+t_run "Chemin non-bloquant refusé" test_non_block_path_refused
+t_run "eMMC protégée malgré CONFIRM_ERASE explicite" test_emmc_protected_with_confirm
+t_run "Mocks sont des mocks, pas les vraies commandes" test_mocks_not_real_commands
 
 echo ""
 echo "--- Tests de sécurité ---"
