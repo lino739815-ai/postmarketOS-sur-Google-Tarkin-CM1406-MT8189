@@ -207,7 +207,6 @@ tarkin_kernel_partition_for_root() {
 }
 
 # tarkin_stock_kernel_partition: the resolved, validated path to the running
-# tarkin_stock_kernel_partition: the resolved, validated path to the running
 # kernel partition. Returns it on stdout; sets RC_MSG on failure.
 #
 # Derivation follows the reference project (codebutnotnerd) exactly:
