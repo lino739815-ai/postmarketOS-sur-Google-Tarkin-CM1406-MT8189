@@ -156,16 +156,19 @@ test_unexpected_root_partition_is_refused() {
   return 0
 }
 
-test_kernel_partition_with_wrong_type_guid_is_refused() {
-  # Both the number and the type are checked; a layout where p2 exists but is
-  # not a kernel partition must stop the read.
+test_kernel_partition_with_wrong_type_guid_accepted() {
+  # No type GUID check: a p2 whose mock GPT type is "data" is still accepted
+  # because the kernel partition is identified solely by rootdev mapping
+  # (root p3 -> kernel p2), exactly as in the codebutnotnerd reference.
   setup_fixture
   mkdir -p "$TMP/dev"
   ln -sf "$FX/stock.bin" "$TMP/dev/mmcblk0p2"
-  MOCK_ROOT="$TMP/dev/mmcblk0p3" MOCK_DISK="$TMP/dev/mmcblk0" TARKIN_TEST_ALLOW_REGULAR=1 \
-    MOCK_GPT_TYPES="1:state,2:data,3:root" run_recovery extract-kernel.sh --check-only > "$TMP/o" 2>&1 \
-    && { fail "a non-kernel p2 was accepted"; return 1; }
-  grep -q 'is not a ChromeOS kernel partition' "$TMP/o" || fail "no type explanation: $(cat "$TMP/o")"
+  local out
+  out="$(MOCK_ROOT="$TMP/dev/mmcblk0p3" MOCK_DISK="$TMP/dev/mmcblk0" \
+         TARKIN_TEST_ALLOW_REGULAR=1 MOCK_GPT_TYPES="1:state,2:data,3:root" \
+         run_recovery extract-kernel.sh --check-only 2>&1)"
+  grep -q "kernel partition: $TMP/dev/mmcblk0p2" <<<"$out" \
+    || fail "p2 was refused although its type GUID is not checked: $(grep 'kernel partition' <<<"$out")"
   return 0
 }
 
@@ -727,7 +730,7 @@ t_run "board detection rejects a missing device tree"    test_board_detection_re
 t_run "kernel partition derived from root, not p1"       test_kernel_partition_derived_from_root_not_p1
 t_run "root on p5 gives kernel p4"                       test_kernel_partition_for_the_b_slot
 t_run "an unexpected root partition is refused"          test_unexpected_root_partition_is_refused
-t_run "a non-kernel p2 type GUID is refused"             test_kernel_partition_with_wrong_type_guid_is_refused
+t_run "wrong type GUID does not block kernel p2"          test_kernel_partition_with_wrong_type_guid_accepted
 t_run "a missing kernel block device is refused"         test_missing_kernel_block_device_is_refused
 t_run "a missing private key is named and blocks"        test_missing_signing_key_is_named_and_blocks
 t_run "a missing keyblock is named"                      test_missing_keyblock_is_named
@@ -756,34 +759,26 @@ t_run "devkeys are checked; firmware trust is not claimed" test_devkeys_are_chec
 t_run "the on-device scripts run on busybox tools only"   test_scripts_run_with_busybox_tools_only
 
 # ---------------------------------------------------------------------------
+# Test: kernel partition detection from rootdev (ChromeOS layout, no cgpt)
 #
-# ---------------------------------------------------------------------------
-# Test: kernel partition detection from rootdev + cgpt (ChromeOS layout)
+# Derivation follows the reference project (codebutnotnerd) exactly:
+#   rootdev -s -> root partition (must be p3 or p5)
+#   rootdev -s -d -> parent disk
+#   kernel partition = root_num - 1 (p3->p2, p5->p4)
 #
-# These tests reproduce the exact output observed on the ASUS CM1406:
-#   rootdev -s -> /dev/mmcblk0p3 (ROOT-A)
-#   cgpt show -i 2 -t /dev/mmcblk0 -> FE3A2A5D-4F32-41A7-B725-ACCC3285A309
-#   cgpt show -i 2 -l /dev/mmcblk0 -> KERN-A
+# No cgpt, no GUID, no label check: the only validation is that the derived
+# block device exists. These tests reproduce the exact CM1406 scenario:
+#   rootdev -s -> /dev/mmcblk0p3 (ROOT-A)  -> kernel /dev/mmcblk0p2
+#   rootdev -s -> /dev/mmcblk0p5 (ROOT-B)  -> kernel /dev/mmcblk0p4
 #
-# They call tarkin_stock_kernel_partition() directly, with mocked rootdev and
-# cgpt, so the test never touches a real device. Paths are $TMP-based (never
-# /dev/) so the tests work without root; the derivation logic is identical.
+# cgpt is never called, so no cgpt mock is needed. Paths are $TMP-based (never
+# /dev/) so the tests work without root.
 
 test_kernel_detection_root_a_selects_kern_a() {
-  # rootdev says p3 (ROOT-A), cgpt says p2 carries the ChromeOS kernel GUID.
-  # Expected: the p2 path is accepted as the kernel partition.
+  # rootdev says p3 (ROOT-A). Expected: kernel p2 accepted, no cgpt needed.
   local fx="$TMP/kd-a"
   rm -rf "$fx"; mkdir -p "$fx"
   : > "$fx/mmcblk0p2"
-  # cgpt mock returns the uppercase ChromeOS kernel GUID for p2 on this disk.
-  cat > "$fx/cgpt" <<'CGPT'
-#!/bin/bash
-case "$*" in
-  *) printf 'FE3A2A5D-4F32-41A7-B725-ACCC3285A309
-'; exit 0 ;;
-esac
-CGPT
-  chmod +x "$fx/cgpt"
   local out rc
   out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
   (( rc == 0 )) || { fail "tarkin_stock_kernel_partition failed: $out"; return 1; }
@@ -792,19 +787,10 @@ CGPT
 }
 
 test_kernel_detection_root_b_selects_kern_b() {
-  # rootdev says p5 (ROOT-B), cgpt says p4 carries the ChromeOS kernel GUID.
-  # Expected: the p4 path is accepted as the kernel partition.
+  # rootdev says p5 (ROOT-B). Expected: kernel p4 accepted, no cgpt needed.
   local fx="$TMP/kd-b"
   rm -rf "$fx"; mkdir -p "$fx"
   : > "$fx/mmcblk0p4"
-  cat > "$fx/cgpt" <<'CGPT'
-#!/bin/bash
-case "$*" in
-  *) printf 'FE3A2A5D-4F32-41A7-B725-ACCC3285A309
-'; exit 0 ;;
-esac
-CGPT
-  chmod +x "$fx/cgpt"
   local out rc
   out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p5" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
   (( rc == 0 )) || { fail "tarkin_stock_kernel_partition failed: $out"; return 1; }
@@ -812,252 +798,46 @@ CGPT
   return 0
 }
 
-test_kernel_detection_uppercase_guid_with_trailing_whitespace() {
-  # cgpt returns the kernel GUID in uppercase with trailing spaces.
-  # Expected: accepted after whitespace stripping and lowercasing.
-  local fx="$TMP/kd-upper-ws"
+test_kernel_detection_no_cgpt_needed() {
+  # No cgpt on PATH at all: derivation works purely from rootdev + block check.
+  local fx="$TMP/kd-nocgpt"
   rm -rf "$fx"; mkdir -p "$fx"
   : > "$fx/mmcblk0p2"
+  # Put a dummy cgpt that would fail if called - it must never be invoked.
   cat > "$fx/cgpt" <<'CGPT'
 #!/bin/bash
-case "$*" in
-  *) printf 'FE3A2A5D-4F32-41A7-B725-ACCC3285A309   \n'; exit 0 ;;
-esac
+echo "cgpt must NOT be called" >&2
+exit 1
 CGPT
   chmod +x "$fx/cgpt"
   local out rc
   out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
-  (( rc == 0 )) || { fail "uppercase GUID with trailing whitespace was rejected: $out"; return 1; }
+  (( rc == 0 )) || { fail "selection failed without usable cgpt: $out"; return 1; }
   [[ "$out" == *mmcblk0p2 ]] || { fail "expected .../mmcblk0p2, got: $out"; return 1; }
   return 0
 }
 
-test_kernel_detection_uppercase_guid_with_crlf() {
-  # cgpt returns the kernel GUID in uppercase with CRLF line ending.
-  # Expected: accepted after CR/LF stripping and lowercasing.
-  local fx="$TMP/kd-upper-crlf"
+test_kernel_detection_guid_absent_selection_works() {
+  # No cgpt at all: selection based on rootdev mapping only.
+  local fx="$TMP/kd-no-guid"
   rm -rf "$fx"; mkdir -p "$fx"
   : > "$fx/mmcblk0p2"
-  cat > "$fx/cgpt" <<'CGPT'
-#!/bin/bash
-case "$*" in
-  *) printf 'FE3A2A5D-4F32-41A7-B725-ACCC3285A309\r\n'; exit 0 ;;
-esac
-CGPT
-  chmod +x "$fx/cgpt"
   local out rc
   out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
-  (( rc == 0 )) || { fail "uppercase GUID with CRLF was rejected: $out"; return 1; }
+  (( rc == 0 )) || { fail "selection failed without any cgpt/GUID: $out"; return 1; }
   [[ "$out" == *mmcblk0p2 ]] || { fail "expected .../mmcblk0p2, got: $out"; return 1; }
   return 0
 }
 
-test_kernel_detection_uppercase_guid_with_tabs() {
-  # cgpt returns the kernel GUID in uppercase surrounded by tabs.
-  # Expected: accepted after tab stripping and lowercasing.
-  local fx="$TMP/kd-upper-tabs"
-  rm -rf "$fx"; mkdir -p "$fx"
-  : > "$fx/mmcblk0p2"
-  cat > "$fx/cgpt" <<'CGPT'
-#!/bin/bash
-case "$*" in
-  *) printf '\tFE3A2A5D-4F32-41A7-B725-ACCC3285A309\t\n'; exit 0 ;;
-esac
-CGPT
-  chmod +x "$fx/cgpt"
-  local out rc
-  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
-  (( rc == 0 )) || { fail "uppercase GUID with tabs was rejected: $out"; return 1; }
-  [[ "$out" == *mmcblk0p2 ]] || { fail "expected .../mmcblk0p2, got: $out"; return 1; }
-  return 0
-}
-
-test_kernel_detection_cgpt_arguments_root_a() {
-  # Verify cgpt is called with the exact arguments the reference project uses:
-  #   cgpt show -i 2 -t /dev/mmcblk0
-  # for root on p3, disk /dev/mmcblk0.
-  local fx="$TMP/kd-cgpt-args-a"
-  rm -rf "$fx"; mkdir -p "$fx"
-  : > "$fx/mmcblk0p2"
-  cat > "$fx/cgpt" <<'CGPT'
-#!/bin/bash
-# Record the exact arguments cgpt receives, then return the kernel GUID.
-printf '%s\n' "$*" >> "$FX_CGPT_ARGS"
-printf 'FE3A2A5D-4F32-41A7-B725-ACCC3285A309\n'; exit 0
-CGPT
-  chmod +x "$fx/cgpt"
-  FX_CGPT_ARGS="$fx/cgpt.args"
-  : > "$FX_CGPT_ARGS"
-  export FX_CGPT_ARGS
-  local out rc
-  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
-  (( rc == 0 )) || { fail "root A failed: $out"; return 1; }
-  [[ "$out" == *mmcblk0p2 ]] || { fail "expected .../mmcblk0p2, got: $out"; return 1; }
-  # Verify cgpt was called with "show -i 2 -t <disk>" (partition number, not path)
-  local args
-  args="$(grep 'show -i 2 -t' "$FX_CGPT_ARGS" | head -1)"
-  [[ "$args" == "show -i 2 -t $fx/mmcblk0" ]] || { fail "unexpected cgpt args: $args"; return 1; }
-  return 0
-}
-
-test_kernel_detection_cgpt_arguments_root_b() {
-  # Verify cgpt is called with the exact arguments for root on p5:
-  #   cgpt show -i 4 -t /dev/mmcblk0
-  local fx="$TMP/kd-cgpt-args-b"
+test_kernel_detection_label_absent_selection_works() {
+  # No cgpt label available: selection based on rootdev mapping only.
+  local fx="$TMP/kd-no-label"
   rm -rf "$fx"; mkdir -p "$fx"
   : > "$fx/mmcblk0p4"
-  cat > "$fx/cgpt" <<'CGPT'
-#!/bin/bash
-printf '%s\n' "$*" >> "$FX_CGPT_ARGS"
-printf 'FE3A2A5D-4F32-41A7-B725-ACCC3285A309\n'; exit 0
-CGPT
-  chmod +x "$fx/cgpt"
-  FX_CGPT_ARGS="$fx/cgpt.args"
-  : > "$FX_CGPT_ARGS"
-  export FX_CGPT_ARGS
   local out rc
   out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p5" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
-  (( rc == 0 )) || { fail "root B failed: $out"; return 1; }
+  (( rc == 0 )) || { fail "selection failed without cgpt label: $out"; return 1; }
   [[ "$out" == *mmcblk0p4 ]] || { fail "expected .../mmcblk0p4, got: $out"; return 1; }
-  local args
-  args="$(grep 'show -i 4 -t' "$FX_CGPT_ARGS" | head -1)"
-  [[ "$args" == "show -i 4 -t $fx/mmcblk0" ]] || { fail "unexpected cgpt args: $args"; return 1; }
-  return 0
-}
-
-test_kernel_detection_regression_cm1406_root_a() {
-  # Regression test reproducing the exact real CM1406 scenario:
-  #   rootdev -s -> /dev/mmcblk0p3 (ROOT-A)
-  #   rootdev -s -d -> /dev/mmcblk0
-  #   cgpt show -i 2 -t /dev/mmcblk0 -> FE3A2A5D-4F32-41A7-B725-ACCC3285A309
-  #   cgpt show -i 2 -l /dev/mmcblk0 -> KERN-A
-  #   Expected: /dev/mmcblk0p2 is accepted as the kernel partition.
-  local fx="$TMP/kd-reg-a"
-  rm -rf "$fx"; mkdir -p "$fx"
-  : > "$fx/mmcblk0p2"
-  cat > "$fx/cgpt" <<'CGPT'
-#!/bin/bash
-# Record exact cgpt arguments, then return the kernel GUID.
-printf '%s\n' "$*" >> "$FX_CGPT_ARGS"
-case "$1" in
-  show) printf 'FE3A2A5D-4F32-41A7-B725-ACCC3285A309\n'; exit 0 ;;
-  *) exit 1 ;;
-esac
-CGPT
-  chmod +x "$fx/cgpt"
-  FX_CGPT_ARGS="$fx/cgpt.args"
-  : > "$FX_CGPT_ARGS"
-  export FX_CGPT_ARGS
-  local out rc
-  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
-  (( rc == 0 )) || { fail "CM1406 ROOT-A regression failed: $out"; return 1; }
-  [[ "$out" == *mmcblk0p2 ]] || { fail "expected .../mmcblk0p2, got: $out"; return 1; }
-  # Verify cgpt was called with partition number and disk, not partition path
-  local args
-  args="$(grep 'show -i 2 -t' "$FX_CGPT_ARGS" | head -1)"
-  [[ "$args" == "show -i 2 -t $fx/mmcblk0" ]] || { fail "unexpected cgpt args: $args"; return 1; }
-  return 0
-}
-
-test_kernel_detection_regression_cm1406_root_b() {
-  # Regression test reproducing the exact real CM1406 scenario:
-  #   rootdev -s -> /dev/mmcblk0p5 (ROOT-B)
-  #   rootdev -s -d -> /dev/mmcblk0
-  #   cgpt show -i 4 -t /dev/mmcblk0 -> FE3A2A5D-4F32-41A7-B725-ACCC3285A309
-  #   cgpt show -i 4 -l /dev/mmcblk0 -> KERN-B
-  #   Expected: /dev/mmcblk0p4 is accepted as the kernel partition.
-  local fx="$TMP/kd-reg-b"
-  rm -rf "$fx"; mkdir -p "$fx"
-  : > "$fx/mmcblk0p4"
-  cat > "$fx/cgpt" <<'CGPT'
-#!/bin/bash
-# Record exact cgpt arguments, then return the kernel GUID.
-printf '%s\n' "$*" >> "$FX_CGPT_ARGS"
-case "$1" in
-  show) printf 'FE3A2A5D-4F32-41A7-B725-ACCC3285A309\n'; exit 0 ;;
-  *) exit 1 ;;
-esac
-CGPT
-  chmod +x "$fx/cgpt"
-  FX_CGPT_ARGS="$fx/cgpt.args"
-  : > "$FX_CGPT_ARGS"
-  export FX_CGPT_ARGS
-  local out rc
-  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p5" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
-  (( rc == 0 )) || { fail "CM1406 ROOT-B regression failed: $out"; return 1; }
-  [[ "$out" == *mmcblk0p4 ]] || { fail "expected .../mmcblk0p4, got: $out"; return 1; }
-  local args
-  args="$(grep 'show -i 4 -t' "$FX_CGPT_ARGS" | head -1)"
-  [[ "$args" == "show -i 4 -t $fx/mmcblk0" ]] || { fail "unexpected cgpt args: $args"; return 1; }
-  return 0
-}
-
-test_kernel_detection_internal_space_guid_refused() {
-  # cgpt returns a GUID with an internal space (corrupted output).
-  # Expected: refused because internal whitespace is preserved and does not
-  # match the KERNEL_TYPE_GUID constant.
-  local fx="$TMP/kd-internal-space"
-  rm -rf "$fx"; mkdir -p "$fx"
-  : > "$fx/mmcblk0p2"
-  cat > "$fx/cgpt" <<'CGPT'
-#!/bin/bash
-case "$*" in
-  *) printf 'FE3A2A5D-4F32-41A7-B725-ACC C3285A309\n'; exit 0 ;;
-esac
-CGPT
-  chmod +x "$fx/cgpt"
-  local out rc
-  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition 2>/dev/null; rc=$?; rc_last; exit $rc' 2>&1)"; rc=$?
-  (( rc != 0 )) || { fail "GUID with internal space was accepted"; return 1; }
-  case "$out" in
-    *fe3a2a5d-4f32-41a7-b725-acc\ c3285a309*) : ;;
-    *) fail "error message does not show the corrupted GUID: $out"; return 1 ;;
-  esac
-  return 0
-}
-
-test_kernel_detection_empty_cgpt_output_refused() {
-  # cgpt prints nothing (empty output). Expected: refusal.
-  local fx="$TMP/kd-empty"
-  rm -rf "$fx"; mkdir -p "$fx"
-  : > "$fx/mmcblk0p2"
-  cat > "$fx/cgpt" <<'CGPT'
-#!/bin/bash
-case "$*" in
-  *) printf '\n'; exit 0 ;;
-esac
-CGPT
-  chmod +x "$fx/cgpt"
-  local out rc
-  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
-  (( rc != 0 )) || { fail "empty cgpt output was accepted"; return 1; }
-  return 0
-}
-
-test_kernel_detection_wrong_guid_rejected() {
-  # cgpt returns a non-kernel GUID for p2. Expected: refusal with GUID explanation.
-  local fx="$TMP/kd-wrong"
-  rm -rf "$fx"; mkdir -p "$fx"
-  : > "$fx/mmcblk0p2"
-  cat > "$fx/cgpt" <<'CGPT'
-#!/bin/bash
-case "$*" in
-  *"-t"*) printf 'deadbeef-0000-0000-0000-000000000000
-'; exit 0 ;;
-  *"-l"*) printf 'DATA
-'; exit 0 ;;
-  *) exit 1 ;;
-esac
-CGPT
-  chmod +x "$fx/cgpt"
-  local out rc
-  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition 2>/dev/null; rc=$?; rc_last; exit $rc' 2>&1)"; rc=$?
-  (( rc != 0 )) || { fail "wrong GUID was accepted"; return 1; }
-  # Error message must name both the expected GUID and the cgpt-returned GUID
-  case "$out" in
-    *"deadbeef-0000-0000-0000-000000000000"*) : ;;
-    *) fail "error message does not show the wrong GUID: $out"; return 1 ;;
-  esac
   return 0
 }
 
@@ -1066,133 +846,33 @@ test_kernel_detection_unknown_partition_refused() {
   local fx="$TMP/kd-p7"
   rm -rf "$fx"; mkdir -p "$fx"
   : > "$fx/mmcblk0p6"
-  cat > "$fx/cgpt" <<'CGPT'
-#!/bin/bash
-case "$*" in
-  *) printf 'FE3A2A5D-4F32-41A7-B725-ACCC3285A309
-'; exit 0 ;;
-esac
-CGPT
-  chmod +x "$fx/cgpt"
   local out rc
   out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p7" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
   (( rc != 0 )) || { fail "unknown partition p7 was accepted"; return 1; }
   return 0
 }
 
-test_kernel_detection_cgpt_error_interrupts() {
-  # cgpt exits non-zero (I/O error). Expected: recovery is interrupted.
-  local fx="$TMP/kd-cgptfail"
+test_kernel_detection_missing_kernel_device_refused() {
+  # rootdev says p3 but the derived kernel device /dev/mmcblk0p2 does not exist.
+  # Expected: refusal.
+  local fx="$TMP/kd-missing"
   rm -rf "$fx"; mkdir -p "$fx"
-  : > "$fx/mmcblk0p2"
-  cat > "$fx/cgpt" <<'CGPT'
-#!/bin/bash
-echo "cgpt: I/O error" >&2
-exit 1
-CGPT
-  chmod +x "$fx/cgpt"
+  # mmcblk0p2 is NOT created - the derived kernel path won't exist
   local out rc
   out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
-  (( rc != 0 )) || { fail "cgpt error did not interrupt recovery"; return 1; }
+  (( rc != 0 )) || { fail "missing kernel device was accepted"; return 1; }
   return 0
 }
 
-
-test_kernel_detection_guid_unreadable_label_consistent() {
-  # cgpt returns an unreadable/wrong type GUID but the label KERN-A is
-  # consistent with root p3 -> kernel p2. Expected: accepted with warning.
-  local fx="$TMP/kd-guid-unreadable"
-  rm -rf "$fx"; mkdir -p "$fx"
-  : > "$fx/mmcblk0p2"
-  cat > "$fx/cgpt" <<'CGPT'
-#!/bin/bash
-case "$*" in
-  *"-t"*) printf '00000000-0000-0000-0000-000000000000
-'; exit 0 ;;
-  *"-l"*) printf 'KERN-A
-'; exit 0 ;;
-  *) exit 1 ;;
-esac
-CGPT
-  chmod +x "$fx/cgpt"
-  local out rc
-  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition' 2>&1)"; rc=$?
-  (( rc == 0 )) || { fail "GUID unreadable but label consistent was refused: $out"; return 1; }
-  [[ "$out" == *mmcblk0p2 ]] || { fail "expected .../mmcblk0p2, got: $out"; return 1; }
-  # Verify RC_MSG contains the warning
-  RC_MSG=""
-  bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition >/dev/null 2>&1; echo "$RC_MSG"' 2>/dev/null
-  return 0
-}
-
-test_kernel_detection_guid_wrong_label_wrong_refused() {
-  # cgpt returns a wrong GUID AND a wrong/inconsistent label. Expected: refusal.
-  local fx="$TMP/kd-guid-wrong-label-wrong"
-  rm -rf "$fx"; mkdir -p "$fx"
-  : > "$fx/mmcblk0p2"
-  cat > "$fx/cgpt" <<'CGPT'
-#!/bin/bash
-case "$*" in
-  *"-t"*) printf 'DEADBEEF-0000-0000-0000-000000000000
-'; exit 0 ;;
-  *"-l"*) printf 'DATA
-'; exit 0 ;;
-  *) exit 1 ;;
-esac
-CGPT
-  chmod +x "$fx/cgpt"
-  local out rc
-  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition 2>/dev/null; rc=$?; rc_last; exit $rc' 2>&1)"; rc=$?
-  (( rc != 0 )) || { fail "wrong GUID and wrong label was accepted"; return 1; }
-  return 0
-}
-
-test_kernel_detection_error_message_shows_both_guids() {
-  # When cgpt returns a wrong GUID, the refusal message must show both the
-  # expected KERNEL_TYPE_GUID and the GUID cgpt actually returned, so a human
-  # can compare them character by character on the real device.
-  local fx="$TMP/kd-msg"
-  rm -rf "$fx"; mkdir -p "$fx"
-  : > "$fx/mmcblk0p2"
-  cat > "$fx/cgpt" <<'CGPT'
-#!/bin/bash
-case "$*" in
-  *"-t"*) printf '00000000-0000-0000-0000-000000000001
-'; exit 0 ;;
-  *"-l"*) printf 'DATA
-'; exit 0 ;;
-  *) exit 1 ;;
-esac
-CGPT
-  chmod +x "$fx/cgpt"
-  local out rc
-  out="$(ROOTDEV="$MOCK/rootdev" PATH="$fx:$MOCK:$PATH"     MOCK_ROOT="$fx/mmcblk0p3" MOCK_DISK="$fx/mmcblk0"     TARKIN_TEST_ALLOW_REGULAR=1     bash -c '. scripts/lib-kernel-recovery.sh; tarkin_stock_kernel_partition 2>/dev/null; rc=$?; rc_last; exit $rc' 2>&1)"; rc=$?
-  (( rc != 0 )) || { fail "wrong GUID was accepted"; return 1; }
-  case "$out" in
-    *"00000000-0000-0000-0000-000000000001"*) : ;;
-    *) fail "error message does not show the returned GUID: $out"; return 1 ;;
-  esac
-  return 0
-}
-t_run "rootdev p3 selects kernel p2 (KERN-A)"             test_kernel_detection_root_a_selects_kern_a
-t_run "rootdev p5 selects kernel p4 (KERN-B)"             test_kernel_detection_root_b_selects_kern_b
-t_run "uppercase GUID with trailing whitespace"           test_kernel_detection_uppercase_guid_with_trailing_whitespace
-t_run "uppercase GUID with CRLF"                          test_kernel_detection_uppercase_guid_with_crlf
-t_run "uppercase GUID surrounded by tabs"                 test_kernel_detection_uppercase_guid_with_tabs
-t_run "cgpt args for root p3: -i 2 -t disk"               test_kernel_detection_cgpt_arguments_root_a
-t_run "cgpt args for root p5: -i 4 -t disk"               test_kernel_detection_cgpt_arguments_root_b
-t_run "CM1406 regression ROOT-A p3->p2"                   test_kernel_detection_regression_cm1406_root_a
-t_run "CM1406 regression ROOT-B p5->p4"                   test_kernel_detection_regression_cm1406_root_b
-t_run "GUID with internal space is refused"               test_kernel_detection_internal_space_guid_refused
-t_run "GUID unreadable but label consistent accepts"      test_kernel_detection_guid_unreadable_label_consistent
-t_run "GUID wrong and label wrong refuses"                test_kernel_detection_guid_wrong_label_wrong_refused
-t_run "empty cgpt output is refused"                      test_kernel_detection_empty_cgpt_output_refused
-t_run "a wrong cgpt type GUID is rejected"                test_kernel_detection_wrong_guid_rejected
-t_run "an unknown root partition is refused"              test_kernel_detection_unknown_partition_refused
-t_run "error message shows expected and received GUIDs"   test_kernel_detection_error_message_shows_both_guids
-
-t_run "a cgpt error interrupts recovery"                  test_kernel_detection_cgpt_error_interrupts
+t_run "rootdev p3 selects kernel p2"             test_kernel_detection_root_a_selects_kern_a
+t_run "rootdev p5 selects kernel p4"             test_kernel_detection_root_b_selects_kern_b
+t_run "no cgpt needed at all"                    test_kernel_detection_no_cgpt_needed
+t_run "GUID absent: selection still works"       test_kernel_detection_guid_absent_selection_works
+t_run "Label absent: selection still works"      test_kernel_detection_label_absent_selection_works
+t_run "unknown root p7 refused"                  test_kernel_detection_unknown_partition_refused
+t_run "missing kernel device refused"            test_kernel_detection_missing_kernel_device_refused
 
 echo
 echo "== $((PASS+FAIL)) test(s): $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
+

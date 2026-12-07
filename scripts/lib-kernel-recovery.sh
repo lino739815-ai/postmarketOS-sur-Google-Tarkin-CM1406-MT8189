@@ -207,88 +207,24 @@ tarkin_kernel_partition_for_root() {
 }
 
 # tarkin_stock_kernel_partition: the resolved, validated path to the running
+# tarkin_stock_kernel_partition: the resolved, validated path to the running
 # kernel partition. Returns it on stdout; sets RC_MSG on failure.
 #
-# Derivation follows the reference project (codebutnotnerd):
+# Derivation follows the reference project (codebutnotnerd) exactly:
 #   rootdev -s -> root partition (must be p3 or p5)
 #   rootdev -s -d -> parent disk
 #   kernel partition = root_num - 1 (p3->p2, p5->p4)
 #
-# cgpt is used as a cross-check, not as a hard gate:
-#   - if the type GUID matches KERNEL_TYPE_GUID -> accept
-#   - if the GUID does not match but the cgpt label (KERN-A/KERN-B) is
-#     consistent with the root partition -> accept with a warning in RC_MSG
-#   - if neither matches -> refuse with a detailed diagnostic
-#
-# The reference project does not check the GUID at all for kernel partition
-# detection; it only verifies that the derived block device exists. Our extra
-# checks are a defence-in-depth measure that must never block a correct
-# derivation.
+# No cgpt, no GUID, no label check: the reference project verifies only that
+# the derived block device exists. That is the entire validation.
 tarkin_stock_kernel_partition() {
-  local root part guid label
+  local root part
   root="$(tarkin_running_root_partition)" || { RC_MSG="$(rc_last)"; return 1; }
   if ! part="$(tarkin_kernel_partition_for_root "$root")"; then
     RC_MSG="$(rc_last)"
     return 1
   fi
   tarkin_is_block "$part" || { rc_fail "the kernel partition $part does not exist (derived from root $root)"; return 1; }
-  # Cross-check with cgpt when available. The reference project skips this
-  # entirely; here it is a secondary validation that must not block a correct
-  # derivation when the label and mapping agree.
-  if command -v cgpt >/dev/null 2>&1; then
-    # cgpt takes a PARTITION NUMBER and a DISK, not a partition path:
-    #     cgpt show -i 2 -t /dev/mmcblk0
-    # Passing "/dev/mmcblk0p2" as the number makes cgpt fail.
-    local pnum pdisk guid_raw guid label_raw label guid_ok label_ok
-    pnum="${part##*[!0-9]}"
-    case "$part" in
-      *[0-9]) pdisk="${part%[0-9]}"; pdisk="${pdisk%p}" ;;   # mmcblk0p2 -> mmcblk0
-      *)       pdisk="${part%[0-9]}" ;;                        # sda2      -> sda
-    esac
-    # Type GUID cross-check
-    guid_raw="$(cgpt show -i "$pnum" -t "$pdisk" 2>/dev/null || true)"
-    guid="${guid_raw#"${guid_raw%%[![:space:]]*}"}"
-    guid_trim_suffix="${guid##*[![:space:]]}"
-    guid="${guid%$guid_trim_suffix}"
-    guid="${guid%$'\r'}"
-    guid="$(printf '%s' "$guid" | tr '[:upper:]' '[:lower:]')"
-    guid_ok=0
-    case "$guid" in
-      *"${KERNEL_TYPE_GUID:-fe3a2a5d-4f32-41a7-b725-accc3285a309}"*) guid_ok=1 ;;
-    esac
-    # Label cross-check (KERN-A for root p3, KERN-B for root p5)
-    label_raw="$(cgpt show -i "$pnum" -l "$pdisk" 2>/dev/null || true)"
-    label="${label_raw#"${label_raw%%[![:space:]]*}"}"
-    label_trim_suffix="${label##*[![:space:]]}"
-    label="${label%$label_trim_suffix}"
-    label="${label%$'\r'}"
-    label_ok=0
-    case "$label" in
-      KERN-A|KERN-B) label_ok=1 ;;
-    esac
-    # Decision: GUID match always accepts. GUID mismatch accepts only if the
-    # label is consistent with the root->kernel mapping. Both fail -> refuse.
-    if [[ $guid_ok -eq 1 ]]; then
-      : # GUID matches, accept
-    elif [[ $label_ok -eq 1 ]]; then
-      local root_num kern_num expected_kern
-      root_num="${root##*[!0-9]}"
-      kern_num=$(( root_num - 1 ))
-      case "$label" in
-        KERN-A) expected_kern=2 ;;
-        KERN-B) expected_kern=4 ;;
-      esac
-      if [[ $kern_num -eq $expected_kern ]]; then
-        RC_MSG="warning: $part type GUID mismatch but cgpt label $label is consistent with root $root (kernel p$kern_num)"
-      else
-        rc_fail "$part is not a ChromeOS kernel partition: cgpt label $label is inconsistent with root $root (expected kernel p$expected_kern); root=$root, part=$part, pnum=$pnum, pdisk=$pdisk, cgpt returned type ${guid:-<empty>}, label ${label:-<empty>}"
-        return 1
-      fi
-    else
-      rc_fail "$part is not a ChromeOS kernel partition: neither type GUID nor cgpt label validates; root=$root, part=$part, pnum=$pnum, pdisk=$pdisk, cgpt returned type ${guid:-<empty>}, label ${label:-<empty>}"
-      return 1
-    fi
-  fi
   printf '%s\n' "$part"
 }
 
