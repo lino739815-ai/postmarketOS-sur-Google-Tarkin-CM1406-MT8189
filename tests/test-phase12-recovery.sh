@@ -156,16 +156,20 @@ test_unexpected_root_partition_is_refused() {
   return 0
 }
 
-test_kernel_partition_with_wrong_type_guid_is_refused() {
-  # Both the number and the type are checked; a layout where p2 exists but is
-  # not a kernel partition must stop the read.
+test_kernel_partition_uses_root_mapping_without_gpt_type_gate() {
+  # The reference codebutnotnerd flow derives p2 from ROOT-A p3 and checks
+  # that the block device exists. A cgpt type mismatch must not override that
+  # mapping or prevent selection of the running kernel partition.
   setup_fixture
   mkdir -p "$TMP/dev"
   ln -sf "$FX/stock.bin" "$TMP/dev/mmcblk0p2"
-  MOCK_ROOT="$TMP/dev/mmcblk0p3" MOCK_DISK="$TMP/dev/mmcblk0" TARKIN_TEST_ALLOW_REGULAR=1 \
-    MOCK_GPT_TYPES="1:state,2:data,3:root" run_recovery extract-kernel.sh --check-only > "$TMP/o" 2>&1 \
-    && { fail "a non-kernel p2 was accepted"; return 1; }
-  grep -q 'is not a ChromeOS kernel partition' "$TMP/o" || fail "no type explanation: $(cat "$TMP/o")"
+  local out
+  out="$(MOCK_ROOT="$TMP/dev/mmcblk0p3" MOCK_DISK="$TMP/dev/mmcblk0" TARKIN_TEST_ALLOW_REGULAR=1 \
+    MOCK_GPT_TYPES="1:state,2:data,3:root" run_recovery extract-kernel.sh --check-only 2>&1)"
+  grep -q "kernel partition: $TMP/dev/mmcblk0p2" <<<"$out" \
+    || fail "a cgpt type mismatch blocked the root-derived p2 mapping: $out"
+  grep -q 'is not a ChromeOS kernel partition' <<<"$out" \
+    && { fail "the removed GUID rejection is still active"; return 1; }
   return 0
 }
 
@@ -727,7 +731,7 @@ t_run "board detection rejects a missing device tree"    test_board_detection_re
 t_run "kernel partition derived from root, not p1"       test_kernel_partition_derived_from_root_not_p1
 t_run "root on p5 gives kernel p4"                       test_kernel_partition_for_the_b_slot
 t_run "an unexpected root partition is refused"          test_unexpected_root_partition_is_refused
-t_run "a non-kernel p2 type GUID is refused"             test_kernel_partition_with_wrong_type_guid_is_refused
+t_run "root mapping is not blocked by cgpt type"          test_kernel_partition_uses_root_mapping_without_gpt_type_gate
 t_run "a missing kernel block device is refused"         test_missing_kernel_block_device_is_refused
 t_run "a missing private key is named and blocks"        test_missing_signing_key_is_named_and_blocks
 t_run "a missing keyblock is named"                      test_missing_keyblock_is_named
