@@ -3,10 +3,11 @@
 **Date:** 2026-11-29
 **Branche de travail:** `analysis/nixos-cm1406-comparison`
 **Commit de base (main):** `e599e23`
-**SHA après rebase + modifications:** `2614890` (PHASE 29.7A) + modifications PHASE 29.7C (non commitées)
+**SHA final de la branche:** `a946f64` (inclut PHASE 29.7A + 29.7B + 29.7C)
 **Rapport PHASE 29.7A:** `docs/PHASE-29.7A-COMPARISON-NIXOS.md`
 **Rapport PHASE 29.7B:** `docs/PHASE-29.7B-VALIDATION.md`
-**PR #16:** https://github.com/lino739815-ai/postmarketOS-sur-Google-Tarkin-CM1406-MT8189/pull/16 (OPEN, MERGEABLE)
+**Rapport PHASE 29.7C:** `docs/PHASE-29.7C-INTEGRATION-AUDIT.md` (ce document)
+**PR #16:** https://github.com/lino739815-ai/postmarketOS-sur-Google-Tarkin-CM1406-MT8189/pull/16 (OPEN, MERGEABLE, CI en attente de runner)
 
 ---
 
@@ -274,7 +275,7 @@ Le SHA `e599e23` (main) déclenche le workflow `.github/workflows/build.yml` (3 
   - `docs/PHASE-29.7C-INTEGRATION-AUDIT.md` : ce rapport
 - **Branche:** `analysis/nixos-cm1406-comparison` (poussée sur origin)
 - **PR #16:** https://github.com/lino739815-ai/postmarketOS-sur-Google-Tarkin-CM1406-MT8189/pull/16 — OPEN, MERGEABLE
-- **CI GitHub:** 3 jobs tous pass sur `d6044be` (FIT and USB image, offline tests and static checks, rootfs Alpine aarch64)
+- **CI GitHub:** 3 jobs passés sur `d6044be` (FIT and USB image, offline tests and static checks, rootfs Alpine aarch64). Nouveau run en attente de runner GitHub Actions sur `a946f64` (modification docs uniquement, aucun code fonctionnel).
 
 ### Résultats des tests définitifs
 
