@@ -133,7 +133,7 @@ tarkin_pf_kernel_source() {
     return 0
   fi
   TARKIN_PF_KERNEL_PART="$part"
-  pf_ok "ChromeOS kernel partition: $part (derived from rootdev, type GUID checked)"
+  pf_ok "ChromeOS kernel partition: $part (derived from rootdev, root_num - 1)"
 
   # LIB_MODULES and LIB_FIRMWARE point at the running system's trees. They are
   # variables so that a test can provide a fixture; production never sets them.
