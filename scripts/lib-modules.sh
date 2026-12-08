@@ -3,6 +3,8 @@
 # lib-modules.sh - where the kernel set goes, and whether it is the right one.
 #
 # Two separate questions, deliberately kept apart:
+
+LIB_MODULES_VERSION="1"
 #
 #   1. LAYOUT  - is every file where the *booted system* will look for it?
 #                The kernel's firmware loader and Alpine's modprobe do not read

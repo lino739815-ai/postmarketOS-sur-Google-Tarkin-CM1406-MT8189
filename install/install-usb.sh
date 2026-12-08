@@ -83,6 +83,11 @@ TARKIN_TEST_ALLOW_REGULAR="${TARKIN_TEST_ALLOW_REGULAR:-0}"   # tests: allow a p
 # shellcheck source=../scripts/lib-desktop.sh
 . "$REPO_ROOT/scripts/lib-desktop.sh"
 
+# Report Tarkin library identity and verify all libraries are present and
+# compatible before proceeding. These are read-only checks: nothing is written.
+tarkin_report_identity 2>/dev/null || true
+tarkin_check_libraries || { echo "[!] $RC_MSG" >&2; exit 1; }
+
 CMDLINE="$TARKIN_DEFAULT_CMDLINE"
 
 SAVED_SYSCTL=()

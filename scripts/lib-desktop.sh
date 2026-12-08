@@ -1,6 +1,8 @@
 #!/bin/bash
 # lib-desktop.sh - choosing the desktop environment, and what each choice means.
 #
+
+LIB_DESKTOP_VERSION="1"
 # Two separate jobs live here, and keeping them apart is the point:
 #
 #   choose_desktop()      asks the user, and returns one of four names.

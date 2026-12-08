@@ -1,5 +1,7 @@
 # shellcheck shell=bash
 
+LIB_CHROMEOS_VERSION="1"
+
 KERNEL_TYPE_GUID="fe3a2a5d-4f32-41a7-b725-accc3285a309"
 
 tarkin_usb_boot_flags() {

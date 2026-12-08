@@ -754,4 +754,8 @@ cat <<NEXT
    If it does not boot: the stick still works. Boot it (Ctrl+U) and read
    docs/EMMC_RECOVERY.md.
 NEXT
+
+# Post-install firmware reference report (read-only diagnostic).
+tarkin_firmware_refs_report "$MNT" "$KVER" 2>/dev/null || true
+
 exit 0

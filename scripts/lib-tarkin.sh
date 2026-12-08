@@ -3,6 +3,8 @@
 # Shared constants and helpers for the Tarkin (ASUS CM1406, MT8189) project.
 # Sourced by install/install-usb.sh, scripts/*.sh, tests/*.sh and build.sh.
 
+LIB_TARKIN_VERSION="1"
+
 # --- Board -------------------------------------------------------------------
 
 TARKIN_COMPAT="google,tarkin"

@@ -1,6 +1,8 @@
 # shellcheck shell=bash
 # lib-preflight.sh - every check that must pass before the first byte is written.
 #
+
+LIB_PREFLIGHT_VERSION="1"
 # Phase 13's contract is that the user types one command, so the preparation
 # that used to be three separate scripts (preflight-tarkin.sh, extract-kernel.sh,
 # repack-kernel.sh) now runs inside the installer. This file is that

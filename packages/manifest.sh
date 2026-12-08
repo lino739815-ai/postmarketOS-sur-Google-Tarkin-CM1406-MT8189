@@ -2,6 +2,8 @@
 # Sourced by install/install-usb.sh, scripts/*.sh and tests/check-packages.sh.
 # Plain shell: package names only, comments allowed.
 #
+
+LIB_MANIFEST_VERSION="1"
 # Repository note: `apk add` searches every repository listed in
 # /etc/apk/repositories, so a package living in `community/` installs fine as
 # long as `community` is listed (this project lists it). What matters is that the
