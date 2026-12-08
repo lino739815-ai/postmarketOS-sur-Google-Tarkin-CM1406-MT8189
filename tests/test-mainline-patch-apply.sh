@@ -107,36 +107,43 @@ for patch_name in "${ORDER[@]}"; do
     continue
   fi
 
-  # Chercher si l'échec est dû à un fichier manquant créé par une série en amont.
-  missing_files="$(printf '%s' "$out" | grep -oE 'No such file or directory.*' | head -5 || true)"
-  if printf '%s' "$out" | grep -q 'include/dt-bindings/clock/mediatek,mt8189-clk.h: No such file'; then
-    results+="  [MISSING-DEP] $patch_name (fichier créé par la série 20-clocks absent)\n"
-    missing_dep=$((missing_dep + 1))
-    continue
-  fi
-  if printf '%s' "$out" | grep -q 'drivers/clk/mediatek/clk-mt8189-topckgen.c: No such file'; then
-    results+="  [MISSING-DEP] $patch_name (fichier créé par la série 20-clocks absent)\n"
-    missing_dep=$((missing_dep + 1))
-    continue
-  fi
-  if printf '%s' "$out" | grep -q 'clk-mt8189-mmsys.c: No such file'; then
-    results+="  [MISSING-DEP] $patch_name (fichier créé par la série 40-display absent)\n"
-    missing_dep=$((missing_dep + 1))
-    continue
-  fi
-  if printf '%s' "$out" | grep -q 'clk-mt8189-vcodec.c: No such file'; then
-    results+="  [MISSING-DEP] $patch_name (fichier créé par la série 40-display/24-scp-clock absent)\n"
-    missing_dep=$((missing_dep + 1))
-    continue
-  fi
-  if printf '%s' "$out" | grep -q 'mt8189-quigon.*dts: No such file'; then
-    results+="  [DTS-ONLY] $patch_name (fichiers DTS quigon exclus par --no-dts)\n"
+  # Deuxième passe : exclure les fichiers DTS quigon pour tester les hunks de drivers seuls.
+  # Si le patch échoue encore sur des fichiers non-DTS, c'est NEEDS-REBASE (pas DTS-ONLY).
+  driver_out="$(git -C "$TMP/tree" apply --check --exclude='arch/arm64/boot/dts/mediatek/mt8189-quigon-*' "$patch" 2>&1)" || true
+
+  if [[ -z "$driver_out" ]]; then
+    # Tous les hunks non-DTS s'appliquent : c'est un cas DTS-ONLY (attendu, --no-dts gère).
+    results+="  [DTS-ONLY] $patch_name (uniquement les DTS quigon exclus par --no-dts)\n"
     dts_only=$((dts_only + 1))
     continue
   fi
 
+  # Chercher si l'échec est dû à un fichier manquant créé par une série en amont.
+  missing_files="$(printf '%s' "$out" | grep -oE 'No such file or directory.*' | head -5 || true)"
+  if printf '%s' "$driver_out" | grep -q 'include/dt-bindings/clock/mediatek,mt8189-clk.h: No such file'; then
+    results+="  [MISSING-DEP] $patch_name (fichier créé par la série 20-clocks absent)\n"
+    missing_dep=$((missing_dep + 1))
+    continue
+  fi
+  if printf '%s' "$driver_out" | grep -q 'drivers/clk/mediatek/clk-mt8189-topckgen.c: No such file'; then
+    results+="  [MISSING-DEP] $patch_name (fichier créé par la série 20-clocks absent)\n"
+    missing_dep=$((missing_dep + 1))
+    continue
+  fi
+  if printf '%s' "$driver_out" | grep -q 'clk-mt8189-mmsys.c: No such file'; then
+    results+="  [MISSING-DEP] $patch_name (fichier créé par la série 40-display absent)\n"
+    missing_dep=$((missing_dep + 1))
+    continue
+  fi
+  if printf '%s' "$driver_out" | grep -q 'clk-mt8189-vcodec.c: No such file'; then
+    results+="  [MISSING-DEP] $patch_name (fichier créé par la série 40-display/24-scp-clock absent)\n"
+    missing_dep=$((missing_dep + 1))
+    continue
+  fi
+
+  # L'écheche persiste sur des fichiers non-DTS : c'est un vrai rebase nécessaire.
   results+="  [NEEDS-REBASE] $patch_name\n"
-  results+="    $out\n"
+  results+="    $driver_out\n"
   needs_rebase=$((needs_rebase + 1))
 done
 
