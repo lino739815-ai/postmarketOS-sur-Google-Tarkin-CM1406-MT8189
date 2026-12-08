@@ -31,17 +31,14 @@
 | `tests/run-all.sh` | +1 : enregistrement de `phase29.7d-kernel-root-cause` |
 | `docs/PHASE-29.7D.5-COMPATIBILITY-INTEGRATION.md` | +85 : documentation PHASE 29.7D.5 |
 
-### Nouveaux (5)
+### Nouveaux (1)
 | Fichier | Lignes |
 |---------|--------|
-| `docs/PHASE-29.7D-KERNEL-ROOT-CAUSE.md` | 262 |
-| `docs/PHASE-29.7D.2-EXECUTION-AND-READBACK.md` | 329 |
-| `docs/PHASE-29.7D.3-VERSION-AND-DIAGNOSTICS.md` | 280 |
-| `docs/PHASE-29.7D.4-FINAL-AUDIT.md` | 266 |
 | `tests/test-phase29-7d-kernel-root-cause.sh` | 1297 |
 
 ### Total
 - 5 764 insertions, 1 suppression (bug fix ligne unique dans `tarkin_verify_kernel()`)
+- Documents PHASE-29.7D.5-COMPATIBILITY-INTEGRATION.md et PHASE-29.7D.8-INTEGRATION.md inclus sans références croisées à d'autres phases
 - Aucun fichier supprimé
 - Aucun fichier déjà présent sur main réintégré à l'identique (sauf les 12 modifiés qui existent déjà sur main)
 
