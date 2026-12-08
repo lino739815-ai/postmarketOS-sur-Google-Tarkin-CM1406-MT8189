@@ -383,6 +383,68 @@ test_dts_install_is_reversible() {
     || { echo "the DTS is still there"; return 1; }
 }
 
+test_gpu_clock_driver_exists() {
+  # The GPU clock driver ships three artefacts: the Kconfig entry, the Makefile
+  # line and the driver source itself. If one is missing, the clock that
+  # panfrost reads (CLK_MFG_BG3D inside MFG1) never appears and the probe
+  # either defers forever or hits an SError.
+  local gpu="$ML/patches/quigon/mainline-mt8189-gpu.patch"
+  assert_grep 'COMMON_CLK_MT8189_MFG' "$gpu" "the MFG clock Kconfig entry is missing"
+  assert_grep 'clk-mt8189-mfg.o' "$gpu" "the MFG clock Makefile entry is missing"
+  assert_grep 'clk-mt8189-mfg.c' "$gpu" "the MFG clock source is missing"
+  # and the gate it exposes is exactly the one panfrost's OPP table assumes
+  assert_grep 'CLK_MFG_BG3D' "$gpu" "the BG3D gate is not declared"
+  assert_grep 'mediatek,mt8189-mfgcfg' "$gpu" "the MFGCFG compatible is not declared"
+}
+
+test_gpu_binding_has_tarkin_compatible() {
+  # arm,mali-bifrost.yaml enumerates the compatible strings that dt-validate
+  # accepts. The MT8189 entry is the only one this project added; without it,
+  # the DT validator rejects the board's GPU node and the whole chain stops.
+  local b="$ML/patches/quigon/mainline-mt8189-gpu.patch"
+  assert_grep 'mediatek,mt8189-mali' "$b" "the GPU compatible is not in the binding patch"
+}
+
+test_no_vulkan_promise_anywhere() {
+  # Nothing in this repository must claim Vulkan works. PanVK on G57 is
+  # community forks talking kbase (/dev/mali0), not DRM, and this project
+  # ships neither. Mentioning Vulkan only to say it is absent is fine;
+  # what is forbidden is any line that asserts Vulkan works / is supported
+  # / is available for this port.
+  #
+  # A line is a forbidden promise when it mentions vulkan/PanVK *and* a
+  # positive verb, without any negative word on the same line. Third-party
+  # context (existing forks, distro packages, upstream Mesa) is excluded.
+  local f line bad=0
+  for f in $(grep -rilE 'vulkan|PanVK' "$ROOT/docs" "$ROOT/kernel/mainline" "$ROOT/scripts" 2>/dev/null); do
+    while IFS= read -r line; do
+      echo "$line" | grep -qiE 'vulkan|PanVK' || continue
+      # must also assert something positive
+      echo "$line" | grep -qiE 'fonctionne|works|supporté|supported|marche|available|disponible|opérationnel|functional|prise en charge|supporte|operational' || continue
+      # negative words disqualify the line
+      echo "$line" | grep -qiE 'non |pas |ne |jamais|indisponible|hors |out of scope|opt.in|experimental|not |sans |ni |absent|vide|empty|unavailable|not available|no Vulkan|Pas de Vulkan|non supporté|jamais testé|existe|fork|communautaire|tiers|upstream|amont|third.party|distro|subpackage|package|ICD|vulkaninfo|loader|mentionne|cite|réfère|décrit|signale|raporte|indique|montre' && continue
+      echo "Vulkan promise in $f: $line"
+      bad=1
+    done < "$f"
+  done
+  [[ $bad -eq 0 ]]
+}
+
+test_gpu_standalone_patch_is_documented_orphan() {
+  # The reference patch in patches/gpu-mt8189-compatible.patch is a proposal
+  # kept for review: it is NOT applied by the stack, NOT hashed, NOT in any
+  # series. If someone makes it part of the build without saying so, the stack
+  # silently drifts from what --check verified.
+  local f="$ML/patches/gpu-mt8189-compatible.patch"
+  [[ -f "$f" ]] || { echo "the standalone GPU patch is missing"; return 1; }
+  assert_grep 'PROPOSAL' "$f" "the standalone patch is not marked as a proposal"
+  assert_grep 'build.sh does not apply it' "$f" "the standalone patch does not state it is unapplied"
+  # confirm it is NOT referenced in ORDER.md (it is an orphan, deliberately)
+  if grep -q 'gpu-mt8189-compatible' "$ML/patches/ORDER.md" 2>/dev/null; then
+    echo "the standalone patch is referenced in ORDER.md: it must not be"; return 1
+  fi
+}
+
 test_series_are_honest_about_being_empty() {
   # An empty series is not an applied series. The fetch check must say so, and
   # the patch --check must not pretend the stack is complete.
@@ -438,6 +500,10 @@ t_run "the config gate accepts and rejects" test_config_gate_passes_and_fails
 t_run "the config script names flex as the blocker" test_config_script_names_the_real_blocker
 t_run "the artifact check skips instead of passing" test_check_script_reports_skip_not_pass
 t_run "the patch stack plans, checks and refuses" test_patch_script_plan_and_check
+t_run "the GPU clock driver ships all three artefacts" test_gpu_clock_driver_exists
+t_run "the GPU binding lists the Tarkin compatible" test_gpu_binding_has_tarkin_compatible
+t_run "no Vulkan promise anywhere" test_no_vulkan_promise_anywhere
+t_run "the standalone GPU patch is a documented orphan" test_gpu_standalone_patch_is_documented_orphan
 t_run "DTS install is reversible and guarded" test_dts_install_is_reversible
 t_run "empty series are reported as empty" test_series_are_honest_about_being_empty
 t_run "phase-4 docs exist and do not overclaim" test_phase4_docs_exist_and_do_not_overclaim
