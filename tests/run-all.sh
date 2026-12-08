@@ -73,6 +73,7 @@ SUITES=(
   "phase12-recovery:test-phase12-recovery.sh"
   "phase13-installer:test-phase13-installer.sh"
   "phase13-e2e:test-phase13-e2e.sh"
+  "phase29.7d-kernel-root-cause:test-phase29-7d-kernel-root-cause.sh"
   # test-phase10-emmc-runtime.sh is deliberately NOT here. It runs the eMMC
   # installer against real block devices, and the installer must stay
   # unreachable from automation: run that suite by hand, as root, on a machine

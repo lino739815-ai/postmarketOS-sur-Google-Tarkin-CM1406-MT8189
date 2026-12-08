@@ -25,6 +25,26 @@ ROOTDEV="${ROOTDEV:-rootdev}"
 SYS_BLOCK="${SYS_BLOCK:-/sys/block}"
 KERNEL_MODULES_DIR="${KERNEL_MODULES_DIR:-/lib/modules}"
 VBOOT_MIN_SIZE="${VBOOT_MIN_SIZE:-1048576}"
+
+# TARKIN_LIB_VERSION / TARKIN_LIB_COMPAT_MIN: this library's own version and the
+# minimum compatible version of every other Tarkin library. Each library file
+# sets its own LIB_*_VERSION="1"; tarkin_check_libraries() verifies all seven
+# are present and compatible by indirect expansion of ${!lib_var}.
+TARKIN_LIB_VERSION="1"
+TARKIN_LIB_COMPAT_MIN="1"
+
+# lib_versions: name -> variable-name map for indirect expansion.
+# Each entry is "path=VARNAME" where VARNAME holds LIB_*_VERSION.
+declare -A lib_versions=(
+  ["scripts/lib-chromeos.sh"]="LIB_CHROMEOS_VERSION"
+  ["scripts/lib-desktop.sh"]="LIB_DESKTOP_VERSION"
+  ["scripts/lib-usb-select.sh"]="LIB_USB_SELECT_VERSION"
+  ["scripts/lib-preflight.sh"]="LIB_PREFLIGHT_VERSION"
+  ["scripts/lib-tarkin.sh"]="LIB_TARKIN_VERSION"
+  ["scripts/lib-modules.sh"]="LIB_MODULES_VERSION"
+  ["packages/manifest.sh"]="LIB_MANIFEST_VERSION"
+)
+
 # tarkin_is_block <path>: the block-device test, injectable for tests.
 # In tests a fixture is a regular file, and requiring a loop device would mean
 # the extraction path could not be tested at all in an environment without
@@ -429,7 +449,7 @@ tarkin_verify_kernel() {
     RC_MSG="verified with futility vbutil_kernel --verify only: the Phase 11 verifier was not usable ($([[ -f "$vk" ]] && echo "no python3 on this system" || echo "not found at $vk")), so its checks (preamble flags, arm64 magic, command-line shape) did NOT run"
     return 2
   fi
-  RC_MSG="futility vbutil_kernel --verify rejected the blob (no python3, so the Phase 11 tool could not be used)"
+  rc_fail "futility vbutil_kernel --verify rejected the blob (no python3, so the Phase 11 tool could not be used)"
   return 1
 }
 
@@ -523,4 +543,77 @@ tarkin_recover_kernel() {
   } > "$dir/recovery.txt"
   RC_MSG="$vmsg"
   return 0
+}
+
+# tarkin_check_libraries: verify every Tarkin library is present and compatible.
+# Checks each library file is readable, reads its LIB_*_VERSION by indirect
+# expansion from lib_versions, and rejects anything below TARKIN_LIB_COMPAT_MIN.
+# Sets RC_MSG and returns non-zero on any failure.
+tarkin_check_libraries() {
+  local var version name missing=() incompatible=()
+  for name in "${!lib_versions[@]}"; do
+    var="${lib_versions[$name]}"
+    # Check the file is readable (a missing/unreadable library is a failure).
+    if [[ ! -r "$name" ]]; then
+      missing+=("$name (not readable)")
+      continue
+    fi
+    # Indirect expansion: ${!var} expands the variable whose NAME is in $var.
+    version="${!var:-}"
+    if [[ -z "$version" ]]; then
+      missing+=("$name ($var non déclarée)")
+      continue
+    fi
+    if (( version < TARKIN_LIB_COMPAT_MIN )); then
+      incompatible+=("$name ($var=$version, need >= $TARKIN_LIB_COMPAT_MIN)")
+      continue
+    fi
+  done
+  if (( ${#missing[@]} )); then
+    rc_fail "version(s) de bibliothèque manquantes: $(IFS=', '; printf '%s' "${missing[*]}")"
+    printf '%s\n' "$RC_MSG"
+    return 1
+  fi
+  if (( ${#incompatible[@]} )); then
+    rc_fail "version(s) de bibliothèque incompatible(s): $(IFS=', '; printf '%s' "${incompatible[*]}")"
+    printf '%s\n' "$RC_MSG"
+    return 1
+  fi
+  RC_MSG="toutes les ${#lib_versions[@]} bibliothèques sont présentes et cohérentes (>= $TARKIN_LIB_COMPAT_MIN)"
+  printf '%s\n' "$RC_MSG"
+  return 0
+}
+
+# tarkin_detect_git_commit: short hash of the current commit, or empty string.
+# Uses TARKIN_LIB_VERSION if set (tests override it); otherwise reports this
+# library's own version. Walks up from the source file's directory looking for
+# .git; reports nothing when no repository is found (never fails).
+tarkin_detect_git_commit() {
+  local dir="${BASH_SOURCE[0]}"
+  dir="$(cd "$(dirname "$dir")" 2>/dev/null && pwd)" || return 0
+  while [[ -n "$dir" && "$dir" != / ]]; do
+    if [[ -d "$dir/.git" ]]; then
+      ( cd "$dir" && git rev-parse --short HEAD 2>/dev/null ) || true
+      return 0
+    fi
+    dir="$(dirname "$dir")"
+  done
+  return 0
+}
+
+# tarkin_report_identity: prints Tarkin version identity when
+# TARKIN_DEBUG_IDENTITY=1, silent otherwise. Read-only: no writes, no network.
+tarkin_report_identity() {
+  [[ "${TARKIN_DEBUG_IDENTITY:-0}" == "1" ]] || return 0
+  local installer_version lib_version devkeys_dir repo_root
+  repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)"
+  installer_version="$(cat "$repo_root/VERSION" 2>/dev/null || echo unknown)"
+  lib_version="${TARKIN_LIB_VERSION:-unknown}"
+  devkeys_dir="${DEVKEYS_DIR:-/usr/share/vboot/devkeys}"
+  cat <<EOF
+[tarkin-identity]
+  installer_version=$installer_version
+  lib_version=$lib_version
+  devkeys_dir=$devkeys_dir
+EOF
 }

@@ -3,6 +3,8 @@
 #
 # This is the decision layer of the USB installer: it answers "may this disk be
 # erased" and "which disks are even candidates", and it never writes anything.
+
+LIB_USB_SELECT_VERSION="1"
 # Keeping it separate from install/install-usb.sh means the rules can be tested
 # against a fixture tree describing a Chromebook and a stick, with no block
 # device involved -- which is how phase 13 tests them.
