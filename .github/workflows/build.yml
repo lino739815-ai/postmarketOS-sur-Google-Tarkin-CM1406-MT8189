@@ -103,6 +103,15 @@ jobs:
           shellcheck -S error -e SC1091,SC2034 $(find rootfs -type f \
             -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/bin/(ba)?sh"' _ {} \; -print)
 
+      - name: ShellCheck PHASE 29.10 audit test (tests/test-phase29-10.sh)
+        run: shellcheck -S error -e SC1091,SC2034 tests/test-phase29-10.sh
+
+      - name: ShellCheck PHASE 29.10b audit test (tests/test-phase29-10b.sh)
+        run: shellcheck -S error -e SC1091,SC2034 tests/test-phase29-10b.sh
+
+      - name: ShellCheck PHASE 29.10b compatibility tool (rootfs/usr/local/bin/tarkin-gpu-mali-compat)
+        run: shellcheck -s sh -S error -e SC1091,SC2034 rootfs/usr/local/bin/tarkin-gpu-mali-compat
+
       - name: offline test suite
         # The failing suite's own output is raised as annotations: this project
         # has already lost a debugging session to a red run whose log could not
