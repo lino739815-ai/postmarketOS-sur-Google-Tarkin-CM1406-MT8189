@@ -1,0 +1,37 @@
+name: shellcheck-debug
+
+on:
+  push:
+    branches: ['arena/928e7073-postmarketos-sur-google-tarkin']
+
+jobs:
+  debug:
+    name: shellcheck debug
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install shellcheck
+        run: |
+          if ! command -v shellcheck >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          fi
+          shellcheck --version
+
+      - name: shellcheck all scripts (github-actions format for annotations)
+        run: |
+          fail=0
+          while IFS= read -r f; do
+            echo "=== Checking $f ==="
+            shellcheck -S error -e SC1091,SC2034 "$f" 2>&1 || true
+            echo "rc=$?"
+          done < <(find . -name '*.sh' -not -path './.git/*')
+
+      - name: shellcheck rootfs sh scripts (github-actions format)
+        run: |
+          fail=0
+          while IFS= read -r f; do
+            echo "=== Checking $f ==="
+            shellcheck -s sh -S error -e SC1091,SC2034 "$f" 2>&1 || true
+            echo "rc=$?"
+          done < <(find rootfs -type f -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/bin/(ba)?sh"' _ {} \; -print)
