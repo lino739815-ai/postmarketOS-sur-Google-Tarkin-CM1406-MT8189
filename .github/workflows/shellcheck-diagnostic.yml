@@ -1,0 +1,87 @@
+name: shellcheck-diagnostic
+
+on:
+  push:
+    branches: ['phase29-10b-mali-compat-final']
+
+jobs:
+  shellcheck-diag:
+    name: ShellCheck diagnostic
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install shellcheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          shellcheck --version
+
+      - name: ShellCheck all .sh scripts (no error masking)
+        run: |
+          echo "============================================"
+          echo "ShellCheck on all *.sh scripts"
+          echo "============================================"
+          fail=0
+          while IFS= read -r f; do
+            echo "--------------------------------------------"
+            echo "FILE: $f"
+            echo "--------------------------------------------"
+            shellcheck -S error -e SC1091,SC2034 "$f"
+            rc=$?
+            echo "exit_code=$rc"
+            if [ "$rc" -ne 0 ]; then
+              fail=1
+            fi
+          done < <(find . -name '*.sh' -not -path './.git/*')
+          echo "============================================"
+          echo "Overall fail=$fail"
+          echo "============================================"
+          exit $fail
+
+      - name: ShellCheck rootfs sh scripts (no error masking)
+        run: |
+          echo "============================================"
+          echo "ShellCheck on rootfs scripts with #!/bin/sh"
+          echo "============================================"
+          fail=0
+          while IFS= read -r f; do
+            echo "--------------------------------------------"
+            echo "FILE: $f"
+            echo "--------------------------------------------"
+            shellcheck -s sh -S error -e SC1091,SC2034 "$f"
+            rc=$?
+            echo "exit_code=$rc"
+            if [ "$rc" -ne 0 ]; then
+              fail=1
+            fi
+          done < <(find rootfs -type f -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/bin/(ba)?sh"' _ {} \; -print)
+          echo "============================================"
+          echo "Overall fail=$fail"
+          echo "============================================"
+          exit $fail
+
+      - name: save shellcheck output as artifact
+        if: always()
+        run: |
+          mkdir -p /tmp/shellcheck-diag
+          {
+            echo "=== All .sh scripts ==="
+            find . -name '*.sh' -not -path './.git/*' -print0 | sort -z | while IFS= read -r -d '' f; do
+              echo "--- $f ---"
+              shellcheck -S error -e SC1091,SC2034 "$f" 2>&1 || true
+            done
+            echo "=== Rootfs /bin/sh scripts ==="
+            find rootfs -type f -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/bin/(ba)?sh"' _ {} \; -print | while IFS= read -r f; do
+              echo "--- $f ---"
+              shellcheck -s sh -S error -e SC1091,SC2034 "$f" 2>&1 || true
+            done
+          } > /tmp/shellcheck-diag/shellcheck-output.txt 2>&1 || true
+
+      - name: upload shellcheck diagnostic artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shellcheck-diagnostic-output
+          path: /tmp/shellcheck-diag/shellcheck-output.txt
+          retention-days: 1
