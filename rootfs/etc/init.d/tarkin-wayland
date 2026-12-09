@@ -28,7 +28,9 @@ depend() {
 }
 
 start_pre() {
-	checkpath --file --mode 0644 /var/log/weston.log
+	# Prepare the log file (POSIX replacement for OpenRC's checkpath).
+	touch /var/log/weston.log 2>/dev/null || true
+	chmod 644 /var/log/weston.log 2>/dev/null || true
 
 	# Weston needs a DRM card to put anything on screen. Wait for it, then
 	# report honestly if it never appears.
