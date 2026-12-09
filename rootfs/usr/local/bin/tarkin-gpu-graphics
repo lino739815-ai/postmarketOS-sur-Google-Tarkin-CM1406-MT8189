@@ -188,6 +188,92 @@ check_compositors() {
   return 0
 }
 
+# 12. Weston: the reference Wayland compositor. "Usable" means the binary
+# exists; "working" additionally needs a DRM render node or it starts headless.
+check_weston() {
+  if have weston; then
+    info "Wayland compositor: weston present ($(command -v weston))"
+    # Weston can start headless without DRM, but for a real desktop it needs
+    # a DRM card. Report both facts separately.
+    if [ -e /dev/dri/card0 ]; then
+      info "  DRM card present: Weston can attempt DRM backend"
+    else
+      info "  no DRM card: Weston cannot put pixels on the panel"
+    fi
+    return 0
+  fi
+  info "Wayland compositor: weston ABSENT (apk add weston)"
+  return 1
+}
+
+# 13. Xfce: an X11 desktop that does not need EGL or a render node to start.
+check_xfce() {
+  if have xfce4-session; then
+    info "Desktop: xfce4-session present ($(command -v xfce4-session))"
+    if have xorg-server; then
+      info "  X server present: Xfce can start without GPU rendering"
+    else
+      info "  X server ABSENT: Xfce cannot start (apk add xorg-server)"
+    fi
+    return 0
+  fi
+  info "Desktop: xfce4-session ABSENT (apk add xfce4 xfce4-session)"
+  return 1
+}
+
+# 14. LightDM: display manager for Xfce sessions.
+check_lightdm() {
+  if have lightdm; then
+    info "Display manager: lightdm present ($(command -v lightdm))"
+    return 0
+  fi
+  info "Display manager: lightdm ABSENT (apk add lightdm lightdm-gtk-greeter)"
+  return 1
+}
+
+# 15. Hardware acceleration validated: a real EGL client reports a non-llvmpipe
+# renderer AND a DRM render node exists. This is the only state in which a
+# compositor can be called "accelerated".
+check_acceleration() {
+  # Need a render node first.
+  set -- /dev/dri/renderD*
+  [ -e "$1" ] || { info "Hardware acceleration: NO (no DRM render node)"; return 1; }
+  info "DRM render node: $1 present"
+
+  # Need panfrost_dri.so (Mesa can drive this Mali).
+  if [ ! -e /usr/lib/dri/panfrost_dri.so ]; then
+    info "Hardware acceleration: NO (no panfrost_dri.so)"
+    return 1
+  fi
+  info "Mesa panfrost_dri.so: present"
+
+  # Need eglinfo to actually measure the renderer.
+  if ! have eglinfo; then
+    info "Hardware acceleration: UNVERIFIED (eglinfo missing)"
+    return 2
+  fi
+
+  renderer="$(timeout 10 eglinfo -B 2>/dev/null \
+    | sed -n 's/.*OpenGL core profile renderer: *//p' | head -n 1)"
+  [ -n "$renderer" ] || renderer="$(timeout 10 eglinfo -B 2>/dev/null \
+    | sed -n 's/.*EGL_VENDOR_STRING: *//p' | head -n 1)"
+
+  case "$renderer" in
+    *Panfrost*|*Mali*)
+      info "Hardware acceleration: YES (EGL renderer: $renderer)"
+      return 0
+      ;;
+    *llvmpipe*|*softpipe*|*swrast*)
+      info "Hardware acceleration: NO (EGL renderer is software: $renderer)"
+      return 1
+      ;;
+    *)
+      info "Hardware acceleration: UNVERIFIED (renderer: ${renderer:-none detected})"
+      return 2
+      ;;
+  esac
+}
+
 # ---------------------------------------------------------------- main ---
 
 cmd_status() {
@@ -272,6 +358,16 @@ cmd_check() {
   check_compositors
   say
 
+  say "-- 7. Sessions (what can actually start on this hardware)"
+  check_weston || overall=1
+  check_xfce || overall=1
+  check_lightdm || overall=1
+  say
+
+  say "-- 8. Hardware acceleration validated (not just possible)"
+  check_acceleration || overall=1
+  say
+
   say "-- Verdict"
   check_kbase >/dev/null 2>&1; kbase_rc=$?
   check_drm_render >/dev/null 2>&1; render_rc=$?
@@ -289,6 +385,33 @@ cmd_check() {
     say "   No hardware acceleration path detected."
     say "   Software rendering (llvmpipe/pixman) is the supported configuration."
   fi
+
+  say
+  say "-- Sessions that can start"
+  if have weston; then
+    if [ -e /dev/dri/card0 ]; then
+      say "   weston: installed; DRM card present (may work with render node)"
+    else
+      say "   weston: installed but no DRM card (cannot put pixels on panel)"
+    fi
+  else
+    say "   weston: not installed"
+  fi
+  if have xfce4-session; then
+    if have xorg-server; then
+      say "   xfce: installed + X server (can start without GPU rendering)"
+    else
+      say "   xfce: installed but no X server (cannot start)"
+    fi
+  else
+    say "   xfce: not installed"
+  fi
+  if have lightdm; then
+    say "   lightdm: installed (display manager for Xfce)"
+  else
+    say "   lightdm: not installed"
+  fi
+
   return "$overall"
 }
 
@@ -365,9 +488,33 @@ cmd_json() {
   done
   [ "$libc" = "glibc" ] || { for ld in /lib/ld-musl-*.so.1; do [ -e "$ld" ] && { libc="musl"; break; }; done; }
   [ "$libc" = "glibc" ] || { [ -e /lib/x86_64-linux-gnu/libc.so.6 ] || [ -e /lib64/libc.so.6 ] || [ -e /lib/libc.so.6 ] && libc="glibc"; }
+  weston="no"; xfce="no"; lightdm="no"; acceleration="no"
+  have weston && weston="yes"
+  have xfce4-session && xfce="yes"
+  have lightdm && lightdm="yes"
+  set -- /dev/dri/renderD*
+  if [ -e "$1" ] && [ -e /usr/lib/dri/panfrost_dri.so ] && have eglinfo; then
+    renderer="$(timeout 10 eglinfo -B 2>/dev/null \
+      | sed -n 's/.*OpenGL core profile renderer: *//p' | head -n 1)"
+    case "$renderer" in
+      *Panfrost*|*Mali*) acceleration="yes" ;;
+    esac
+  fi
   # All values are strings, quoted for valid JSON.
-  printf '{"kbase":"%s","drm_card":"%s","drm_render":"%s","libegl":"%s","libglesv2":"%s","panfrost_dri":"%s","libgbm":"%s","eglinfo":"%s","vulkan":"%s","libmali":"%s","libc":"%s"}\n' \
-    "$kbase" "$drm_card" "$drm_render" "$libegl" "$libglesv2" "$dri" "$libgbm" "$eglinfo" "$vulkan" "$libmali" "$libc"
+  printf '{"kbase":"%s","drm_card":"%s","drm_render":"%s","libegl":"%s","libglesv2":"%s","panfrost_dri":"%s","libgbm":"%s","eglinfo":"%s","vulkan":"%s","libmali":"%s","libc":"%s","weston":"%s","xfce":"%s","lightdm":"%s","acceleration":"%s"}\n' \
+    "$kbase" "$drm_card" "$drm_render" "$libegl" "$libglesv2" "$dri" "$libgbm" "$eglinfo" "$vulkan" "$libmali" "$libc" "$weston" "$xfce" "$lightdm" "$acceleration"
+}
+
+# Validate: confirm that hardware acceleration is real, not just possible.
+# Prints one line and exits 0 if a render node + panfrost_dri.so + a measured
+# Panfrost EGL renderer all exist. Exits 1 otherwise.
+cmd_validate() {
+  check_acceleration >/dev/null 2>&1
+  case $? in
+    0) echo "Hardware acceleration: VALIDATED (Panfrost renderer measured)"; return 0 ;;
+    1) echo "Hardware acceleration: NOT VALIDATED (no working GPU path)"; return 1 ;;
+    2) echo "Hardware acceleration: UNVERIFIED (missing eglinfo or renderer)"; return 2 ;;
+  esac
 }
 
 case "${1:-status}" in
@@ -375,11 +522,12 @@ case "${1:-status}" in
   check)    cmd_check "$@" ;;
   --json)   cmd_json ;;
   select)   cmd_select "$@" ;;
+  validate) cmd_validate "$@" ;;
   -h|--help|help)
     sed -n '2,22p' "$0" | sed 's/^# \\{0,1\\}//'
     ;;
   *)
-    echo "unknown command: $1 (try status, check, --json, select or --help)" >&2
+    echo "unknown command: $1 (try status, check, --json, select, validate or --help)" >&2
     exit 2
     ;;
 esac

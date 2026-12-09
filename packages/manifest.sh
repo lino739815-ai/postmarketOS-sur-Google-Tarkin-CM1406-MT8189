@@ -206,6 +206,7 @@ TARKIN_PKGS_OPTIONAL="
 $TARKIN_PKGS_AUDIO
 $TARKIN_PKGS_POWER
 $TARKIN_PKGS_PERFORMANCE
+$TARKIN_PKGS_WAYLAND
 tree
 htop
 "
@@ -282,6 +283,18 @@ xorg-server
 xf86-input-libinput
 elogind
 font-noto
+"
+
+# Wayland: Weston is the reference compositor. It is opt-in because it needs
+# a DRM render node for hardware acceleration, but it can run on software
+# (pixman) when no render node exists -- which is the state of the ChromeOS
+# kernel on this board today. weston exists in Alpine community for aarch64.
+#
+# When weston starts with no render node it uses the "headless-backend" or
+# falls back to software; when a render node + panfrost exist it uses DRM.
+TARKIN_PKGS_WAYLAND="
+weston
+weston-dev
 "
 
 # The four desktop choices offered by install/install-usb.sh, one variable each

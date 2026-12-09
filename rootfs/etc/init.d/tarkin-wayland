@@ -1,0 +1,82 @@
+#!/sbin/openrc-run
+# Weston Wayland session for postmarketOS on the ASUS CM1406.
+#
+# Weston can start only if the kernel exposes a DRM device. On the ChromeOS
+# 6.6 kernel there is /dev/dri/card0 (KMS) but NO /dev/dri/renderD*; Weston
+# will report that and stop rather than pretend to be a working desktop.
+#
+# On a mainline kernel with drm/panfrost, /dev/dri/renderD* exists and Weston
+# can render on the Mali-G57 through panfrost. That is the only state in which
+# this service is expected to show a working Wayland desktop.
+#
+# This service is NOT enabled by default. It is activated by
+# `sudo scripts/install-session.sh --session wayland` (not yet implemented in
+# install-session.sh; this file prepares the service for that step).
+description="Weston Wayland compositor"
+command="/usr/bin/weston"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+respawn_delay=5
+respawn_max=5
+output_log="/var/log/weston.log"
+error_log="/var/log/weston.log"
+
+depend() {
+	need seatd
+	after seatd dbus elogind modules udev-settle sysfs
+	before local
+}
+
+start_pre() {
+	checkpath --file --mode 0644 /var/log/weston.log
+
+	# Weston needs a DRM card to put anything on screen. Wait for it, then
+	# report honestly if it never appears.
+	i=0
+	while [ ! -e /dev/dri/card0 ] && [ "$i" -lt 30 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	if [ ! -e /dev/dri/card0 ]; then
+		eerror "no /dev/dri/card0: Weston has no display to drive."
+		eerror "The system still boots; there are rescue shells on tty2-tty6."
+		return 1
+	fi
+
+	# Source the graphics environment so Weston uses software rendering when
+	# that is the only path available (it will still fail to put pixels on the
+	# panel without a render node, but at least it reports why).
+	if [ -r /etc/tarkin/graphics.env ]; then
+		. /etc/tarkin/graphics.env
+	fi
+
+	# Tell Weston which DRM device to use when several exist.
+	card=""
+	for c in /sys/class/drm/card[0-9]; do
+		[ -e "$c" ] || continue
+		dev="/dev/dri/$(basename "$c")"
+		[ -e "$dev" ] || continue
+		if [ "$(readlink -f "$c/device/driver" 2>/dev/null)" != *mediatek* ]; then
+			continue
+		fi
+		card="$dev"
+		break
+	done
+	[ -n "$card" ] || card=/dev/dri/card0
+	export WLR_DRM_DEVICES="$card"
+	return 0
+}
+
+start() {
+	ebegin "Starting Weston Wayland compositor"
+	start-stop-daemon --start --quiet --background \
+		--make-pidfile --pidfile "$pidfile" \
+		--exec /usr/bin/weston
+	eend $?
+}
+
+stop() {
+	ebegin "Stopping Weston Wayland compositor"
+	start-stop-daemon --stop --quiet --pidfile "$pidfile"
+	eend $?
+}
