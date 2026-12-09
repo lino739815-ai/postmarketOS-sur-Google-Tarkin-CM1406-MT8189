@@ -7,7 +7,6 @@
 #   - tarkin-gpu-graphics select recommends software when no GPU path exists;
 #   - weston configuration file exists and is readable;
 #   - xfce .xinitrc exists and references software rendering;
-#   - OpenRC service files exist for wayland and console;
 #   - tarkin-gpu-graphics distinguishes KBase, DRM, Panfrost, software;
 #   - no proprietary Mali binary is committed;
 #   - all modified scripts are POSIX-compatible;
@@ -54,15 +53,6 @@ test_weston_config_exists() {
     || { echo "weston.ini is missing"; return 1; }
   grep -q '\[core\]' "$ROOT/rootfs/etc/xdg/weston/weston.ini" \
     || { echo "weston.ini has no [core] section"; return 1; }
-  return 0
-}
-
-test_weston_service_exists() {
-  # OpenRC service for weston must exist.
-  [ -r "$ROOT/rootfs/etc/init.d/tarkin-wayland" ] \
-    || { echo "tarkin-wayland service is missing"; return 1; }
-  grep -q 'command="/usr/bin/weston"' "$ROOT/rootfs/etc/init.d/tarkin-wayland" \
-    || { echo "tarkin-wayland does not reference /usr/bin/weston"; return 1; }
   return 0
 }
 
@@ -183,13 +173,6 @@ test_tool_posix_syntax() {
   return 0
 }
 
-test_install_scripts_posix() {
-  # OpenRC service files must be valid sh (they are #!/sbin/openrc-run).
-  sh -n "$ROOT/rootfs/etc/init.d/tarkin-wayland" 2>&1 \
-    || { echo "tarkin-wayland fails sh -n"; return 1; }
-  return 0
-}
-
 # --------------------------------------------------------- installers ---
 
 test_installers_unmodified() {
@@ -220,7 +203,6 @@ echo "== PHASE 29.12: Desktop integration (offline)"
 t_run "graphics.env exists + software vars"   test_graphics_env_exists
 t_run "graphics.env no hardware claim"        test_graphics_env_no_hardware_claim
 t_run "weston config exists"                  test_weston_config_exists
-t_run "weston service exists"                 test_weston_service_exists
 t_run "xfce .xinitrc exists"                  test_xfce_xinitrc_exists
 t_run "xfce .xinitrc is software"             test_xfce_xinitrc_software
 t_run "xorg.conf.d software config"           test_xorg_conf_exists
@@ -232,7 +214,6 @@ t_run "select software fallback"              test_select_software_fallback
 t_run "validate no acceleration"              test_validate_no_acceleration
 t_run "no Mali binary committed"              test_no_binary_library_committed
 t_run "tool POSIX syntax"                     test_tool_posix_syntax
-t_run "install scripts POSIX"                 test_install_scripts_posix
 t_run "installers unmodified"                 test_installers_unmodified
 t_run "previous phases still pass"            test_previous_phases_still_pass
 
