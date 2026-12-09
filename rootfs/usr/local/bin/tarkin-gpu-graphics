@@ -1,0 +1,385 @@
+#!/bin/sh
+# tarkin-gpu-graphics - unified graphics capability detection for the CM1406 / Tarkin.
+#
+# This tool answers one question: which graphics path is actually usable on this
+# system, and why. It reports three independent paths, never folds them together,
+# and never declares hardware acceleration without a render node or a KBase device
+# plus a vendor library.
+#
+#   tarkin-gpu-graphics status    one-line summary + exit code
+#   tarkin-gpu-graphics check     detailed report, layer by layer
+#   tarkin-gpu-graphics --json    machine-readable report
+#   tarkin-gpu-graphics select    best available renderer + environment to export
+#
+# Exit codes (status):
+#   0  hardware acceleration available (vendor KBase+libmali or DRM+panfrost)
+#   1  software rendering only (llvmpipe/pixman; supported configuration)
+#   2  cannot determine (missing system information)
+#   77 nothing to test (no graphics stack detected at all)
+#
+# POSIX-only: no `local`, no `[[ ]]`, no arrays. Every variable is assigned
+# before use so `set -u` never trips.
+set -u
+
+JSON=0
+[ "${1:-}" = "--json" ] && JSON=1
+
+PREFIX="${TARKIN_VENDOR_GPU_PREFIX:-/usr/local/lib/tarkin-vendor-gpu}"
+MALI_DIR="$PREFIX/mali"
+
+say()  { [ "$JSON" = 0 ] && printf '%s\n' "$*"; }
+info() { [ "$JSON" = 0 ] && printf '   %s\n' "$*"; }
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# ---------------------------------------------------------------- report ---
+
+report_status() {
+  code="$1"
+  meaning="$2"
+  if [ "$JSON" = 1 ]; then
+    printf '{"exit":%d,"meaning":"%s"}\n' "$code" "$meaning"
+  else
+    printf 'verdict: %s\n' "$meaning"
+  fi
+  return "$code"
+}
+
+# -------------------------------------------------------------- layers ---
+
+# 1. KBase device: /dev/mali0 means the proprietary kbase driver owns the GPU.
+check_kbase() {
+  if [ -e /dev/mali0 ]; then
+    info "kbase device: /dev/mali0 present (KBase driver bound)"
+    return 0
+  fi
+  info "kbase device: /dev/mali0 ABSENT (no Mali KBase driver in this kernel)"
+  return 1
+}
+
+# 2. DRM card: a KMS card means the display driver is bound.
+check_drm_card() {
+  set -- /dev/dri/card*
+  if [ -e "$1" ]; then
+    info "DRM card: $1 present"
+    return 0
+  fi
+  info "DRM card: ABSENT (no /dev/dri/card*)"
+  return 1
+}
+
+# 3. DRM render node: Mesa needs one to accelerate.
+check_drm_render() {
+  set -- /dev/dri/renderD*
+  if [ -e "$1" ]; then
+    info "DRM render node: $1 present (Mesa can open it)"
+    return 0
+  fi
+  info "DRM render node: ABSENT (no /dev/dri/renderD*)"
+  return 1
+}
+
+# 4. Mesa libEGL: the EGL library itself.
+check_libegl() {
+  if [ -e /usr/lib/libEGL.so.1 ] || [ -e /usr/lib/libEGL.so ]; then
+    info "Mesa libEGL: present"
+    return 0
+  fi
+  info "Mesa libEGL: ABSENT (apk add mesa-egl)"
+  return 1
+}
+
+# 5. Mesa libGLESv2: the OpenGL ES library.
+check_libglesv2() {
+  if [ -e /usr/lib/libGLESv2.so.2 ] || [ -e /usr/lib/libGLESv2.so ]; then
+    info "Mesa libGLESv2: present"
+    return 0
+  fi
+  info "Mesa libGLESv2: ABSENT (apk add mesa-gles)"
+  return 1
+}
+
+# 6. Mesa DRI drivers: panfrost_dri.so means Mesa can drive a Mali GPU.
+check_dri_drivers() {
+  if [ -d /usr/lib/dri ] && [ -e /usr/lib/dri/panfrost_dri.so ]; then
+    info "Mesa DRI drivers: panfrost_dri.so present"
+    return 0
+  fi
+  if [ -d /usr/lib/dri ]; then
+    info "Mesa DRI drivers: present but no panfrost_dri.so (Mesa cannot drive this Mali)"
+    return 1
+  fi
+  info "Mesa DRI drivers: ABSENT (/usr/lib/dri missing)"
+  return 1
+}
+
+# 7. Mesa GBM: needed by Wayland compositors and kms_swrast.
+check_libgbm() {
+  if [ -e /usr/lib/libgbm.so.1 ] || [ -e /usr/lib/libgbm.so ]; then
+    info "Mesa GBM: present"
+    return 0
+  fi
+  info "Mesa GBM: ABSENT (apk add mesa-gbm)"
+  return 1
+}
+
+# 8. eglinfo: can actually probe what renderer EGL initialises.
+check_eglinfo() {
+  if have eglinfo; then
+    info "eglinfo: present"
+    return 0
+  fi
+  info "eglinfo: ABSENT (apk add mesa-utils; EGL cannot be probed)"
+  return 1
+}
+
+# 9. Vulkan ICDs: panvk needs a render node too; reported separately.
+check_vulkan() {
+  if [ -d /usr/share/vulkan/icd.d ] && ls /usr/share/vulkan/icd.d/* >/dev/null 2>&1; then
+    info "Vulkan ICDs: present ($(ls /usr/share/vulkan/icd.d | tr '\n' ' '))"
+    return 0
+  fi
+  info "Vulkan ICDs: ABSENT (mesa-vulkan-panfrost not installed)"
+  return 1
+}
+
+# 10. libc flavour: glibc vs musl. Determines whether a glibc-built vendor
+#     blob (libmali) could ever load.
+check_libc() {
+  for ld in /lib/ld-linux-* /lib64/ld-linux-* /lib/x86_64-linux-gnu/ld-linux-* /usr/lib/ld-linux-*; do
+    [ -e "$ld" ] && { info "libc: glibc dynamic loader present ($ld)"; return 0; }
+  done
+  for ld in /lib/ld-musl-*.so.1; do
+    [ -e "$ld" ] && { info "libc: musl dynamic loader present ($ld)"; return 2; }
+  done
+  [ -e /lib/x86_64-linux-gnu/libc.so.6 ] || [ -e /lib64/libc.so.6 ] || [ -e /lib/libc.so.6 ] \
+    && { info "libc: glibc library present but loader not at a standard path"; return 0; }
+  info "libc: neither glibc nor musl loader found"
+  return 3
+}
+
+# 11. Vendor library (libmali): never committed here, supplied by the caller.
+check_libmali() {
+  so=""
+  if [ -n "${TARKIN_MALI_SO:-}" ] && [ -r "${TARKIN_MALI_SO}" ]; then
+    so="$TARKIN_MALI_SO"
+  elif [ -r "$MALI_DIR/libmali.so.0.54.1" ]; then
+    so="$MALI_DIR/libmali.so.0.54.1"
+  elif [ -r "$MALI_DIR/libmali.so.0" ]; then
+    so="$MALI_DIR/libmali.so.0"
+  else
+    info "vendor library libmali: ABSENT (not in $MALI_DIR, TARKIN_MALI_SO not set)"
+    return 2
+  fi
+  info "vendor library libmali: present ($so)"
+  return 0
+}
+
+# 12. Compositors: what could actually use a renderer.
+check_compositors() {
+  found=0
+  for c in sway labwc cage foot; do
+    if have "$c"; then
+      info "compositor: $c present"
+      found=1
+    fi
+  done
+  [ "$found" -eq 1 ] || info "compositor: none of sway/labwc/cage/foot found"
+  return 0
+}
+
+# ---------------------------------------------------------------- main ---
+
+cmd_status() {
+  # Gather layer results once, needed by every code path.
+  check_kbase >/dev/null 2>&1; kbase_rc=$?
+  check_drm_render >/dev/null 2>&1; render_rc=$?
+  check_libmali >/dev/null 2>&1; libmali_rc=$?
+  check_dri_drivers >/dev/null 2>&1; dri_rc=$?
+  check_libc >/dev/null 2>&1; libc_rc=$?
+
+  # Vendor path: KBase device + vendor library present.
+  if [ "$kbase_rc" -eq 0 ] && [ "$libmali_rc" -eq 0 ]; then
+    if [ "$libc_rc" -eq 2 ]; then
+      # musl: libmali is glibc-built; gcompat might save us, but untested.
+      if have gcompat >/dev/null 2>&1; then
+        report_status 0 "KBase + libmali present; gcompat available (untested on musl)"
+        return 0
+      fi
+      report_status 1 "KBase + libmali present but musl has no gcompat: vendor path blocked; software rendering only"
+      return 1
+    fi
+    # glibc: vendor path could load in principle, untested with this libmali build.
+    report_status 0 "KBase + libmali present; glibc system (untested with this libmali build)"
+    return 0
+  fi
+
+  # Panfrost path: DRM render node + panfrost DRI driver.
+  if [ "$render_rc" -eq 0 ] && [ "$dri_rc" -eq 0 ]; then
+    report_status 0 "DRM render node + panfrost_dri.so present: hardware acceleration possible (untested render)"
+    return 0
+  fi
+
+  # Render node but no panfrost driver: Mesa can open a node but cannot drive this GPU.
+  if [ "$render_rc" -eq 0 ]; then
+    report_status 1 "DRM render node present but no panfrost_dri.so: software rendering only"
+    return 1
+  fi
+
+  # KBase but no libmali: nothing to test on the vendor side.
+  if [ "$kbase_rc" -eq 0 ]; then
+    report_status 2 "KBase device present but libmali absent: cannot determine vendor path"
+    return 2
+  fi
+
+  # Nothing: no KBase, no render node. Software rendering is the fallback.
+  report_status 1 "no KBase device and no DRM render node: software rendering only (llvmpipe/pixman)"
+  return 1
+}
+
+cmd_check() {
+  overall=0
+  say "== Graphics capability detection (Tarkin / CM1406, MT8189, Mali-G57 MC2)"
+  say
+
+  say "-- 1. Kernel interface (KBase vs DRM)"
+  check_kbase || overall=1
+  check_drm_card || overall=1
+  check_drm_render || overall=1
+  say
+
+  say "-- 2. Mesa userspace (EGL, GLES, DRI, GBM)"
+  check_libegl || overall=1
+  check_libglesv2 || overall=1
+  check_dri_drivers || overall=1
+  check_libgbm || overall=1
+  check_eglinfo || overall=1
+  say
+
+  say "-- 3. Vulkan"
+  check_vulkan || overall=1
+  say
+
+  say "-- 4. Vendor library (ChromeOS libmali, never committed here)"
+  check_libmali || overall=1
+  say
+
+  say "-- 5. libc flavour (glibc vs musl; decides if a glibc blob could load)"
+  check_libc || overall=1
+  say
+
+  say "-- 6. Compositors (what could use a renderer)"
+  check_compositors
+  say
+
+  say "-- Verdict"
+  check_kbase >/dev/null 2>&1; kbase_rc=$?
+  check_drm_render >/dev/null 2>&1; render_rc=$?
+  check_libmali >/dev/null 2>&1; libmali_rc=$?
+  check_dri_drivers >/dev/null 2>&1; dri_rc=$?
+  check_libc >/dev/null 2>&1; libc_rc=$?
+
+  if [ "$kbase_rc" -eq 0 ] && [ "$libmali_rc" -eq 0 ]; then
+    say "   Vendor path (KBase + libmali) detected. GPU rendering is possible"
+    say "   in principle but untested on this root filesystem (musl vs glibc)."
+  elif [ "$render_rc" -eq 0 ] && [ "$dri_rc" -eq 0 ]; then
+    say "   Panfrost path (DRM render node + panfrost_dri.so) detected."
+    say "   Hardware acceleration is possible but an actual render has not been tested."
+  else
+    say "   No hardware acceleration path detected."
+    say "   Software rendering (llvmpipe/pixman) is the supported configuration."
+  fi
+  return "$overall"
+}
+
+# Detect the best renderer and print environment lines to export.
+cmd_select() {
+  check_kbase >/dev/null 2>&1; kbase_rc=$?
+  check_drm_render >/dev/null 2>&1; render_rc=$?
+  check_libmali >/dev/null 2>&1; libmali_rc=$?
+  check_dri_drivers >/dev/null 2>&1; dri_rc=$?
+  check_libc >/dev/null 2>&1; libc_rc=$?
+
+  # Vendor path wins when everything is present.
+  if [ "$kbase_rc" -eq 0 ] && [ "$libmali_rc" -eq 0 ]; then
+    if [ "$libc_rc" -eq 2 ] && ! have gcompat; then
+      say "# musl without gcompat: vendor path blocked; falling back to software"
+      say "export WLR_RENDERER=pixman"
+      say "export LIBGL_ALWAYS_SOFTWARE=1"
+      say "export GBM_ALWAYS_SOFTWARE=1"
+      return 1
+    fi
+    so=""
+    if [ -n "${TARKIN_MALI_SO:-}" ] && [ -r "${TARKIN_MALI_SO}" ]; then
+      so="$TARKIN_MALI_SO"
+    elif [ -r "$MALI_DIR/libmali.so.0.54.1" ]; then
+      so="$MALI_DIR/libmali.so.0.54.1"
+    elif [ -r "$MALI_DIR/libmali.so.0" ]; then
+      so="$MALI_DIR/libmali.so.0"
+    fi
+    libdir="$(dirname "$so")"
+    say "# Vendor path (KBase + libmali): GPU rendering (untested on this rootfs)"
+    say "export LD_LIBRARY_PATH=\"$libdir\""
+    say "export TARKIN_VENDOR_GPU_PREFIX=\"$PREFIX\""
+    say "export WLR_RENDERER=gles2"
+    say "unset LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE"
+    return 0
+  fi
+
+  # Panfrost path.
+  if [ "$render_rc" -eq 0 ] && [ "$dri_rc" -eq 0 ]; then
+    say "# Panfrost path (DRM render node + panfrost_dri.so): hardware acceleration"
+    say "export WLR_RENDERER=gles2"
+    say "export MESA_LOADER_DRIVER_OVERRIDE=panfrost"
+    say "unset LIBGL_ALWAYS_SOFTWARE GBM_ALWAYS_SOFTWARE"
+    return 0
+  fi
+
+  # Software fallback — always safe.
+  say "# No hardware acceleration path: software rendering (supported configuration)"
+  say "export WLR_RENDERER=pixman"
+  say "export LIBGL_ALWAYS_SOFTWARE=1"
+  say "export GBM_ALWAYS_SOFTWARE=1"
+  return 1
+}
+
+# Minimal JSON report: one object with all layer results.
+cmd_json() {
+  kbase="no"; drm_card="no"; drm_render="no"
+  libegl="no"; libglesv2="no"; dri="no"; libgbm="no"; eglinfo="no"
+  vulkan="no"; libmali="no"; libc="unknown"
+  [ -e /dev/mali0 ] && kbase="yes"
+  set -- /dev/dri/card*
+  [ -e "$1" ] && drm_card="yes"
+  set -- /dev/dri/renderD*
+  [ -e "$1" ] && drm_render="yes"
+  [ -e /usr/lib/libEGL.so.1 ] || [ -e /usr/lib/libEGL.so ] && libegl="yes"
+  [ -e /usr/lib/libGLESv2.so.2 ] || [ -e /usr/lib/libGLESv2.so ] && libglesv2="yes"
+  [ -e /usr/lib/dri/panfrost_dri.so ] && dri="yes"
+  [ -e /usr/lib/libgbm.so.1 ] || [ -e /usr/lib/libgbm.so ] && libgbm="yes"
+  have eglinfo && eglinfo="yes"
+  [ -d /usr/share/vulkan/icd.d ] && ls /usr/share/vulkan/icd.d/* >/dev/null 2>&1 && vulkan="yes"
+  if [ -n "${TARKIN_MALI_SO:-}" ] && [ -r "${TARKIN_MALI_SO}" ]; then libmali="yes"; elif [ -r "$MALI_DIR/libmali.so.0.54.1" ] || [ -r "$MALI_DIR/libmali.so.0" ]; then libmali="yes"; fi
+  for ld in /lib/ld-linux-* /lib64/ld-linux-* /lib/x86_64-linux-gnu/ld-linux-* /usr/lib/ld-linux-*; do
+    [ -e "$ld" ] && { libc="glibc"; break; }
+  done
+  [ "$libc" = "glibc" ] || { for ld in /lib/ld-musl-*.so.1; do [ -e "$ld" ] && { libc="musl"; break; }; done; }
+  [ "$libc" = "glibc" ] || { [ -e /lib/x86_64-linux-gnu/libc.so.6 ] || [ -e /lib64/libc.so.6 ] || [ -e /lib/libc.so.6 ] && libc="glibc"; }
+  # All values are strings, quoted for valid JSON.
+  printf '{"kbase":"%s","drm_card":"%s","drm_render":"%s","libegl":"%s","libglesv2":"%s","panfrost_dri":"%s","libgbm":"%s","eglinfo":"%s","vulkan":"%s","libmali":"%s","libc":"%s"}\n' \
+    "$kbase" "$drm_card" "$drm_render" "$libegl" "$libglesv2" "$dri" "$libgbm" "$eglinfo" "$vulkan" "$libmali" "$libc"
+}
+
+case "${1:-status}" in
+  status)   cmd_status "$@" ;;
+  check)    cmd_check "$@" ;;
+  --json)   cmd_json ;;
+  select)   cmd_select "$@" ;;
+  -h|--help|help)
+    sed -n '2,22p' "$0" | sed 's/^# \\{0,1\\}//'
+    ;;
+  *)
+    echo "unknown command: $1 (try status, check, --json, select or --help)" >&2
+    exit 2
+    ;;
+esac

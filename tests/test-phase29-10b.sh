@@ -120,6 +120,7 @@ test_no_hardware_acceleration_claim() {
     "$ROOT/docs" "$ROOT/scripts" "$ROOT/tests" "$ROOT/rootfs" 2>/dev/null \
     | grep -v 'tests/test-phase29-10.sh' \
     | grep -v 'tests/test-phase29-10b.sh' \
+    | grep -v 'tests/test-phase29-11.sh' \
     | grep -vE 'docs/PHASE18-REPORT.md|docs/PHASE20-GAP-ANALYSIS.md|docs/REPORT-PHASE2.md' \
     | grep -vE 'non |pas |ne |jamais|hors |out of scope|opt.in|experimental|not |sans |absent|vide|empty|unavailable|no |Pas de|non supporté|jamais testé|existe|fork|communautaire|tiers|upstream|amont|third.party|distro|subpackage|package|ICD|vulkaninfo|loader|probe|shim|status|install|remove|session|build|check|doctor|audit|matrix|compat|panfrost|kbase|blob|glibc|musl|r54p1|CONFIG|kernel|driver|interface|ABI|ioctl|renderD|/dev/mali|DRM|EGL|GBM|Wayland|X11|compositor|sway|cage|foot|XFCE|Plasma|GNOME|Hyprland|llvmpipe|pixman|software|fallback' || true)"
   [ -z "$hits" ] || { echo "a hardware-acceleration claim was found: $hits"; return 1; }
