@@ -149,7 +149,7 @@ Aucun installateur n'a été modifié. `install-usb.sh` et `install-emmc.sh` son
 | `tool_posix_syntax` | tarkin-gpu-graphics valide sh -n et dash -n |
 | `install_scripts_posix` | tarkin-wayland valide sh -n |
 | `installers_unmodified` | install-usb.sh et install/install-usb.sh présents et exécutables |
-| `previous_phases_still_pass` | tarkin-gpu-mali-compat fonctionne toujours |
+| `previous_phases_still_pass` | tarkin-gpu-mali-compat reste opérationnel |
 
 **Total : 18/18 passés**
 

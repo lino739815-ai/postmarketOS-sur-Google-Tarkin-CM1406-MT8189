@@ -246,6 +246,7 @@ xfce4-session
 lightdm
 lightdm-gtk-greeter
 xorg-server
+xinit
 xf86-input-libinput
 elogind
 polkit
@@ -294,7 +295,6 @@ font-noto
 # falls back to software; when a render node + panfrost exist it uses DRM.
 TARKIN_PKGS_WAYLAND="
 weston
-weston-dev
 "
 
 # The four desktop choices offered by install/install-usb.sh, one variable each

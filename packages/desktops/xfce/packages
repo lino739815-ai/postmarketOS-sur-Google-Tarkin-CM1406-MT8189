@@ -25,6 +25,7 @@ lightdm-gtk-greeter
 
 # X11 input and drivers
 xorg-server
+xinit
 xf86-input-libinput
 font-noto
 
