@@ -18,20 +18,14 @@ jobs:
           fi
           shellcheck --version
 
-      - name: shellcheck all scripts (github-actions format for annotations)
+      - name: shellcheck all scripts (github-actions annotations)
         run: |
-          fail=0
           while IFS= read -r f; do
-            echo "=== Checking $f ==="
-            shellcheck -S error -e SC1091,SC2034 "$f" 2>&1 || true
-            echo "rc=$?"
+            shellcheck -S error -e SC1091,SC2034 -f github-actions "$f" 2>&1 || true
           done < <(find . -name '*.sh' -not -path './.git/*')
 
-      - name: shellcheck rootfs sh scripts (github-actions format)
+      - name: shellcheck rootfs sh scripts (github-actions annotations)
         run: |
-          fail=0
           while IFS= read -r f; do
-            echo "=== Checking $f ==="
-            shellcheck -s sh -S error -e SC1091,SC2034 "$f" 2>&1 || true
-            echo "rc=$?"
+            shellcheck -s sh -S error -e SC1091,SC2034 -f github-actions "$f" 2>&1 || true
           done < <(find rootfs -type f -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/bin/(ba)?sh"' _ {} \; -print)
