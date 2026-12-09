@@ -1,0 +1,297 @@
+#!/bin/sh
+# tarkin-gpu-mali-compat - check whether the Mali vendor (KBase + libmali) path
+# can run on this system, and why not if it cannot.
+#
+# This tool does NOT download, copy, patch or redistribute libmali. It reports
+# what is present, what is missing, and what would need to be true for the
+# proprietary Mali stack to work on Alpine/musl.
+#
+#   tarkin-gpu-mali-compat status     one-line summary + exit code
+#   tarkin-gpu-mali-compat check      detailed report (human readable)
+#   tarkin-gpu-mali-compat --json     machine-readable report
+#
+# Exit codes (status):
+#   0  everything present (rare: needs /dev/mali0 + libmali + compatible libc)
+#   1  a hard blocker (no /dev/mali0, or libmali present but unloadable)
+#   2  libmali absent (nothing to test yet)
+#   3  unknown / cannot determine
+#   77 nothing to test on this host (no KBase device at all)
+#
+# POSIX-only: no `local`, no `[[ ]]`, no arrays. Every variable is assigned
+# before use so `set -u` never trips.
+set -u
+
+JSON=0
+[ "${1:-}" = "--json" ] && JSON=1
+
+PREFIX="${TARKIN_VENDOR_GPU_PREFIX:-/usr/local/lib/tarkin-vendor-gpu}"
+MALI_DIR="$PREFIX/mali"
+
+say()  { [ "$JSON" = 0 ] && printf '%s\n' "$*"; }
+info() { [ "$JSON" = 0 ] && printf '   %s\n' "$*"; }
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# ---------------------------------------------------------------- report ---
+
+report_status() {
+  code="$1"
+  meaning="$2"
+  if [ "$JSON" = 1 ]; then
+    printf '{"exit":%d,"meaning":"%s"}\n' "$code" "$meaning"
+  else
+    printf 'verdict: %s\n' "$meaning"
+  fi
+  return "$code"
+}
+
+# -------------------------------------------------------------- checks ---
+
+# 1. KBase device: /dev/mali0 must exist for the vendor path at all.
+check_kbase() {
+  if [ -e /dev/mali0 ]; then
+    info "kbase device: /dev/mali0 present (KBase driver bound)"
+    return 0
+  fi
+  info "kbase device: /dev/mali0 ABSENT (no Mali KBase driver in this kernel)"
+  return 1
+}
+
+# 2. libc flavour: musl vs glibc. libmali is glibc-built; musl has no symbol
+# versioning and cannot load a glibc .so as-is.
+check_libc() {
+  ld_resolved=""
+  for ld in /lib/ld-linux-* /lib64/ld-linux-* /lib/x86_64-linux-gnu/ld-linux-* /usr/lib/ld-linux-*; do
+    ld_resolved="$(readlink -f "$ld" 2>/dev/null || true)"
+    if [ -n "$ld_resolved" ] && [ -e "$ld_resolved" ]; then
+      info "libc: glibc dynamic loader present ($ld_resolved)"
+      return 0
+    fi
+  done
+  ld_resolved="$(readlink -f /lib/ld-musl-*.so.1 2>/dev/null || true)"
+  if [ -n "$ld_resolved" ] && [ -e "$ld_resolved" ]; then
+    info "libc: musl dynamic loader present ($ld_resolved)"
+    info "  -> libmali is glibc-built; it will NOT load on musl without gcompat"
+    return 2
+  fi
+  # Last resort: check if any glibc libc.so.6 exists (the loader may be named
+  # differently on some systems).
+  if [ -e /lib/x86_64-linux-gnu/libc.so.6 ] || [ -e /lib64/libc.so.6 ] || [ -e /lib/libc.so.6 ]; then
+    info "libc: glibc library present but loader not found at a standard path"
+    return 0
+  fi
+  info "libc: neither glibc nor musl loader found"
+  return 3
+}
+
+# 3. gcompat: a glibc compatibility layer for musl. If present, libmali might
+# load; if absent, the glibc blob cannot run on musl at all.
+check_gcompat() {
+  if have gcompat; then
+    info "gcompat: present ($(command -v gcompat))"
+    info "  -> a glibc-built libmali *might* load on musl via gcompat"
+    return 0
+  fi
+  if [ -e /usr/lib/libgcompat.so.0 ] || [ -e /lib/libgcompat.so.0 ]; then
+    info "gcompat: library present but not on PATH"
+    return 0
+  fi
+  info "gcompat: ABSENT"
+  info "  -> glibc-built libmali cannot load on musl; no compatibility layer"
+  return 1
+}
+
+# 4. libmali itself: never committed here, must be supplied by the caller.
+check_libmali() {
+  so=""
+  if [ -n "${TARKIN_MALI_SO:-}" ] && [ -r "${TARKIN_MALI_SO}" ]; then
+    so="$TARKIN_MALI_SO"
+  elif [ -r "$MALI_DIR/libmali.so.0.54.1" ]; then
+    so="$MALI_DIR/libmali.so.0.54.1"
+  elif [ -r "$MALI_DIR/libmali.so.0" ]; then
+    so="$MALI_DIR/libmali.so.0"
+  else
+    info "libmali: ABSENT (not in $MALI_DIR, TARKIN_MALI_SO not set)"
+    info "  -> supply it from the machine's own ChromeOS partition, read-only"
+    return 2
+  fi
+  info "libmali: present ($so)"
+  # Report its ELF class and dependencies without executing it.
+  if have readelf; then
+    deps=""
+    deps="$(readelf -d "$so" 2>/dev/null | grep -E 'NEEDED|RUNPATH|RPATH' || true)"
+    if [ -n "$deps" ]; then
+      printf '   dependencies:\n'
+      printf '%s\n' "$deps" | sed 's/^/     /'
+    fi
+    needed_glibc=""
+    needed_glibc="$(printf '%s\n' "$deps" | grep -c 'libc.so.6' || true)"
+    if [ "$needed_glibc" -gt 0 ]; then
+      info "  -> links against glibc (libc.so.6): will not load on musl as-is"
+    fi
+  fi
+  return 0
+}
+
+# 5. DRM card: needed for DMA-BUF scanout, not for EGL/GLES rendering itself.
+check_drm() {
+  card=""
+  render=""
+  card="$(ls /dev/dri/card* 2>/dev/null | head -1 || true)"
+  render="$(ls /dev/dri/renderD* 2>/dev/null | head -1 || true)"
+  if [ -n "$card" ]; then
+    info "DRM card: $card present"
+  else
+    info "DRM card: ABSENT (no /dev/dri/card*)"
+    info "  -> DMA-BUF scanout path unverifiable; EGL/GLES rendering still possible"
+  fi
+  if [ -n "$render" ]; then
+    info "DRM render node: $render present (synthetic on KBase unless shim reports it)"
+  else
+    info "DRM render node: ABSENT (normal for KBase, which is not a DRM driver)"
+  fi
+  return 0
+}
+
+# 6. Compiler + headers: needed to build the shim and probe.
+check_toolchain() {
+  cc="${CC:-cc}"
+  missing=0
+  have "$cc" || { info "compiler: $cc ABSENT (install gcc or clang)"; missing=1; }
+  [ -r /usr/include/EGL/egl.h ] || { info "headers: /usr/include/EGL/egl.h ABSENT (mesa-dev/libegl-dev)"; missing=1; }
+  [ -r /usr/include/libdrm/drm.h ] || { info "headers: /usr/include/libdrm/drm.h ABSENT (libdrm-dev)"; missing=1; }
+  [ "$missing" -eq 0 ] && info "toolchain: compiler + EGL + DRM headers present"
+  return "$missing"
+}
+
+# ---------------------------------------------------------------- main ---
+
+cmd_status() {
+  code=3
+  meaning="cannot determine"
+  # No KBase at all -> nothing to test.
+  if ! check_kbase >/dev/null 2>&1; then
+    report_status 77 "no KBase device (/dev/mali0 absent); nothing to test"
+    return 77
+  fi
+  # KBase present but no libmali -> skip.
+  if ! check_libmali >/dev/null 2>&1; then
+    report_status 2 "libmali absent; nothing was tested"
+    return 2
+  fi
+  # libmali present -> check if it can load.
+  libc_rc=""
+  check_libc >/dev/null 2>&1; libc_rc=$?
+  if [ "$libc_rc" -eq 2 ]; then
+    # musl: gcompat might save us.
+    if have gcompat >/dev/null 2>&1; then
+      report_status 0 "KBase + libmali present; gcompat available (untested on musl)"
+      return 0
+    fi
+    report_status 1 "KBase + libmali present but musl has no gcompat: libmali will not load"
+    return 1
+  fi
+  # glibc: libmali should load in principle.
+  report_status 0 "KBase + libmali present; glibc system (untested with this libmali build)"
+  return 0
+}
+
+cmd_check() {
+  overall=0
+  say "== Mali vendor path compatibility (KBase + libmali on this system)"
+  say
+
+  say "-- 1. Kernel (KBase)"
+  check_kbase || overall=1
+  say
+
+  say "-- 2. libc flavour (glibc vs musl)"
+  libc_rc=""
+  check_libc; libc_rc=$?
+  if [ "$libc_rc" -eq 2 ]; then overall=1; fi
+  if [ "$libc_rc" -eq 3 ]; then overall=3; fi
+  say
+
+  say "-- 3. gcompat (glibc on musl compatibility layer)"
+  check_gcompat || overall=1
+  say
+
+  say "-- 4. Vendor library (libmali)"
+  check_libmali || overall=1
+  say
+
+  say "-- 5. DRM (card + render node, for DMA-BUF scanout)"
+  check_drm
+  say
+
+  say "-- 6. Build toolchain (for shim + probe)"
+  check_toolchain || overall=1
+  say
+
+  say "-- Verdict"
+  if [ "$overall" -eq 0 ]; then
+    say "   All prerequisites present. libmali has not been tested (no hardware)."
+  elif [ "$overall" -eq 1 ]; then
+    say "   At least one hard blocker; the vendor path cannot run as-is."
+  elif [ "$overall" -eq 3 ]; then
+    say "   Cannot determine (missing system information)."
+  fi
+  return "$overall"
+}
+
+# Detect libc flavour robustly (same paths as check_libc).
+detect_libc() {
+  ld=""
+  for ld in /lib/ld-linux-* /lib64/ld-linux-* /lib/x86_64-linux-gnu/ld-linux-* /usr/lib/ld-linux-*; do
+    [ -e "$ld" ] && { printf 'glibc'; return 0; }
+  done
+  [ -e /lib/ld-musl-*.so.1 ] && { printf 'musl'; return 0; }
+  [ -e /lib/x86_64-linux-gnu/libc.so.6 ] || [ -e /lib64/libc.so.6 ] || [ -e /lib/libc.so.6 ] \
+    && { printf 'glibc'; return 0; }
+  printf 'unknown'
+}
+
+# Detect whether a vendor library (libmali) is present somewhere.
+detect_libmali() {
+  if [ -n "${TARKIN_MALI_SO:-}" ] && [ -r "${TARKIN_MALI_SO}" ]; then
+    printf 'yes'; return 0
+  fi
+  [ -r "$MALI_DIR/libmali.so.0.54.1" ] || [ -r "$MALI_DIR/libmali.so.0" ] \
+    && { printf 'yes'; return 0; }
+  printf 'no'
+}
+
+cmd_json() {
+  # Minimal JSON report: one object with all fields.
+  kbase="no"
+  libc=""
+  gcompat="no"
+  libmali=""
+  drm_card="no"
+  drm_render="no"
+  toolchain="no"
+  [ -e /dev/mali0 ] && kbase="yes"
+  libc="$(detect_libc)"
+  have gcompat && gcompat="yes"
+  libmali="$(detect_libmali)"
+  ls /dev/dri/card* >/dev/null 2>&1 && drm_card="yes"
+  ls /dev/dri/renderD* >/dev/null 2>&1 && drm_render="yes"
+  have cc && [ -r /usr/include/EGL/egl.h ] && [ -r /usr/include/libdrm/drm.h ] && toolchain="yes"
+  # Toutes les valeurs sont des chaînes ("yes"/"no"/"glibc"/"musl"/"unknown"),
+  # donc toutes protégées par des guillemets pour produire du JSON valide.
+  printf '{"kbase":"%s","libc":"%s","gcompat":"%s","libmali":"%s","drm_card":"%s","drm_render":"%s","toolchain":"%s"}\n' \
+    "$kbase" "$libc" "$gcompat" "$libmali" "$drm_card" "$drm_render" "$toolchain"
+}
+
+case "${1:-status}" in
+  status)   cmd_status "$@" ;;
+  check)    cmd_check "$@" ;;
+  --json)   cmd_json ;;
+  -h|--help|help)
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+  *)
+    echo "unknown command: $1 (try status, check or --json)" >&2
+    exit 2
+    ;;
+esac
