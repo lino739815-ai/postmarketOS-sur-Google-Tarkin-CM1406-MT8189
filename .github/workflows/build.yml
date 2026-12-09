@@ -75,33 +75,25 @@ jobs:
           done < <(find . -name '*.sh' -not -path './.git/*')
           exit $fail
 
-      - name: shellcheck
+      - name: install shellcheck
         # A gate, not a comment. It was `|| true` (informational) and it had
         # drifted to a real error in scripts/build/assemble-usb-image.sh --
         # `local` at top level -- which nobody saw because the step could not
         # fail. Errors only: the suites are the gate, and shellcheck's opinion on
         # intentional word splitting over sysfs paths is noise.
         run: |
-          # The same three passes live in tests/test-static-lint.sh, which
-          # `tests/run-all.sh` now runs first. This step stays as the hard gate:
-          # a workflow step that fails says so in the run summary, which a
-          # suite's exit code does not. Keep the two in step by hand -- they
-          # use identical flags, and tests/test-static-lint.sh's header says why.
           if ! command -v shellcheck >/dev/null; then
             sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
           fi
-          # scripts/, install/ and tests/ by extension, plus every shell script in
-          # rootfs/ -- which has NO .sh extension (bin/tarkin-*, init.d/*,
-          # libexec/*), so the old finder skipped all 23 of them. That is exactly
-          # where two bugs were found by hand this week: 'echo -n' in a POSIX sh
-          # script, and a device number that kept its zero padding.
-          shellcheck -S error -e SC1091,SC2034 $(find scripts install tests -name '*.sh')
-          # OpenRC service scripts are sh, but their shebang is /sbin/openrc-run,
-          # which shellcheck does not recognise: they need -s sh explicitly.
-          shellcheck -s sh -S error -e SC1091,SC2034 $(find rootfs -type f \
-            -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/sbin/openrc-run"' _ {} \; -print)
-          shellcheck -S error -e SC1091,SC2034 $(find rootfs -type f \
-            -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/bin/(ba)?sh"' _ {} \; -print)
+
+      - name: ShellCheck Pass 1: scripts install tests (.sh)
+        run: shellcheck -S error -e SC1091,SC2034 $(find scripts install tests -name '*.sh')
+
+      - name: ShellCheck Pass 2: rootfs #!/sbin/openrc-run scripts
+        run: shellcheck -s sh -S error -e SC1091,SC2034 $(find rootfs -type f -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/sbin/openrc-run"' _ {} \; -print)
+
+      - name: ShellCheck Pass 3: rootfs #!/bin/(ba)?sh scripts
+        run: shellcheck -S error -e SC1091,SC2034 $(find rootfs -type f -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/bin/(ba)?sh"' _ {} \; -print)
 
       - name: ShellCheck PHASE 29.10 audit test (tests/test-phase29-10.sh)
         run: shellcheck -S error -e SC1091,SC2034 tests/test-phase29-10.sh
