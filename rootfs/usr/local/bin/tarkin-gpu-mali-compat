@@ -137,15 +137,17 @@ check_libmali() {
 check_drm() {
   card=""
   render=""
-  card="$(ls /dev/dri/card* 2>/dev/null | head -1 || true)"
-  render="$(ls /dev/dri/renderD* 2>/dev/null | head -1 || true)"
-  if [ -n "$card" ]; then
+  set -- /dev/dri/card*
+  if [ -e "$1" ]; then
+    card="$1"
     info "DRM card: $card present"
   else
     info "DRM card: ABSENT (no /dev/dri/card*)"
     info "  -> DMA-BUF scanout path unverifiable; EGL/GLES rendering still possible"
   fi
-  if [ -n "$render" ]; then
+  set -- /dev/dri/renderD*
+  if [ -e "$1" ]; then
+    render="$1"
     info "DRM render node: $render present (synthetic on KBase unless shim reports it)"
   else
     info "DRM render node: ABSENT (normal for KBase, which is not a DRM driver)"
@@ -245,7 +247,9 @@ detect_libc() {
   for ld in /lib/ld-linux-* /lib64/ld-linux-* /lib/x86_64-linux-gnu/ld-linux-* /usr/lib/ld-linux-*; do
     [ -e "$ld" ] && { printf 'glibc'; return 0; }
   done
-  [ -e /lib/ld-musl-*.so.1 ] && { printf 'musl'; return 0; }
+  for ld in /lib/ld-musl-*.so.1; do
+    [ -e "$ld" ] && { printf 'musl'; return 0; }
+  done
   [ -e /lib/x86_64-linux-gnu/libc.so.6 ] || [ -e /lib64/libc.so.6 ] || [ -e /lib/libc.so.6 ] \
     && { printf 'glibc'; return 0; }
   printf 'unknown'
@@ -274,8 +278,10 @@ cmd_json() {
   libc="$(detect_libc)"
   have gcompat && gcompat="yes"
   libmali="$(detect_libmali)"
-  ls /dev/dri/card* >/dev/null 2>&1 && drm_card="yes"
-  ls /dev/dri/renderD* >/dev/null 2>&1 && drm_render="yes"
+  set -- /dev/dri/card*
+  [ -e "$1" ] && drm_card="yes"
+  set -- /dev/dri/renderD*
+  [ -e "$1" ] && drm_render="yes"
   have cc && [ -r /usr/include/EGL/egl.h ] && [ -r /usr/include/libdrm/drm.h ] && toolchain="yes"
   # Toutes les valeurs sont des chaînes ("yes"/"no"/"glibc"/"musl"/"unknown"),
   # donc toutes protégées par des guillemets pour produire du JSON valide.
