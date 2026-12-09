@@ -86,48 +86,29 @@ jobs:
             sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
           fi
 
-      - name: ShellCheck Pass 1: scripts install tests (.sh)
+      - name: "ShellCheck Pass 1: scripts install tests (.sh)"
         if: always()
-        run: |
-          shellcheck -S error -e SC1091,SC2034 $(find scripts install tests -name '*.sh') || { echo "FAIL: ShellCheck Pass 1 (scripts install tests .sh)" >> /tmp/shellcheck-results.txt; exit 1; }
+        run: shellcheck -S error -e SC1091,SC2034 $(find scripts install tests -name '*.sh')
 
-      - name: ShellCheck Pass 2: rootfs #!/sbin/openrc-run scripts
+      - name: "ShellCheck Pass 2: rootfs #!/sbin/openrc-run scripts"
         if: always()
-        run: |
-          shellcheck -s sh -S error -e SC1091,SC2034 $(find rootfs -type f -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/sbin/openrc-run"' _ {} \; -print) || { echo "FAIL: ShellCheck Pass 2 (rootfs #!/sbin/openrc-run)" >> /tmp/shellcheck-results.txt; exit 1; }
+        run: shellcheck -s sh -S error -e SC1091,SC2034 $(find rootfs -type f -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/sbin/openrc-run"' _ {} \; -print)
 
-      - name: ShellCheck Pass 3: rootfs #!/bin/(ba)?sh scripts
+      - name: "ShellCheck Pass 3: rootfs #!/bin/(ba)?sh scripts"
         if: always()
-        run: |
-          shellcheck -S error -e SC1091,SC2034 $(find rootfs -type f -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/bin/(ba)?sh"' _ {} \; -print) || { echo "FAIL: ShellCheck Pass 3 (rootfs #!/bin/(ba)?sh)" >> /tmp/shellcheck-results.txt; exit 1; }
+        run: shellcheck -S error -e SC1091,SC2034 $(find rootfs -type f -exec sh -c 'head -n1 "$1" 2>/dev/null | grep -qE "^#!/bin/(ba)?sh"' _ {} \; -print)
 
       - name: ShellCheck PHASE 29.10 audit test (tests/test-phase29-10.sh)
         if: always()
-        run: |
-          shellcheck -S error -e SC1091,SC2034 tests/test-phase29-10.sh || { echo "FAIL: ShellCheck tests/test-phase29-10.sh" >> /tmp/shellcheck-results.txt; exit 1; }
+        run: shellcheck -S error -e SC1091,SC2034 tests/test-phase29-10.sh
 
       - name: ShellCheck PHASE 29.10b audit test (tests/test-phase29-10b.sh)
         if: always()
-        run: |
-          shellcheck -S error -e SC1091,SC2034 tests/test-phase29-10b.sh || { echo "FAIL: ShellCheck tests/test-phase29-10b.sh" >> /tmp/shellcheck-results.txt; exit 1; }
+        run: shellcheck -S error -e SC1091,SC2034 tests/test-phase29-10b.sh
 
       - name: ShellCheck PHASE 29.10b compatibility tool (rootfs/usr/local/bin/tarkin-gpu-mali-compat)
         if: always()
-        run: |
-          shellcheck -s sh -S error -e SC1091,SC2034 rootfs/usr/local/bin/tarkin-gpu-mali-compat || { echo "FAIL: ShellCheck rootfs/usr/local/bin/tarkin-gpu-mali-compat" >> /tmp/shellcheck-results.txt; exit 1; }
-
-      - name: ShellCheck summary (job-level)
-        if: always()
-        run: |
-          echo "## ShellCheck individual results" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          if [[ -f /tmp/shellcheck-results.txt ]]; then
-            while IFS= read -r line; do
-              echo "- $line" >> "$GITHUB_STEP_SUMMARY"
-            done < /tmp/shellcheck-results.txt
-          else
-            echo "All ShellCheck checks passed." >> "$GITHUB_STEP_SUMMARY"
-          fi
+        run: shellcheck -s sh -S error -e SC1091,SC2034 rootfs/usr/local/bin/tarkin-gpu-mali-compat
 
       - name: offline test suite
         # The failing suite's own output is raised as annotations: this project
