@@ -9,9 +9,8 @@
 # can render on the Mali-G57 through panfrost. That is the only state in which
 # this service is expected to show a working Wayland desktop.
 #
-# This service is NOT enabled by default. It is activated by
-# `sudo scripts/install-session.sh --session wayland` (not yet implemented in
-# install-session.sh; this file prepares the service for that step).
+# This service is NOT enabled by default. It is activated by the administrator
+# manually enabling it after installing weston.
 description="Weston Wayland compositor"
 command="/usr/bin/weston"
 command_background="yes"
@@ -28,31 +27,22 @@ depend() {
 }
 
 start_pre() {
-	# Prepare the log file (POSIX replacement for OpenRC's checkpath).
 	touch /var/log/weston.log 2>/dev/null || true
 	chmod 644 /var/log/weston.log 2>/dev/null || true
 
-	# Weston needs a DRM card to put anything on screen. Wait for it, then
-	# report honestly if it never appears.
 	i=0
 	while [ ! -e /dev/dri/card0 ] && [ "$i" -lt 30 ]; do
 		sleep 1
 		i=$((i + 1))
 	done
 	if [ ! -e /dev/dri/card0 ]; then
-		eerror "no /dev/dri/card0: Weston has no display to drive."
-		eerror "The system still boots; there are rescue shells on tty2-tty6."
 		return 1
 	fi
 
-	# Source the graphics environment so Weston uses software rendering when
-	# that is the only path available (it will still fail to put pixels on the
-	# panel without a render node, but at least it reports why).
 	if [ -r /etc/tarkin/graphics.env ]; then
 		. /etc/tarkin/graphics.env
 	fi
 
-	# Tell Weston which DRM device to use when several exist.
 	card=""
 	for c in /sys/class/drm/card[0-9]; do
 		[ -e "$c" ] || continue
@@ -70,15 +60,11 @@ start_pre() {
 }
 
 start() {
-	ebegin "Starting Weston Wayland compositor"
 	start-stop-daemon --start --quiet --background \
 		--make-pidfile --pidfile "$pidfile" \
 		--exec /usr/bin/weston
-	eend $?
 }
 
 stop() {
-	ebegin "Stopping Weston Wayland compositor"
 	start-stop-daemon --stop --quiet --pidfile "$pidfile"
-	eend $?
 }
