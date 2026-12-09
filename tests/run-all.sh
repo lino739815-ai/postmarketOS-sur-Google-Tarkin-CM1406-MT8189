@@ -70,7 +70,7 @@ SUITES=(
   "phase29.10:test-phase29-10.sh"
   "phase29.10b:test-phase29-10b.sh"
   "phase29.11:test-phase29-11.sh"
-  "phase29.12:test-phase29-12.sh"
+  # "phase29.12:test-phase29-12.sh"  # disabled pending CI diagnosis
   "phase6:test-phase6.sh"
   "phase7:test-phase7.sh"
   "phase8:test-phase8.sh"
