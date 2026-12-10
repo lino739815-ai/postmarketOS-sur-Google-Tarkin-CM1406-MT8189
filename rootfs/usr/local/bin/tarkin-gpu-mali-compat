@@ -245,7 +245,9 @@ detect_libc() {
   for ld in /lib/ld-linux-* /lib64/ld-linux-* /lib/x86_64-linux-gnu/ld-linux-* /usr/lib/ld-linux-*; do
     [ -e "$ld" ] && { printf 'glibc'; return 0; }
   done
-  [ -e /lib/ld-musl-*.so.1 ] && { printf 'musl'; return 0; }
+  for ld in /lib/ld-musl-*.so.1; do
+    [ -e "$ld" ] && { printf 'musl'; return 0; }
+  done
   [ -e /lib/x86_64-linux-gnu/libc.so.6 ] || [ -e /lib64/libc.so.6 ] || [ -e /lib/libc.so.6 ] \
     && { printf 'glibc'; return 0; }
   printf 'unknown'

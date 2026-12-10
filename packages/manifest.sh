@@ -200,6 +200,15 @@ TARKIN_PKGS_PERFORMANCE="
 zram-init
 "
 
+# Wayland: Weston is the reference compositor. It is opt-in because it needs
+# a DRM render node for hardware acceleration, but it can run on software
+# (pixman) when no render node exists -- which is the state of the ChromeOS
+# kernel on this board today. weston exists in Alpine community for aarch64.
+# Defined before TARKIN_PKGS_OPTIONAL so it can be referenced there under set -u.
+TARKIN_PKGS_WAYLAND="
+weston
+"
+
 # Everything about the desktop is optional: the stick boots to a terminal
 # without any of it.
 TARKIN_PKGS_OPTIONAL="
@@ -293,9 +302,6 @@ font-noto
 #
 # When weston starts with no render node it uses the "headless-backend" or
 # falls back to software; when a render node + panfrost exist it uses DRM.
-TARKIN_PKGS_WAYLAND="
-weston
-"
 
 # The four desktop choices offered by install/install-usb.sh, one variable each
 # so the installer can never install a mixture and a test can assert on the set.
