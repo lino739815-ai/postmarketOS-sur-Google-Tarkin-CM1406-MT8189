@@ -556,7 +556,7 @@ test_a_mounted_stick_is_unmounted_first() {
   setup_machine || return 1
   local mm out rc
   mm="$(cat "$W/fs/sys/block/sda/sda1/dev")"
-  fake_sysfs_mount "$W/fs" "${mm% *}:${mm#* }" "/media/STICK"
+  fake_sysfs_mount "$W/fs" "$mm" "/media/STICK"
   out="$(run_install /dev/sda)"; rc=$?
   if (( rc == 0 )); then
     # Proceeding is only acceptable if it unmounted first.

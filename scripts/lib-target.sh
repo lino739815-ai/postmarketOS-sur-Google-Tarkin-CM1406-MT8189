@@ -74,10 +74,29 @@ tarkin_target_base() {
 # kernel's business; whether a disk may be written is decided by what sysfs says
 # it is. Keeping the two apart is what lets every rule below be tested against a
 # fixture describing an eMMC and a stick, with no block device in sight.
+tarkin_normalize_devnum() {
+  # Linux sysfs and mountinfo encode device numbers strictly as MAJOR:MINOR.
+  # Keep them as strings; feeding the colon form to shell arithmetic is invalid.
+  local raw="$1" major minor
+  [[ "$raw" =~ ^([0-9]+):([0-9]+)$ ]] || return 1
+  major="${BASH_REMATCH[1]}"; minor="${BASH_REMATCH[2]}"
+  while [[ ${#major} -gt 1 && "$major" == 0* ]]; do major="${major#0}"; done
+  while [[ ${#minor} -gt 1 && "$minor" == 0* ]]; do minor="${minor#0}"; done
+  printf '%s:%s\n' "$major" "$minor"
+}
+
+# tarkin_sysfs_devnum <path-to-dev>: validate one sysfs block dev attribute.
+tarkin_sysfs_devnum() {
+  local raw
+  [[ -r "$1" ]] || return 1
+  IFS= read -r raw < "$1" || return 1
+  tarkin_normalize_devnum "$raw"
+}
+
 tarkin_is_whole_disk() {
   local dev="$1" name
   name="$(basename "$dev")"
-  [[ -r "$TARKIN_SYS/block/$name/dev" ]] || return 1
+  tarkin_sysfs_devnum "$TARKIN_SYS/block/$name/dev" >/dev/null || return 1
   [[ -f "$TARKIN_SYS/block/$name/partition" ]] && return 1
   return 0
 }
@@ -88,6 +107,10 @@ tarkin_is_whole_disk() {
 tarkin_disk_iface() {
   local dev="$1" name link
   name="$(basename "$dev")"
+  case "$name" in
+    loop[0-9]*) printf 'virtual\n'; return 0 ;;
+    zram[0-9]*) printf 'virtual\n'; return 0 ;;
+  esac
   link="$(readlink -f "$TARKIN_SYS/class/block/$name" 2>/dev/null)" || { printf 'other\n'; return 0; }
   case "$link" in
     *"/usb"*)      printf 'usb\n' ;;
@@ -118,65 +141,53 @@ tarkin_is_usb_disk() {
 # of "/" alone: a stick mounted as /run/media/x is not "the system", but the
 # disk holding / is.
 tarkin_disk_hosts_system() {
-  local dev="$1" name ma mi part target
+  local dev="$1" name target mm_id whole_id p part_id
   name="$(basename "$dev")"
-  [[ -r "$TARKIN_SYS/block/$name/dev" ]] || return 1
-  read -r ma mi < "$TARKIN_SYS/block/$name/dev" || return 1
-  local whole=$(( (ma << 20) | mi ))
+  whole_id="$(tarkin_sysfs_devnum "$TARKIN_SYS/block/$name/dev")" || return 1
   local found=1
   [[ -r "$TARKIN_PROC/1/mountinfo" ]] || return 1
   while read -r _ _ mm _ target _; do
     case "$target" in /|/usr) ;; *) continue ;; esac
-    # mm field is major:minor of the mounted filesystem (may be a dm device).
-    local dma=${mm%%:*} dmi=${mm##*:}
-    local num=$(( (dma << 20) | dmi ))
-    # The mounted fs may be a partition of this disk: compare against every
-    # partition's dev number too.
-    if (( num == whole )); then found=0; break; fi
-    local p
+    # mountinfo's third field and sysfs's dev attribute are both MAJOR:MINOR.
+    # Compare validated canonical strings; never pass the colon to arithmetic.
+    mm_id="$(tarkin_normalize_devnum "$mm")" || continue
+    [[ "$mm_id" == "$whole_id" ]] && { found=0; break; }
+    # The mounted filesystem may be on a partition of this disk.
     for p in "$TARKIN_SYS/block/$name/$name"*; do
-      [[ -r "$p/dev" ]] || continue
-      read -r ma mi < "$p/dev"
-      if (( ((ma << 20) | mi) == num )); then found=0; break 2; fi
+      part_id="$(tarkin_sysfs_devnum "$p/dev" 2>/dev/null)" || continue
+      if [[ "$part_id" == "$mm_id" ]]; then found=0; break 2; fi
     done
   done < "$TARKIN_PROC/1/mountinfo"
-  return $found
+  return "$found"
 }
 
 # tarkin_disk_has_mounts <dev>: any partition of this disk mounted anywhere,
 # in any namespace. Used by both installers before writing.
 tarkin_disk_has_mounts() {
-  local dev="$1" name ids id
+  local dev="$1" name id p f mm target mount_id
   name="$(basename "$dev")"
-  ids=""
+  local ids=()
+  id="$(tarkin_sysfs_devnum "$TARKIN_SYS/block/$name/dev" 2>/dev/null)" || id=""
+  [[ -z "$id" ]] || ids+=("$id")
   # Partitions live in sysfs under <disk>/<partition>/, reached through the
-  # sys/block symlink, so the real device directory is what gets scanned.
-  if [[ -r "$TARKIN_SYS/block/$name/dev" ]]; then
-    read -r ma mi < "$TARKIN_SYS/block/$name/dev"
-    ids=" $(( (ma << 20) | mi )) "
-  fi
-  local p
+  # sys/block symlink. Collect validated MAJOR:MINOR strings exactly as Linux
+  # represents them in mountinfo; no arithmetic encoding is needed.
   for p in "$TARKIN_SYS/block/$name"/*/dev; do
     [[ -r "$p" && "$p" != "$TARKIN_SYS/block/$name/dev" ]] || continue
-    read -r ma mi < "$p"
-    ids+="$(( (ma << 20) | mi )) "
+    id="$(tarkin_sysfs_devnum "$p" 2>/dev/null)" || continue
+    ids+=("$id")
   done
-  local f
-  # The device number of a partition is major:minor, and `ids` holds those as
-  # integers. The previous version compared the integers against the *decimal
-  # string* form of major:minor ("8 116"), which can never match, so this
-  # function always said "no mounts". It is the check that stops the USB
-  # installer from writing to a mounted stick, so the failure was silent and on
-  # the wrong side. Fixed to use the same encoding as `ids`, and tested.
+  ((${#ids[@]})) || return 1
   for f in "$TARKIN_PROC"/[0-9]*/mountinfo; do
     [[ -r "$f" ]] || continue
     while read -r _ _ mm _ target _; do
-      [[ "$mm" == *:* ]] || continue
-      local dma=${mm%%:*} dmi=${mm##*:}
-      if [[ "$ids" == *" $(( (dma << 20) | dmi )) "* ]]; then
-        printf '%s\n' "$target"
-        return 0
-      fi
+      mount_id="$(tarkin_normalize_devnum "$mm")" || continue
+      for id in "${ids[@]}"; do
+        if [[ "$mount_id" == "$id" ]]; then
+          printf '%s\n' "$target"
+          return 0
+        fi
+      done
     done < "$f"
   done
   return 1
@@ -211,13 +222,17 @@ tarkin_disk_swaps() {
 
 # tarkin_disk_model <dev>: a human label for the report; "unknown" is fine.
 tarkin_disk_model() {
-  local dev="$1" name v=""
+  local dev="$1" name v="" attr
   name="$(basename "$dev")"
-  [[ -r "$TARKIN_SYS/block/$name/device/model" ]] && v="$(tr -d '\n' < "$TARKIN_SYS/block/$name/device/model")"
-  [[ -n "$v" ]] || v="$(tr -d '\n' < "$TARKIN_SYS/block/$name/device/name" 2>/dev/null || true)"
+  # USB/SCSI disks commonly expose model; platform MMC and virtual devices do
+  # not. Treat both attributes as optional and check readability before opening.
+  for attr in "$TARKIN_SYS/block/$name/device/model" "$TARKIN_SYS/block/$name/device/name"; do
+    [[ -r "$attr" ]] || continue
+    IFS= read -r v < "$attr" || v=""
+    [[ -n "$v" ]] && break
+  done
   printf '%s\n' "${v:-unknown}"
 }
-
 # tarkin_list_disks: every whole disk with its size, model and transport.
 # Format: "<dev>\t<bytes>\t<iface>\t<model>". No filtering: callers filter.
 tarkin_list_disks() {

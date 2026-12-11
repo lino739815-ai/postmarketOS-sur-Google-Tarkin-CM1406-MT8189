@@ -207,12 +207,15 @@ tarkin_is_tarkin_stick() {
   return 0
 }
 
+# Compatibility API for the older maintenance scripts. Discovery is delegated
+# to the same validated sysfs classifier and safety policy as the USB installer;
+# do not reintroduce a /sys/block/sd* scan here.
 tarkin_usb_disks() {
-  local d
-  for d in /sys/block/sd*; do
-    [[ -e "$d" ]] || continue
-    [[ "$(readlink -f "$d")" == *"/usb"* ]] || continue
-    printf '/dev/%s\n' "$(basename "$d")"
-  done
-  return 0
+  local here
+  if ! declare -F tarkin_usb_candidates >/dev/null 2>&1; then
+    here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    # shellcheck source=lib-usb-select.sh
+    . "$here/lib-usb-select.sh"
+  fi
+  tarkin_usb_candidates
 }

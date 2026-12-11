@@ -81,21 +81,18 @@ tarkin_root_disk() {
 # shell_root_disk_from_mounts: the disk under the device mounted at /, found by
 # device number. Prints a path, or nothing.
 shell_root_disk_from_mounts() {
-  local f mm target name dma dmi p n
+  local f mm target name p mount_id dev_id
   for f in "$TARKIN_PROC"/[0-9]*/mountinfo; do
     [[ -r "$f" ]] || continue
     while read -r _ _ mm _ target _; do
-      [[ "$target" == "/" && "$mm" == *:* ]] || continue
-      dma="${mm%%:*}"; dmi="${mm##*:}"
+      [[ "$target" == "/" ]] || continue
+      mount_id="$(tarkin_normalize_devnum "$mm")" || continue
       for p in "$TARKIN_SYS"/block/*/dev "$TARKIN_SYS"/block/*/*/dev; do
-        [[ -r "$p" ]] || continue
-        read -r n _ < "$p" || continue
-        [[ "$n" == "$dma" ]] || continue
-        read -r _ n < "$p" || continue
-        [[ "$n" == "$dmi" ]] || continue
+        dev_id="$(tarkin_sysfs_devnum "$p" 2>/dev/null)" || continue
+        [[ "$dev_id" == "$mount_id" ]] || continue
         name="$(basename "$(dirname "$p")")"
         # <disk>/dev is the whole disk; <disk>/<part>/dev is a partition, and
-        # its disk is the directory above.
+        # its parent directory names the containing disk.
         if [[ -f "${p%/dev}/partition" ]]; then
           name="$(basename "$(dirname "$(dirname "$p")")")"
         fi

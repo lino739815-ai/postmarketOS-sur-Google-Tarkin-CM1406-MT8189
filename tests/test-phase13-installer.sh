@@ -150,7 +150,7 @@ test_the_running_disk_is_worked_out_not_assumed() {
   [[ "$got" == "/dev/mmcblk0" ]] \
     || { fail "rootdev did not give the root disk (got: ${got:-nothing})"; return 1; }
   # Without rootdev, the mount table must answer instead.
-  fake_sysfs_mount "$FX" "$(tr ' ' ':' < "$FX/sys/block/mmcblk0/mmcblk0p1/dev")" /
+  fake_sysfs_mount "$FX" "$(cat "$FX/sys/block/mmcblk0/mmcblk0p1/dev")" /
   got="$(TARKIN_SYS="$FX/sys" TARKIN_PROC="$FX/proc" ROOTDEV=/nonexistent/rootdev \
         PATH=/usr/bin:/bin bash -c ". '$SELECT_LIB'; tarkin_root_disk" 2>&1)"
   [[ "$got" == "/dev/mmcblk0" ]] \
@@ -185,7 +185,7 @@ test_a_mounted_disk_is_reported_as_mounted() {
   # of the fixture, and a hardcoded pair silently tests nothing.
   local mm
   mm="$(cat "$FX/sys/block/sda/sda1/dev")"
-  fake_sysfs_mount "$FX" "${mm% *}:${mm#* }" "/media/STICK"
+  fake_sysfs_mount "$FX" "$mm" "/media/STICK"
   local m
   m="$(sel 'tarkin_usb_mounts /dev/sda')"
   grep -q '/media/STICK' <<<"$m" \

@@ -77,6 +77,7 @@ SUITES=(
   "phase11-vboot:test-phase11-vboot.sh"
   "phase12-recovery:test-phase12-recovery.sh"
   "phase13-installer:test-phase13-installer.sh"
+  "target-detection:test-target-detection.sh"
   "phase13-e2e:test-phase13-e2e.sh"
   "phase29.7d-kernel-root-cause:test-phase29-7d-kernel-root-cause.sh"
   # test-phase10-emmc-runtime.sh is deliberately NOT here. It runs the eMMC
